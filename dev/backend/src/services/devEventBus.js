@@ -76,7 +76,9 @@
 const { performance } = require('perf_hooks');
 const mongoose = require('mongoose');
 
-const { ObjectId, Timestamp, EJSON } = mongoose.mongo;
+const { ObjectId, Timestamp } = mongoose.mongo;
+// EJSON lives on the driver's BSON export (mongoose.mongo.EJSON is undefined).
+const { EJSON } = mongoose.mongo.BSON;
 
 const DEFAULT_COLLECTION = 'dev_events';
 const CAPPED_SIZE_BYTES = 16 * 1024 * 1024;

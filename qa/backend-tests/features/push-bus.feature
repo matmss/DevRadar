@@ -248,3 +248,15 @@ Feature: Live pushes reach the sockets of every backend instance (multi-instance
     And the server should have logged 1 line containing "skipped an event document"
     And the server should have logged 0 lines containing "tailing failed"
     And the database should have 1 tailing bus cursor of instance "B"
+
+  # The re-open dedupe memory is keyed by the document's _id (extended JSON, type included), not
+  # by its ts: two documents may carry the same ts (a hand-written one, or a mongod clock step), and
+  # both are events.
+  @integration @regression @P2
+  Scenario: Two bus events with the same ts but different _ids are both delivered
+    Given a capped bus collection "dev_events_same_ts" that keeps at most 1000 documents
+    And backend instance "C" starts with the bus collection "dev_events_same_ts"
+    And a signed-in client "watcher-c" is connected to instance "C" at latitude "-23.5505", longitude "-46.6333" watching techs "ReactJS"
+    When 2 events for the place of "watcher-c" with the same ts, just after the newest bus document, are written to "dev_events_same_ts"
+    Then client "watcher-c" should have received "new-dev, new-dev" in that order
+    And the last event client "watcher-c" received should have _id "qa-same-ts-2"

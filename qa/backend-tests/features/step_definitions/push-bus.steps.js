@@ -177,6 +177,31 @@ When(
   }
 );
 
+When(
+  '{int} events for the place of {string} with the same ts, just after the newest bus document, are written to {string}',
+  async function (count, alias, name) {
+    eventsOf(this, alias);
+    expect(name, 'a scratch bus collection').to.not.equal(DEFAULT_COLLECTION);
+    const collection = mongoose.connection.db.collection(name);
+    const [newest] = await collection.find({}).sort({ $natural: -1 }).limit(1).toArray();
+    expect(newest, 'a document on the bus (the start marker)').to.not.equal(undefined);
+    // One hand-written ts for all (mongod keeps a non-empty one as written), just after the
+    // newest document, so it is after the instance's start marker and not dated ahead.
+    const ts = new mongoose.mongo.Timestamp({ t: newest.ts.t, i: newest.ts.i + 1000 });
+    const docs = Array.from({ length: count }, (_, i) => ({
+      _id: new mongoose.mongo.ObjectId(),
+      ts,
+      kind: 'event',
+      origin: 'qa-same-ts-writer',
+      event: 'new-dev',
+      position: { latitude: -23.551, longitude: -46.633 },
+      techs: ['ReactJS'],
+      payload: JSON.stringify({ _id: `qa-same-ts-${i + 1}` }),
+    }));
+    await collection.insertMany(docs, { ordered: true });
+  }
+);
+
 Then('the last event client {string} received should list the techs {string}', function (alias, techs) {
   const events = eventsOf(this, alias);
   const last = events[events.length - 1];
