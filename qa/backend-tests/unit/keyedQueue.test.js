@@ -80,6 +80,39 @@ describe('createKeyedQueue', () => {
     expect(queue.size()).toBe(0);
   });
 
+  // Multi-instance PR3: `hold` (the account leases) runs each task once the queue holds its keys.
+  it('runs every task under `hold`, with its keys sorted, only once the queue holds them', async () => {
+    const holds = [];
+    const queue = createKeyedQueue({
+      hold: async (keys, task) => { holds.push(keys); return task(); },
+    });
+    const log = [];
+    const first = queue.run('b', async () => { await sleep(20); log.push('first'); });
+    const both = queue.runAll(['b', 'a', 'b'], async () => { log.push('both'); return 'done'; });
+    await expect(both).resolves.toBe('done');
+    await first;
+    expect(log).toEqual(['first', 'both']);
+    expect(holds).toEqual([['b'], ['a', 'b']]);
+  });
+
+  it('a failing `hold` rejects its own caller only; the next task for the key still runs', async () => {
+    let refuse = true;
+    const queue = createKeyedQueue({
+      hold: async (keys, task) => {
+        if (refuse) { refuse = false; throw new Error('lease busy'); }
+        return task();
+      },
+    });
+    let ran = false;
+    const refused = queue.run('gaearon', async () => { ran = true; });
+    const next = queue.run('gaearon', async () => 'ran');
+    await expect(refused).rejects.toThrow('lease busy');
+    expect(ran).toBe(false);
+    await expect(next).resolves.toBe('ran');
+    await sleep(0);
+    expect(queue.size()).toBe(0);
+  });
+
   it('keeps a key while a task queued after the first is still pending', async () => {
     const queue = createKeyedQueue();
     const first = queue.run('gaearon', () => sleep(5));

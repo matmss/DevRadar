@@ -200,8 +200,10 @@ Given('the next profile delete is held at the database', function () {
 });
 
 When('I start deleting my profile on instance {string}', async function (name) {
-  // A supertest request starts when then() is called; its answer is awaited after the release.
-  this.heldDelete = deleteOwnProfile(this, name).then((response) => response);
+  // A supertest request starts when then() is called; its answer is awaited after the release. A
+  // request that fails (e.g. its instance was closed meanwhile) settles as { error }, never as an
+  // unhandled rejection.
+  this.heldDelete = deleteOwnProfile(this, name).then((response) => response, (error) => ({ error }));
   const reached = await Promise.race([
     this.heldDeleteReached.then(() => true),
     new Promise((resolve) => setTimeout(() => resolve(false), HELD_DELETE_TIMEOUT_MS)),

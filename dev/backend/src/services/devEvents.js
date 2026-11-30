@@ -10,10 +10,12 @@
 // match key (position and techs) and the payload as the JSON text Socket.io sends, so a remote
 // socket receives exactly what a local one does.
 //
-// Ordering: announce() is called inside the per-account write queue, in database order, and the
+// Ordering: announce() is called inside the per-account write lock, in database order, and the
 // bus keeps one FIFO per instance, so one account's events reach every instance in the order its
-// writes happened on the instance that made them. Writes of one account on two different instances
-// are only ordered once PR3's shared lock exists (the queue is still per instance).
+// writes happened on the instance that made them. Across instances (multi-instance PR3) the lock is
+// an account lease (utils/accountLeases.js) that is released only once the bus publishes made
+// under it settled (`onPublish` hands each one to the context's publish tracker,
+// utils/publishTracker.js), so the next write of the account, on any instance, publishes after.
 //
 // A failed bus write is logged (one line, no payload) and never fails the request: the database
 // write is done and the local sockets got the push; remote clients catch up on their next search.
@@ -72,9 +74,12 @@ function busEventOf(doc) {
  *   server instance's hub
  * @param {Pick<import('./devEventBus').DevEventBus, 'publish'> | null} [bus] - the instance's view
  *   of the cross-instance bus; none: local pushes only
+ * @param {{ onPublish?: ((published: Promise<void>) => void) | null }} [options] - `onPublish`
+ *   gets the promise of every bus publish (settles once written or dropped; serverContext.js: the
+ *   publish tracker the account lock waits on)
  * @returns {DevEvents}
  */
-function createDevEvents(realtime, bus = null) {
+function createDevEvents(realtime, bus = null, { onPublish = null } = {}) {
   /**
    * Pushes to this instance's sockets that match.
    * @param {string} event
@@ -110,7 +115,8 @@ function createDevEvents(realtime, bus = null) {
       return;
     }
     if (typeof json !== 'string') return;
-    bus.publish(event, position, techs, json);
+    const published = bus.publish(event, position, techs, json);
+    if (onPublish) onPublish(published);
   }
 
   /**

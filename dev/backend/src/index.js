@@ -7,6 +7,7 @@ const { assertAuthConfig } = require('./config/auth');
 const Dev = require('./models/Dev');
 const AuthOneTime = require('./models/AuthOneTime');
 const RateLimit = require('./models/RateLimit');
+const AccountLease = require('./models/AccountLease');
 
 if (!process.env.MONGO_URI) {
   throw new Error('Missing MONGO_URI environment variable. Copy .env.example to .env and fill it in.');
@@ -38,12 +39,13 @@ Dev.init().catch((err) => {
   );
 });
 
-// The shared sign-in and rate-limit collections (multi-instance PR1): only their TTL indexes, which
-// clean up expired documents (expiry itself is checked on every read, so correctness never waits
-// for them). createIndex is idempotent, so any number of instances can start at once. A failure
-// only means expired documents are not removed: logged, the server keeps running.
-Promise.all([AuthOneTime.init(), RateLimit.init()]).catch((err) => {
-  console.error('Could not build the auth_one_time / rate_limits TTL indexes:', err.message);
+// The shared sign-in and rate-limit collections (multi-instance PR1) and the account leases (PR3):
+// only their TTL indexes, which clean up expired documents (expiry itself is checked on every read
+// or acquire, by MongoDB's clock, so correctness never waits for them). createIndex is idempotent,
+// so any number of instances can start at once. A failure only means expired documents are not
+// removed: logged, the server keeps running.
+Promise.all([AuthOneTime.init(), RateLimit.init(), AccountLease.init()]).catch((err) => {
+  console.error('Could not build the auth_one_time / rate_limits / account_leases TTL indexes:', err.message);
 });
 
 const PORT = process.env.PORT || 3333;

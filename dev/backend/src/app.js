@@ -3,12 +3,13 @@
 // so middleware order cannot drift between production and tests.
 //
 // Each createApp()/createServer() call builds its own server context (serverContext.js): its own
-// sockets and write queue. Two servers in one process share only MongoDB, which since
+// sockets and local write queue. Two servers in one process share only MongoDB, which since
 // multi-instance PR1 holds the OAuth state, the sign-in codes and the rate-limit counters (so
-// every instance sees the same ones) and since PR2 the live push bus (`dev_events`, so a push
-// made on one instance reaches the matching sockets of all), plus config/auth.js's per-process
-// fallback JWT secret when JWT_SECRET is unset outside production (the deliberate exception;
-// separate processes need one JWT_SECRET).
+// every instance sees the same ones), since PR2 the live push bus (`dev_events`, so a push made
+// on one instance reaches the matching sockets of all) and since PR3 the account leases
+// (`account_leases`, so one account's writes are serialized across instances), plus
+// config/auth.js's per-process fallback JWT secret when JWT_SECRET is unset outside production
+// (the deliberate exception; separate processes need one JWT_SECRET).
 const express = require('express');
 const cors = require('cors');
 const http = require('http');
@@ -53,13 +54,14 @@ function createApp({ beforeRoutes, context = createServerContext() } = {}) {
  * server context. The context receives other instances' live events while the server listens:
  * it starts tailing the push bus on `listening` (no socket can connect before) and stops on
  * `close` (call `context.close()` to also wait for it).
- * @param {{ beforeRoutes?: (app: import('express').Express) => void,
- *   eventBus?: { collectionName?: string } }} [options] - `eventBus`: serverContext.js options
+ * @param {{ beforeRoutes?: (app: import('express').Express) => void }
+ *   & import('./serverContext').ServerContextOptions} [options] - `eventBus`, `accountLeases`:
+ *   serverContext.js options
  * @returns {{ app: import('express').Express, server: import('http').Server,
  *   context: import('./serverContext').ServerContext }}
  */
-function createServer({ beforeRoutes, eventBus } = {}) {
-  const context = createServerContext({ eventBus });
+function createServer({ beforeRoutes, eventBus, accountLeases } = {}) {
+  const context = createServerContext({ eventBus, accountLeases });
   const app = createApp({ beforeRoutes, context });
   const server = http.Server(app);
   // The Socket.io own-origin check trusts X-Forwarded-Host exactly when Express does (TRUST_PROXY).

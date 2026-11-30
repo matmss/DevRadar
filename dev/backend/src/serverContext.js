@@ -21,9 +21,15 @@
 //   rateLimits       the three limiters (middleware/rateLimit.js). Shared since PR1: their
 //                    counters live in MongoDB (`rate_limits`, middleware/mongoRateLimitStore.js);
 //                    reset() clears them for every instance.
-//   writesByAccount  the per-account write queue (utils/keyedQueue.js) behind
-//                    services/devOwnership.js inAccountOrder/inLoginOrder. Still per instance:
-//                    a shared lease lock per account goes under it in PR3.
+//   writesByAccount  the per-account write lock behind services/devOwnership.js
+//                    inAccountOrder/inLoginOrder: the local FIFO queue (utils/keyedQueue.js), per
+//                    instance, and under it (its `hold`) `accountLeases`.
+//   accountLeases    shared since PR3: a lease per account key in MongoDB (`account_leases`,
+//                    utils/accountLeases.js), taken by the task at the head of the local queue, so
+//                    one account's writes are serialized across every instance (not in arrival
+//                    order across instances). It releases only once the bus publishes the task
+//                    made have settled (`publishes`, utils/publishTracker.js), so one account's
+//                    events follow its database order on every instance.
 //   ownership        devOwnership's queued/announcing operations, bound to `writesByAccount` and
 //                    `events`.
 const { createRealtime } = require('./websocket');
@@ -31,6 +37,8 @@ const { createDevEvents } = require('./services/devEvents');
 const { createDevEventBus } = require('./services/devEventBus');
 const { createDevOwnership } = require('./services/devOwnership');
 const { createKeyedQueue } = require('./utils/keyedQueue');
+const { createAccountLeases } = require('./utils/accountLeases');
+const { createPublishTracker } = require('./utils/publishTracker');
 const { createRateLimiters } = require('./middleware/rateLimit');
 const { createSignInStores, createAuthController } = require('./controllers/AuthController');
 const { createDevController } = require('./controllers/DevController');
@@ -43,6 +51,7 @@ const { createDevController } = require('./controllers/DevController');
  *   signInStores: ReturnType<typeof createSignInStores>,
  *   rateLimits: ReturnType<typeof createRateLimiters>,
  *   writesByAccount: ReturnType<typeof createKeyedQueue>,
+ *   accountLeases: import('./utils/accountLeases').AccountLeases,
  *   ownership: ReturnType<typeof createDevOwnership>,
  *   controllers: {
  *     auth: ReturnType<typeof createAuthController>,
@@ -53,26 +62,34 @@ const { createDevController } = require('./controllers/DevController');
  * }} ServerContext
  *   `start()` begins receiving other instances' events (tailing the bus; app.js createServer
  *   calls it when the server listens). `close()` stops that and waits (bounded) for this
- *   instance's queued bus writes; idempotent (app.js calls it when the server closes).
+ *   instance's queued bus writes, and stops renewing and releases (bounded) the account leases
+ *   this instance holds, refusing new ones; idempotent (app.js calls it when the server closes).
  */
 
 /**
- * @typedef {{ eventBus?: { collectionName?: string } }} ServerContextOptions
+ * @typedef {{
+ *   eventBus?: { collectionName?: string },
+ *   accountLeases?: Partial<typeof import('./utils/accountLeases').DEFAULTS>,
+ * }} ServerContextOptions
  *   `eventBus.collectionName`: the bus collection (default `dev_events`); for tests.
+ *   `accountLeases`: the lease times in ms (leaseMs, renewMs, acquireTimeoutMs, maxHoldMs,
+ *   publishWaitMs, closeTimeoutMs; defaults in utils/accountLeases.js); for tests.
  */
 
 /**
- * A fresh context: new sockets list and queue, and new views of the shared stores, counters and
- * push bus.
+ * A fresh context: new sockets list and queue, and new views of the shared stores, counters, push
+ * bus and account leases.
  * @param {ServerContextOptions} [options]
  * @returns {ServerContext}
  */
-function createServerContext({ eventBus = {} } = {}) {
+function createServerContext({ eventBus = {}, accountLeases: leaseTimes = {} } = {}) {
   const realtime = createRealtime();
   // `events` is looked up when an event arrives, so `context.events.receive` stays replaceable.
   const bus = createDevEventBus({ ...eventBus, onEvent: (doc) => events.receive(doc) });
-  const events = createDevEvents(realtime, bus);
-  const writesByAccount = createKeyedQueue();
+  const publishes = createPublishTracker();
+  const events = createDevEvents(realtime, bus, { onPublish: publishes.track });
+  const accountLeases = createAccountLeases({ ...leaseTimes, publishes });
+  const writesByAccount = createKeyedQueue({ hold: accountLeases.hold });
   const ownership = createDevOwnership({ writesByAccount, events });
   const signInStores = createSignInStores();
   const rateLimits = createRateLimiters();
@@ -84,13 +101,14 @@ function createServerContext({ eventBus = {} } = {}) {
     signInStores,
     rateLimits,
     writesByAccount,
+    accountLeases,
     ownership,
     controllers: {
       auth: createAuthController({ signInStores, ownership }),
       devs: createDevController({ ownership, events }),
     },
     start: () => bus.start(),
-    close: () => bus.stop(),
+    close: () => Promise.all([bus.stop(), accountLeases.close()]).then(() => undefined),
   };
 }
 

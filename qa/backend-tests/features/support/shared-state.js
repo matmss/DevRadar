@@ -1,16 +1,18 @@
 // Test access to the state every backend instance shares through MongoDB since multi-instance PR1:
 // the `auth_one_time` collection (OAuth states and one-time sign-in codes, stored by the sha256 of
 // the raw value, dev/backend/src/utils/sharedOneTimeStore.js) and the `rate_limits` collection
-// (dev/backend/src/middleware/mongoRateLimitStore.js).
+// (dev/backend/src/middleware/mongoRateLimitStore.js), and since PR3 the `account_leases`
+// collection (dev/backend/src/utils/accountLeases.js).
 //
-// Both expire by MongoDB's clock ($$NOW), which a test cannot move. "Time passes" for them by
+// All three expire by MongoDB's clock ($$NOW), which a test cannot move. "Time passes" for them by
 // moving their stored expiry back instead (ageSharedState), which is what MongoDB's clock moving
-// forward would look like to them. hooks.js empties both collections before every scenario.
+// forward would look like to them. hooks.js empties the collections before every scenario.
 const crypto = require('crypto');
 // The same mongoose (and so the same connection) the backend uses, see hooks.js.
 const mongoose = require('../../../../dev/backend/node_modules/mongoose');
 const AuthOneTime = require('../../../../dev/backend/src/models/AuthOneTime');
 const RateLimit = require('../../../../dev/backend/src/models/RateLimit');
+const AccountLease = require('../../../../dev/backend/src/models/AccountLease');
 
 /**
  * @param {string} raw - a state or one-time code as a client holds it
@@ -21,12 +23,15 @@ function storedIdOf(raw) {
 }
 
 /**
- * Moves every stored expiry (sign-in values and rate-limit windows) `ms` into the past.
+ * Moves every stored expiry (sign-in values, rate-limit windows and account leases) `ms` into the
+ * past. A lease that a running write holds then looks expired until its holder's next renewal
+ * (real time would have included renewals), so let time pass between writes, not during one.
  * @param {number} ms
  */
 async function ageSharedState(ms) {
   await AuthOneTime.collection.updateMany({}, [{ $set: { expiresAt: { $subtract: ['$expiresAt', ms] } } }]);
   await RateLimit.collection.updateMany({}, [{ $set: { resetTime: { $subtract: ['$resetTime', ms] } } }]);
+  await AccountLease.collection.updateMany({}, [{ $set: { expiresAt: { $subtract: ['$expiresAt', ms] } } }]);
 }
 
 /**
@@ -87,6 +92,7 @@ function indexesOf(model) {
 module.exports = {
   AuthOneTime,
   RateLimit,
+  AccountLease,
   storedIdOf,
   ageSharedState,
   storedOneTimeDoc,

@@ -155,9 +155,84 @@ Three layers, one shared backend:
     single instance. The web client has no socket. `scripts/legacy-devs.js` publishes no events.
   - **Limits**: an instance that misses events (socket down, fell behind, bus write failed) is not
     repaired; clients reconcile on their next search, as before for any missed push. Two writes of
-    one account on two different instances are ordered only by the database until PR3's lease
-    lock (with PR3, the bus insert must complete before the lease is released: `publish()` returns
-    a promise for that).
+    one account on two different instances are ordered by the account lease (PR3, next item),
+    which is released only after the bus inserts of the write's events settled.
+- **Account leases** (multi-instance PR3, `backend/src/utils/accountLeases.js`, collection
+  `account_leases`, `models/AccountLease.js`). The per-account write lock (`writesByAccount`,
+  behind `devOwnership.js` `inAccountOrder`/`inLoginOrder`: `POST /devs`, `PUT`/`DELETE
+  /devs/me`, the sign-in login refresh, displacements) has two halves: each instance's local FIFO
+  queue (`utils/keyedQueue.js`) and, under it (the queue's `hold`), a lease per account key in
+  MongoDB. Only the write at the head of a key's local queue asks for the lease. Standalone mongod
+  4.4+, single-document atomic updates only (no transactions, no replica set, no Redis).
+  - **Guarantee:** one account's writes never overlap across instances while every holder keeps
+    its lease. Within an instance they run in arrival order, as before; **across instances they are
+    serialized but not FIFO**: waiting instances poll, and whichever asks first after a release
+    gets the lease (a busy instance can win several times in a row; the others give up after 5 s).
+  - **Document:** `{ _id: "github_id:<id>", owner: <16 random bytes, hex, per acquisition>,
+    expiresAt }`, nothing else (no login, no request data, no session). Every time is MongoDB's
+    clock (`$$NOW`), never an instance's. The TTL index on `expiresAt` (built by `index.js`) only
+    removes leases nobody released.
+  - **Acquire:** one `findOneAndUpdate` upsert on `{ _id }` whose update pipeline takes the lease
+    (`owner`, `expiresAt = $$NOW + 15 s`) only if it is free (no document, `expiresAt <= $$NOW`, or
+    an `expiresAt` that is no date, e.g. a hand-edited Timestamp, which would sort after every date
+    and never expire) and otherwise leaves it as it is; the returned `owner` says whether it is
+    ours. (The design asked for a filter `{ _id, expiresAt <= $$NOW }`, but MongoDB refuses `$expr`
+    in an upsert's query, error 224; the conditional pipeline is the same single-document atomic
+    operation. Two acquirers inserting a missing lease: one wins, the other reads the winner's
+    owner, or gets E11000, also contention.) Contention is retried with a jittered exponential
+    backoff (5 ms doubling to 200 ms, each sleep between half and all of the step) for at most
+    **5 s** in all (measured with the monotonic clock), then `ProfileBusyError`: **503
+    `profile_busy`, `Retry-After: 1`**. A MongoDB error is a `SharedStateError` (**500
+    `internal_error`**, fail closed, logged without key, like PR1's stores), after a best-effort
+    delete of our owner in case the update was applied before its reply was lost.
+  - **Renew:** every **5 s** (lease/3) while the write runs, `expiresAt = $$NOW + 15 s` where
+    `{ _id, owner }` still match, so a lease never expires under a working holder and expires
+    within 15 s of a holder crashing. Renewal stops after **60 s** held (one warn line): a write
+    stuck on a dead connection must not block the account on every instance for ever. A renew
+    error logs one warn line (account id, error class and code) and the next tick retries.
+  - **Release:** delete `{ _id, owner }`, so a holder never frees a lease someone else took over.
+    A release error logs one warn line and never fails a request that already succeeded (the lease
+    then expires on its own).
+  - **Lost lease** (a renewal matched nothing: MongoDB was unreachable for longer than the lease,
+    the TTL monitor removed it, or another instance took it over after it expired): one warn line
+    with the account id only, renewal stops. The write in flight is **not aborted**: a MongoDB write
+    cannot be stopped halfway and its database part may already be done, so it finishes and its
+    request answers as usual; its release then matches nothing. **Residual risk (accepted):** a
+    standalone mongod offers no fencing tokens, so a holder that lost its lease can overlap the next
+    holder's write of the same account. Every ownership write is still a conditional
+    single-document update on the state it read (claims, displacements, `writeStored`), so an
+    overlap makes one of them miss and retry, or answer from a stale read, as two racing writes did
+    before any lock; only the order of their live events across instances is not guaranteed then.
+    A mongod clock stepped back by X keeps a crashed holder's lease up to X longer.
+  - **Event order:** the write runs inside a publish tracker (`utils/publishTracker.js`,
+    AsyncLocalStorage; `devEvents.announce` hands every `bus.publish()` promise to it). Before the
+    release it waits for those publishes (they settle once their batch was written or dropped), at
+    most **2 s** (logged when cut short), so a slow bus cannot hold an account for ever. The next
+    write of the account, on any instance, therefore publishes after: a watcher on any instance gets
+    one account's events in its database order. Cost per write: an acquire and a release round trip
+    plus waiting for the bus insert before answering.
+  - **Several keys** (`keyedQueue.runAll` via `inLoginOrder`): the local keys in sorted order, then
+    the leases in the same sorted order, all released at the end; one acquire budget (5 s) for all
+    of them, and a timeout on any releases the ones already taken. Every task acquires in that one
+    global order (local keys by key, then leases by key), so no two tasks, on one instance or on
+    several, can wait for each other in a cycle. `MAX_ATTEMPTS`/`MAX_ROUNDS` are unchanged; a busy
+    lease ends the call (503), it is not a round.
+  - **Sign-in:** `refreshLoginAtSignIn` catches a busy lease (`ProfileBusyError`) and a MongoDB
+    error taking it (`SharedStateError`) like any other refresh failure: logged, the sign-in
+    succeeds (it may wait up to 5 s for a busy lease first).
+  - **Legacy CLI** (`scripts/legacy-devs.js`): takes no lease and sends no event. Each of its writes
+    is one conditional single-document update on the state it read, so a write it makes while the
+    API holds the account's lease makes one of the two miss: the CLI reports "changed since read",
+    or the API's conditional write misses and retries / starts over. Neither side corrupts the
+    other; connected clients see the CLI's change on their next search, as before.
+  - **Lifecycle:** `context.close()` stops every renewal, releases the leases this instance holds
+    (best effort, at most 2 s even with MongoDB unreachable), wakes acquirers that are waiting and
+    refuses new acquisitions with `ProfileBusyError` (a client retries, e.g. on another instance).
+    No timer of the lease module outlives `close()` (`qa/backend-tests/unit/accountLeasesClose.test.js`).
+  - **Tests:** lease times are options (`createServer({ accountLeases: { leaseMs, renewMs,
+    acquireTimeoutMs, maxHoldMs, publishWaitMs, closeTimeoutMs } })`, tests only):
+    `qa/backend-tests/features/account-lease.feature`, the queue scenario of `multi-instance.feature`,
+    `qa/backend-tests/unit/accountLeases.test.js`.
 - **External dependency:** GitHub is only called during sign-in (OAuth token
   exchange, then `GET https://api.github.com/user` with the user's access
   token). Registration makes no GitHub call, so the unauthenticated 60 req/hr
@@ -187,9 +262,10 @@ Three layers, one shared backend:
   phase inverts its scenarios.
   PR2 (done) shares live pushes through the `dev_events` capped collection ("Live push bus"
   above); the context's `bus` tails it while the server listens, `context.close()` stops it.
-  **Interim, until PR3:** two writes of one account on different instances are not ordered against
-  each other (the write queue is per instance). Sign-in and live pushes no longer need sticky
-  sessions; mobile clients connect with WebSocket only.
+  PR3 (done) puts a MongoDB lease per account under the local write queue ("Account leases"
+  above): one account's writes are serialized across instances (FIFO within an instance only);
+  `context.close()` also releases the leases. Sign-in, live pushes and profile writes need no
+  sticky sessions; mobile clients connect with WebSocket only.
 - **Error handler** (`middleware/errorHandler.js`, BUG-012): every route answers errors as
   `{ error, code, details }`, never Express's HTML page with a stack trace.
   `body_invalid` (400, malformed JSON), `body_too_large` (413, over 100 kb),
@@ -200,7 +276,8 @@ Three layers, one shared backend:
 - **`profile_busy`** (`utils/profileBusyError.js`): a profile write in
   `services/devOwnership.js` that runs out of retries after concurrent changes (the legacy claim
   loop in `resolveOwnDev`, `MAX_ATTEMPTS`; taking the login in `inLoginOrder`, `MAX_ATTEMPTS` lost
-  races / `MAX_ROUNDS` rounds) throws a `ProfileBusyError`. The handler answers it **503**
+  races / `MAX_ROUNDS` rounds), or whose account lease stays held by another instance's write for
+  the bounded wait (5 s, "Account leases"), throws a `ProfileBusyError`. The handler answers it **503**
   `{ error: "Profile is busy", code: "profile_busy", details: ["Too many concurrent changes to
   this profile; try again"] }` with **`Retry-After: 1`** and logs one warn line
   (`Gave up on <method> <path>: profile_busy (503)`, no stack, no message). The caller's own
@@ -527,7 +604,8 @@ existed) is found (Q5, US-8).
     - Dry run unless `--apply`. Connects with `MONGO_URI` from the environment or
       `dev/backend/.env` (never an option), prints only its hosts and database name, builds no
       index and calls no GitHub API.
-    - **Concurrency:** it runs outside the API process, so it takes no `keyedQueue` key. Every
+    - **Concurrency:** it runs outside the API process, so it takes no `keyedQueue` key and no
+      account lease (PR3, "Account leases"). Every
       write is one conditional single-document `findOneAndUpdate`/`findOneAndDelete` whose filter
       is the state it decided on (`_id`, `github_id: null`, the login it read), like a claim or a
       displacement; if the API claimed, displaced or deleted the dev meanwhile it matches nothing
@@ -548,7 +626,8 @@ existed) is found (Q5, US-8).
   - **Locks:** every change to a dev runs in the per-account queue of its owner (below). Anything
     that may take a login (sign-in, `POST /devs`, `PUT /devs/me`) runs through `inLoginOrder`: it
     looks up the dev showing the login, holds the account's key and, if that dev belongs to
-    another account, that account's key too, taken in sorted order (`keyedQueue.runAll`). Every
+    another account, that account's key too, taken in sorted order (`keyedQueue.runAll`; then the
+    same keys' account leases, in the same order, multi-instance PR3). Every
     multi-key task takes keys in the same order and a single-key task never waits for a second
     key, so no two tasks wait for each other: swaps and concurrent writes cannot deadlock. Under
     the keys it checks the holder is unchanged; if not (or a write lost a race, e.g. a
@@ -658,8 +737,9 @@ existed) is found (Q5, US-8).
     claim (rule 2; a losing claimant writes nothing), or a sign-in that displaces it while holding
     its owner's key too (sorted, see "Locks" above). Different accounts never wait for each
     other, and a key is dropped as soon as its last task settles. The queue is in memory, per
-    server instance (the server context, above); several instances need the shared per-account
-    lock of a later phase (PR3).
+    server instance (the server context, above); since PR3 an account lease in MongoDB under it
+    serializes one account's writes across instances too, in arrival order within an instance only
+    ("Account leases").
   - **Push amplification limits** (QA-AUTH5 review): each change is pushed to every matching
     socket, so `PUT`/`DELETE /devs/me` are rate limited **per GitHub account** (`github_id`; not
     per IP, so an account cannot spread changes over addresses and users behind one NAT do not
@@ -719,9 +799,10 @@ existed) is found (Q5, US-8).
   mobile app's scheme (see Mobile, "App scheme").
 - **Multi-instance status:** the `state` store, the one-time code store and the rate-limit
   counters are shared through MongoDB since PR1 (above), and live pushes since PR2 (the
-  `dev_events` bus, see Backend). The per-account write queue (`utils/keyedQueue.js`) and the
-  socket subscriptions still live in memory, per server instance (the server context, see "App
-  assembly and errors"): one account's writes on different instances are not serialized until PR3.
+  `dev_events` bus, see Backend), and one account's writes are serialized across instances since
+  PR3 (account leases under the local queue, see Backend). The socket subscriptions and the local
+  queues still live in memory, per server instance (the server context, see "App assembly and
+  errors").
 
 ## Web (`web/`)
 
