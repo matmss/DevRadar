@@ -30,7 +30,8 @@ config again (`eslint.config.js`, Vite's React template, `npm run lint`, run in 
 Before more than one person is writing
 code here, "run linting mentally before presenting code" (the stated
 convention) needs an actual linter behind it, or it silently stops
-happening. A root-level `.eslintrc` extended per-package, plus
+happening. A root-level flat `eslint.config.js` (ESLint 10 dropped `.eslintrc`) that each
+package's config imports and extends, plus
 `lint-staged` + Husky pre-commit hook, is the standard shape for this.
 
 ### 2. Request validation (Zod or Joi) on the backend

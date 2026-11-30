@@ -26,7 +26,7 @@ be added to the backend's `CORS_ORIGINS`.
 | `npm start` | Dev server on `http://127.0.0.1:3000` (loopback only; fails if another process holds 127.0.0.1:3000). |
 | `npm run build` | Production build into `build/` (`public/` is copied as is). |
 | `npm run preview` | Serves `build/` on `http://127.0.0.1:3000`, to check a build locally. |
-| `npm run lint` | ESLint (`eslint.config.js`: `@eslint/js` recommended, React Hooks, React Refresh). |
+| `npm run lint` | ESLint (`eslint.config.js`: `@eslint/js` recommended, React Hooks, React Refresh). Warnings fail it too (`--max-warnings 0`). |
 | `npm test` | Unit tests (`src/**/*.test.{js,jsx}`). Watch mode in a terminal; one run when `CI` is set or with `npm test -- --run`. |
 
 Configuration is in `vite.config.js` (dev/preview server, build output and browser target,
