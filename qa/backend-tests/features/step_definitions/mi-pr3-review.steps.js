@@ -181,3 +181,71 @@ Then('that update should be answered 200 within {int} ms', { timeout: 20000 }, a
   expect(response.status, `${JSON.stringify(response.body)} after ${took} ms; the other instance's stream: ${summary}`).to.equal(200);
   expect(took, `answer time (ms); the other instance's stream: ${summary}`).to.be.at.most(ms);
 });
+
+// --- Re-check at 687e6d5 --------------------------------------------------------------------------
+
+// QA-MI3-7
+Then(
+  'every one of them should be answered 200 within {int} ms of being sent',
+  { timeout: 20000 },
+  async function (ms) {
+    const outcomes = await Promise.all(this.burst);
+    const summary = outcomes.map(({ response, error, ms: took }) => `${error ? error.message : response.status} after ${took} ms`);
+    for (const { response, error } of outcomes) {
+      expect(error, summary.join(', ')).to.equal(undefined);
+      expect(response.status, summary.join(', ')).to.equal(200);
+    }
+    const slowest = Math.max(...outcomes.map(({ ms: took }) => took));
+    expect(slowest, `answer times: ${summary.join(', ')}`).to.be.at.most(ms);
+  }
+);
+
+// QA-MI3-8: waits for the client's events to settle (like push-bus.steps.js "in that order").
+Then('client {string} should not have received {string} after {string}', async function (alias, later, earlier) {
+  const events = this.receivedEvents[alias];
+  expect(events, `client "${alias}"`).to.not.equal(undefined);
+  const deadline = Date.now() + 3000;
+  while (!events.some(({ event }) => event === earlier) && Date.now() < deadline) await sleep(25);
+  await sleep(500);
+  const names = events.map(({ event }) => event);
+  const at = names.indexOf(earlier);
+  expect(at, `"${earlier}" received: ${names.join(', ')}`).to.be.at.least(0);
+  expect(names.slice(at + 1), `events of client "${alias}": ${names.join(', ')}`).to.not.include(later);
+});
+
+// QA-MI3-9: a free lease (released, as 687e6d5 keeps it) still reserved for a waiter that is gone.
+const GONE_WAITER = 'f'.repeat(32);
+
+Given(
+  'a gone waiter is registered on the free lease of my account, just before MongoDB\'s clock stepped back by {int} seconds',
+  async function (seconds) {
+    await AccountLease.collection.updateOne(
+      { _id: myLeaseKey(this) },
+      [{
+        $set: {
+          owner: null,
+          expiresAt: { $subtract: ['$$NOW', 1000] },
+          waiter: GONE_WAITER,
+          // What $$NOW was at its last poll, as the clock reads after stepping back.
+          waiterAt: { $add: ['$$NOW', seconds * 1000] },
+        },
+      }],
+      { upsert: true }
+    );
+  }
+);
+
+Given('a gone waiter is registered on the free lease of my account until {string}', async function (isoDate) {
+  await AccountLease.collection.updateOne(
+    { _id: myLeaseKey(this) },
+    [{
+      $set: {
+        owner: null,
+        expiresAt: { $subtract: ['$$NOW', 1000] },
+        waiter: GONE_WAITER,
+        waiterAt: { $literal: new Date(isoDate) },
+      },
+    }],
+    { upsert: true }
+  );
+});

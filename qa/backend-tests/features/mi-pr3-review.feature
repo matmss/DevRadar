@@ -142,3 +142,70 @@ Feature: QA review of multi-instance PR3 (one account's writes serialized across
     And another instance holds the lease of my account for 60 seconds
     When that code is redeemed on instance "A"
     Then the sign-in should answer 200 within 2000 ms
+
+  # --- Re-check at 687e6d5 (DEV's fixes for QA-MI3-1..6) ------------------------------------------
+
+  # QA-MI3-7. QA-MI3-4 is fixed for one write only. hold() now answers before the bus wait and the
+  # release, but the local queue keeps the account's key until they are done (`settled`), so the
+  # NEXT write of the account on the same instance still waits for the previous write's bus insert
+  # (up to publishWaitMs, 2 s) before it even starts. With a slow bus a burst of one account's
+  # writes on one instance answers 2 s apart again (the k-th after (k-1) x 2 s), and a sign-in
+  # right after a profile write waits for it too. The local order does not need this wait: the
+  # instance's bus is one FIFO, so its next publish is behind the previous one anyway; only another
+  # instance's next holder does.
+  @regression @P2
+  Scenario: QA-MI3-7 A slow bus does not delay the next write of the same account on the same instance
+    Given backend instances "A" and "B" share the database
+    And I am signed in as "gaearon"
+    And I registered on instance "A" with techs "ReactJS", latitude "-23.5510" and longitude "-46.6330"
+    And instance "A" has written its events to the bus
+    And the next bus write of instance "A" takes 3000 ms
+    When 2 profile updates of mine are sent to instance "A" at once
+    Then every one of them should be answered 200 within 800 ms of being sent
+
+  # QA-MI3-8. The watermark fence is bounded by watermarkWaitMs (2 s): when this instance's tailer
+  # lags longer (a cursor re-open backs off up to 5 s after repeated errors, and the tailer's state
+  # stays "tailing" meanwhile), the next holder pushes its own event and the previous holder's
+  # arrives later, so the watcher on B sees dev-deleted, then dev-updated: the ghost marker of
+  # QA-MI3-1 again. Documented as a residual, but avoiding it needs no unbounded wait: an event that
+  # arrives from the bus after a newer local push of the same account could be dropped for the
+  # local sockets instead of pushed out of order.
+  @integration @regression @P3
+  Scenario: QA-MI3-8 A tailer lagging past the watermark wait does not bring a deleted dev back on the next holder's sockets
+    Given backend instances "A" and "B" share the database
+    And a signed-in client "watcher-b" is connected to instance "B" at latitude "-23.5505", longitude "-46.6333" watching techs "ReactJS"
+    And I am signed in as "gaearon"
+    And I registered on instance "A" with techs "ReactJS", latitude "-23.5510" and longitude "-46.6330"
+    And client "watcher-b" should have received "new-dev" in that order
+    And instance "B" holds the next event it receives from the bus
+    When I update my profile on instance "A" with techs "ReactJS", latitude "-23.5512" and longitude "-46.6331"
+    Then the response status should be 200
+    When instance "B" has received the held event
+    And I delete my profile on instance "B"
+    Then the response status should be 204
+    When 2500 ms pass
+    And instance "B" is released
+    Then client "watcher-b" should not have received "dev-updated" after "dev-deleted"
+
+  # QA-MI3-9. QA-MI3-3 again, on the waiter registration (QA-MI3-5's handoff). A registration
+  # stays live while waiterAt > $$NOW - handoffMs, with no upper bound: a waiterAt written just
+  # before mongod's clock stepped back (or hand-edited) keeps a FREE lease reserved for a waiter
+  # that is long gone, for the size of the step (or until the date). Nobody else may take it, so
+  # every write of the account answers 503 after its wait and every sign-in waits 1 s, for that
+  # long. expiresAt is clamped to $$NOW + leaseMs since 687e6d5; waiterAt is not bounded at all.
+  # A live waiter sets waiterAt = $$NOW at every poll, so a registration dated ahead of $$NOW can
+  # only be such a leftover.
+  @edge @regression @P2
+  Scenario Outline: QA-MI3-9 A waiter registration dated ahead of MongoDB's clock reserves a free lease for one handoff at most
+    Given backend instances "A" and "B" share the database, with account leases of 15000 ms renewed every 5000 ms, waiting at most 2000 ms
+    And I am signed in as "gaearon"
+    And I registered on instance "A" with techs "ReactJS", latitude "-23.5510" and longitude "-46.6330"
+    And <registration>
+    When I update my profile on instance "B" with techs "Go", latitude "-23.5512" and longitude "-46.6331"
+    Then the response status should be 200
+    And no account lease should be stored
+
+    Examples:
+      | registration                                                                                                        |
+      | a gone waiter is registered on the free lease of my account, just before MongoDB's clock stepped back by 3600 seconds |
+      | a gone waiter is registered on the free lease of my account until "2999-01-01T00:00:00Z"                             |
