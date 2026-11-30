@@ -1,5 +1,3 @@
-import React from 'react';
-
 import '../SignIn/styles.css';
 
 // Shown when a stored session could not be checked (server unreachable, or rate limited with

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 
 import { formatCoordinate } from '../../services/coordinates';
 import './styles.css';

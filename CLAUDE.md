@@ -43,6 +43,7 @@ npm ci
 npm start                # Vite dev server, 127.0.0.1:3000 only (strictPort), SPA fallback for /auth/callback
 npm run build            # vite build -> build/ (what release.yml zips; also built on every PR, pr.yml `web-unit`)
 npm run preview          # serves build/ on 127.0.0.1:3000, same SPA fallback
+npm run lint             # ESLint 10 flat config (eslint.config.js, Vite's React template); on every PR (pr.yml `web-unit`)
 npm test                  # Vitest + jsdom unit tests (src/services, src/components); watch mode unless CI is set; on every PR (pr.yml `web-unit`, CI=true npm test -- --run)
 ```
 Config lives in `dev/web/vite.config.js` (dev server, build target, Vitest); `index.html` is at
