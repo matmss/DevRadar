@@ -182,6 +182,7 @@ function rateLimitedWarning(message, intervalMs) {
  *   publish: (event: string, position: { latitude: number, longitude: number }, techs: string[], payloadJson: string) => Promise<import('mongodb').ObjectId | null>,
  *   isPushed: (id: unknown) => boolean,
  *   whenPushed: (id: unknown, timeoutMs: number) => Promise<'pushed' | 'timeout' | 'off'>,
+ *   positionOf: (id: unknown) => Promise<import('mongodb').Timestamp | null>,
  *   start: () => void,
  *   stop: () => Promise<void>,
  *   ready: () => Promise<void>,
@@ -488,6 +489,19 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
     });
   }
 
+  /**
+   * The bus position (server `ts`) of the document with this `_id`, read once (the account lease
+   * records it when a watermark wait gives up, QA-MI3-8).
+   * @param {unknown} id
+   * @returns {Promise<import('mongodb').Timestamp | null>} null: unknown (no collection yet, gone)
+   */
+  async function positionOf(id) {
+    const target = coll;
+    if (!target) return null;
+    const doc = await target.findOne({ _id: id }, { projection: { ts: 1 } });
+    return doc && doc.ts instanceof Timestamp && !doc.ts.isZero() ? doc.ts : null;
+  }
+
   async function tail() {
     /** @type {Timestamp | null} the start (or latest re-seed) marker: never deliver at or below it */
     let floor = null;
@@ -679,6 +693,7 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
     publish,
     isPushed,
     whenPushed,
+    positionOf,
     start,
     stop,
     /** @returns {Promise<void>} once tailing has its start point (or the bus is disabled/stopped) */

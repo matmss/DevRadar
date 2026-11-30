@@ -195,7 +195,7 @@ Routes (`dev/backend/src/routes.js`):
   waiter?, waiterAt? }`, TTL index for cleanup only, built by `index.js`). Within an instance writes
   keep arrival order; across instances they run one at a time but **not in arrival order**: waiters
   poll with jittered backoff, and one live waiter registers in the lease and gets the next turn
-  (`handoffMs` 500 ms reservation, QA-MI3-5). Acquire = one pipeline `findOneAndUpdate` upsert on
+  (`handoffMs` 500 ms reservation, QA-MI3-5; a `waiterAt` ahead of `$$NOW` reserves nothing, QA-MI3-9). Acquire = one pipeline `findOneAndUpdate` upsert on
   `{ _id }` that takes the lease only if free (missing, `expiresAt` <= `$$NOW`, or no date) and not
   reserved for another waiter, and cuts a held expiry further ahead than `$$NOW` + lease back to that
   (QA-MI3-3; MongoDB refuses `$expr` in an upsert filter). Lease 15 s, renewed every 5 s by owner,
@@ -203,15 +203,22 @@ Routes (`dev/backend/src/routes.js`):
   early. The wait budget is **5 s from the request's arrival** (keyedQueue passes `arrivedAt` to
   `hold`, QA-MI3-2; at least one attempt), **1 s for the sign-in refresh** (`signInAcquireTimeoutMs`,
   QA-MI3-6), then `ProfileBusyError` (503 `profile_busy`, `Retry-After: 1`); a MongoDB error acquiring
-  is a `SharedStateError` (500, fail closed). The **answer goes out when the task settles**; then, in
-  the background, it waits (max 2 s) for the bus publishes the task made (`utils/publishTracker.js`,
-  AsyncLocalStorage; `devEvents` hands each `publish()` promise over) and releases: a conditional
-  update on `{ _id, owner }` that frees the lease (owner null) and stores the **watermark**
-  `lastEvent: { origin, id, at }` (the last written bus event). The local queue keeps the key until
-  then (QA-MI3-4). The next holder on another instance, if its tailer has not handled that event yet
-  (`bus.whenPushed`), runs its task at once but **fences its own local pushes** behind it (max 2 s,
-  `watermarkWaitMs`), so its own watchers get the events in database order too (QA-MI3-1);
-  local pushes of one account on one instance also stay behind the previous write's fence.
+  is a `SharedStateError` (500, fail closed). The **answer goes out when the task settles** and the
+  local queue goes on at once; the lease is **parked**: released (a conditional update on
+  `{ _id, owner }` that frees it, owner null, and stores the **watermark** `lastEvent: { origin, id,
+  at }`, the last written bus event) only after the bus publishes made under it settle (max 2 s;
+  `utils/publishTracker.js`, AsyncLocalStorage; `devEvents` hands each `publish()` promise over). The
+  next write of the same key on the same instance **carries the parked lease over** (one renewal by
+  owner that also reads the waiter reservation) and runs at once, unless another instance's waiter is
+  live or the lease has been held 60 s in all; then it is released and re-acquired, waiter first
+  (QA-MI3-4, QA-MI3-7). The next holder on another instance, if its tailer has not handled the
+  watermark event yet (`bus.whenPushed`), runs its task at once but **fences its own local pushes**
+  behind it (max 2 s, `watermarkWaitMs`), so its own watchers get the events in database order too
+  (QA-MI3-1); local pushes of one account on one instance also stay behind the previous write's
+  fence. If that wait gives up, the account is **superseded** up to that event (its bus `ts`, read
+  once, before the lease is released): older events of the account arriving later from the bus are
+  dropped for this instance's sockets (`devEvents.receive` asks `accountLeases.isSuperseded`; 10 s,
+  10000 accounts at most), newer ones never (QA-MI3-8).
   Release/renew errors only log (account id only). A lost lease logs one warn line and the write in
   flight finishes as usual (no fencing on a standalone: it may overlap the next holder's write;
   residual risks in `dev/docs/00-architecture.md` "Account leases"). Multi-key writes (`runAll`) take

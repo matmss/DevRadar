@@ -24,9 +24,17 @@ function fakeCollection() {
   const collection = {
     docs,
     calls,
+    reservedForOther: false,
     async findOneAndUpdate(filter, pipeline, options) {
       calls.push(['findOneAndUpdate', filter, options]);
       const { owner, expiresAt } = pipeline[0].$set;
+      if (owner === undefined) {
+        // carry: renew by owner, report whether another acquirer's waiter is live
+        const held = docs.get(filter._id);
+        if (!held || held.owner !== filter.owner) return null;
+        held.expiresAt = new Date(Date.now() + expiresAt.$add[1]);
+        return { reserved: collection.reservedForOther };
+      }
       const token = owner.$cond[1].$literal;
       const leaseMs = expiresAt.$cond[1].$add[1];
       const doc = docs.get(filter._id);
@@ -92,11 +100,25 @@ function leasesOver(collection, options = {}) {
   return createAccountLeases({ collection: () => collection, ...options });
 }
 
-/** @returns {Promise<unknown>} the task's result, after the lease work that follows it settled */
-async function holdAndSettle(leases, keys, task, options) {
+/** @returns {Promise<unknown>} the task's result, once the queue may go on (`settled`) */
+async function holdAndAnswer(leases, keys, task, options) {
   const { result, settled } = leases.hold(keys, task, options);
   const outcome = await result.then((value) => ({ value }), (error) => ({ error }));
   await settled;
+  if (outcome.error) throw outcome.error;
+  return outcome.value;
+}
+
+/** @returns {Promise<void>} once this instance holds (or has parked) no lease, at most 3 s */
+async function untilReleased(leases) {
+  const deadline = Date.now() + 3000;
+  while (leases.status().held.length > 0 && Date.now() < deadline) await sleep(2);
+}
+
+/** @returns {Promise<unknown>} the task's result, after its leases were released (parked, then freed) */
+async function holdAndSettle(leases, keys, task, options) {
+  const outcome = await holdAndAnswer(leases, keys, task, options).then((value) => ({ value }), (error) => ({ error }));
+  await untilReleased(leases);
   if (outcome.error) throw outcome.error;
   return outcome.value;
 }
@@ -147,9 +169,11 @@ describe('createAccountLeases', () => {
       return 'answer';
     });
     await expect(result).resolves.toBe('answer');
-    expect(isHeld(collection, KEY)).toBe(true); // still held: waiting for the publish
+    await settled; // the local queue may go on
+    expect(isHeld(collection, KEY)).toBe(true); // still held (parked): waiting for the publish
+    expect(leases.status().parked).toEqual([KEY]);
     publishDone(new ObjectId());
-    await settled;
+    await untilReleased(leases);
     expect(isHeld(collection, KEY)).toBe(false);
     await leases.close();
   });
@@ -368,6 +392,119 @@ describe('createAccountLeases', () => {
     await leases.close();
   });
 
+  describe('carrying the lease over to the next local write (QA-MI3-7)', () => {
+    it('the next write of the key runs under the parked lease at once, and one release follows both', async () => {
+      const collection = fakeCollection();
+      const publishes = createPublishTracker();
+      const bus = fakeBus();
+      const leases = leasesOver(collection, { publishes, bus });
+      let slowPublish;
+      await holdAndAnswer(leases, [KEY], async () => {
+        publishes.track(new Promise((resolve) => { slowPublish = resolve; }));
+      });
+      const firstOwner = collection.docs.get(KEY).owner;
+      const second = new ObjectId();
+      const started = Date.now();
+      await holdAndAnswer(leases, [KEY], async () => {
+        expect(collection.docs.get(KEY).owner).toBe(firstOwner); // carried, not re-acquired
+        publishes.track(Promise.resolve(second));
+      });
+      expect(Date.now() - started).toBeLessThan(100); // did not wait for the first write's publish
+      expect(collection.calls.filter(([method, , options]) => method === 'findOneAndUpdate' && options.upsert)).toHaveLength(1);
+      await sleep(20);
+      expect(isHeld(collection, KEY)).toBe(true); // the release waits for the first write's publish too
+      slowPublish(new ObjectId());
+      await untilReleased(leases);
+      expect(isHeld(collection, KEY)).toBe(false);
+      expect(collection.docs.get(KEY).lastEvent.id).toBe(second);
+      await leases.close();
+    });
+
+    it('does not carry over when another instance\'s waiter is registered: releases, then acquires', async () => {
+      const collection = fakeCollection();
+      const leases = leasesOver(collection);
+      await holdAndAnswer(leases, [KEY], async () => {});
+      const firstOwner = collection.docs.get(KEY).owner;
+      collection.reservedForOther = true;
+      await holdAndAnswer(leases, [KEY], async () => {
+        expect(collection.docs.get(KEY).owner).not.toBe(firstOwner); // released, then acquired anew
+      });
+      await untilReleased(leases);
+      await leases.close();
+    });
+
+    it('does not carry over a lease held for maxHoldMs in all', async () => {
+      const collection = fakeCollection();
+      const leases = leasesOver(collection, { maxHoldMs: 30 });
+      await holdAndAnswer(leases, [KEY], () => sleep(40));
+      const firstOwner = collection.docs.get(KEY).owner;
+      await holdAndAnswer(leases, [KEY], async () => {
+        expect(collection.docs.get(KEY).owner).not.toBe(firstOwner);
+      });
+      await untilReleased(leases);
+      await leases.close();
+    });
+  });
+
+  describe('superseded accounts (QA-MI3-8)', () => {
+    it('after a watermark wait gives up, drops older bus events of the account up to that event, never newer ones', async () => {
+      const id = new ObjectId();
+      const publishes = createPublishTracker();
+      const bus = fakeBus();
+      const { Timestamp } = require('../../../dev/backend/node_modules/mongoose').mongo;
+      bus.positionOf = async () => new Timestamp({ t: 100, i: 5 });
+      const collection = fakeCollection();
+      collection.docs.set(KEY, {
+        owner: null, expiresAt: new Date(Date.now() - 1), lastEvent: { origin: 'a'.repeat(24), id, at: new Date() },
+      });
+      const leases = leasesOver(collection, { publishes, bus, watermarkWaitMs: 20 });
+      let fence;
+      await holdAndAnswer(leases, [KEY], async () => { fence = publishes.fence(); });
+      await fence;
+      await untilReleased(leases); // the release waited for the position to be recorded
+      expect(leases.isSuperseded(810438, { _id: new ObjectId(), ts: new Timestamp({ t: 100, i: 4 }) })).toBe(true);
+      expect(leases.isSuperseded(810438, { _id: new ObjectId(), ts: new Timestamp({ t: 100, i: 6 }) })).toBe(false);
+      expect(leases.isSuperseded(999, { _id: new ObjectId(), ts: new Timestamp({ t: 1, i: 1 }) })).toBe(false);
+      expect(leases.isSuperseded(810438, { _id: id, ts: new Timestamp({ t: 100, i: 5 }) })).toBe(true); // the mark
+      expect(leases.isSuperseded(810438, { _id: new ObjectId(), ts: new Timestamp({ t: 1, i: 1 }) })).toBe(false); // cleared
+      await leases.close();
+    });
+
+    it('with a failing position lookup, drops the account\'s bus events until the mark itself, then none', async () => {
+      const id = new ObjectId();
+      const publishes = createPublishTracker();
+      const bus = fakeBus();
+      bus.positionOf = async () => { throw new Error('slow or down'); };
+      const collection = fakeCollection();
+      collection.docs.set(KEY, {
+        owner: null, expiresAt: new Date(Date.now() - 1), lastEvent: { origin: 'a'.repeat(24), id, at: new Date() },
+      });
+      const leases = leasesOver(collection, { publishes, bus, watermarkWaitMs: 20 });
+      let fence;
+      await holdAndAnswer(leases, [KEY], async () => { fence = publishes.fence(); });
+      await fence;
+      await untilReleased(leases);
+      expect(leases.isSuperseded(810438, { _id: new ObjectId(), ts: null })).toBe(true); // older: before the mark
+      expect(leases.isSuperseded(810438, { _id: id, ts: null })).toBe(true); // the mark: dropped, then cleared
+      expect(leases.isSuperseded(810438, { _id: new ObjectId(), ts: null })).toBe(false);
+      await leases.close();
+    });
+
+    it('drops nothing when the event is no longer on the bus', async () => {
+      const publishes = createPublishTracker();
+      const bus = fakeBus();
+      bus.positionOf = async () => null;
+      const collection = fakeCollection();
+      collection.docs.set(KEY, {
+        owner: null, expiresAt: new Date(Date.now() - 1), lastEvent: { origin: 'a'.repeat(24), id: new ObjectId(), at: new Date() },
+      });
+      const leases = leasesOver(collection, { publishes, bus, watermarkWaitMs: 20 });
+      await holdAndSettle(leases, [KEY], async () => {});
+      expect(leases.isSuperseded(810438, { _id: new ObjectId(), ts: null })).toBe(false);
+      await leases.close();
+    });
+  });
+
   describe('the watermark fence (QA-MI3-1)', () => {
     /** A collection whose lease of KEY was released by another instance after event `id`. */
     function releasedByOther(id, ageMs = 10) {
@@ -384,7 +521,7 @@ describe('createAccountLeases', () => {
       const bus = fakeBus();
       const leases = leasesOver(releasedByOther(id), { publishes, bus });
       let fence;
-      const answer = await holdAndSettle(leases, [KEY], async () => { fence = publishes.fence(); return 'ran at once'; });
+      const answer = await holdAndAnswer(leases, [KEY], async () => { fence = publishes.fence(); return 'ran at once'; });
       expect(answer).toBe('ran at once');
       expect(fence).toBeInstanceOf(Promise);
       let passed = false;
@@ -420,7 +557,7 @@ describe('createAccountLeases', () => {
       const bus = fakeBus();
       const leases = leasesOver(releasedByOther(new ObjectId()), { publishes, bus, watermarkWaitMs: 30 });
       let fence;
-      await holdAndSettle(leases, [KEY], async () => { fence = publishes.fence(); });
+      await holdAndAnswer(leases, [KEY], async () => { fence = publishes.fence(); });
       await fence;
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toMatch(/^Account lease: the previous live event of github_id 810438 had not reached this instance's sockets after 30 ms/);
@@ -436,11 +573,11 @@ describe('createAccountLeases', () => {
       let second;
       // The first write publishes its own event, so the second finds this instance's own watermark:
       // only the first write's pending fence can hold it.
-      await holdAndSettle(leases, [KEY], async () => {
+      await holdAndAnswer(leases, [KEY], async () => {
         first = publishes.fence();
         publishes.track(Promise.resolve(new ObjectId()));
       });
-      await holdAndSettle(leases, [KEY], async () => { second = publishes.fence(); });
+      await holdAndAnswer(leases, [KEY], async () => { second = publishes.fence(); });
       expect(second).toBeInstanceOf(Promise);
       const order = [];
       second.then(() => order.push('second'));
@@ -465,7 +602,7 @@ describe('createAccountLeases', () => {
     await leases.close();
     expect(Date.now() - started).toBeLessThan(500);
     expect(isHeld(collection, KEY)).toBe(false);
-    expect(leases.status()).toEqual({ closed: true, held: [] });
+    expect(leases.status()).toEqual({ closed: true, held: [], parked: [] });
     expect(isProfileBusy(await waiting)).toBe(true);
     expect(isProfileBusy(await leases.hold([KEY], async () => 'refused').result.catch((e) => e))).toBe(true);
     releaseTask('late');

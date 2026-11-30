@@ -168,10 +168,12 @@ Three layers, one shared backend:
     its lease. Within an instance they run in arrival order, as before; **across instances they are
     serialized but not FIFO**. One fairness rule (QA-MI3-5): an acquirer that finds the lease held
     registers as its `waiter` (its owner token and `waiterAt`, refreshed by each poll); while that
-    registration is younger than **500 ms** (`handoffMs`; a waiter polls at least every ~200 ms) a
-    free lease can be taken only by that waiter, so the instance that just released cannot take it
-    straight back for its next write. One waiter at a time (the first; a stale registration is
-    taken over); an acquirer that gives up removes its registration. No FIFO among several
+    registration is younger than **500 ms** (`handoffMs`; a waiter polls at least every ~200 ms)
+    and not dated ahead of `$$NOW` (a leftover from before a mongod clock step back, or
+    hand-edited, would otherwise reserve the lease until that date, QA-MI3-9) a free lease can be
+    taken only by that waiter, and the holding instance does not carry the lease over to its next
+    write (below), so it cannot keep the lease while another instance waits. One waiter at a time (the first; a stale registration is
+    taken over); an acquirer that gives up, or that `close()` stops, removes its registration. No FIFO among several
     waiting instances, and a free lease can sit idle up to one poll interval while its waiter is
     on its way.
   - **Document:** `{ _id: "github_id:<id>", owner: <16 random bytes, hex, per acquisition> | null,
@@ -208,10 +210,18 @@ Three layers, one shared backend:
   - **Release:** a conditional update on `{ _id, owner }` (never frees a lease someone else took
     over) that frees it and stores the watermark (below). A release error logs one warn line and
     never fails a request (the lease then expires on its own).
-  - **Answer first** (QA-MI3-4): the write's HTTP answer goes out as soon as its task settles. The
-    wait for its bus publishes and the release follow in the background; the local queue keeps the
-    account's key until they are done, so the next local write still waits. A slow bus delays the
-    live event and the account's next write, never the answer.
+  - **Answer first, carry over** (QA-MI3-4, QA-MI3-7): the write's HTTP answer goes out as soon as
+    its task settles, and the local queue goes on at once. The lease is **parked**: released only
+    once the bus publishes made under it settled. The next write of the same account on the same
+    instance needs no such wait (the instance's bus publishes are one FIFO, so its events stay in
+    order anyway), so it **carries the parked lease over**: one conditional renewal on
+    `{ _id, owner }` that also reads whether another instance's waiter is live. No live waiter, and
+    the lease held for less than 60 s in all (`maxHoldMs`): the write runs under the same lease at
+    once, and the release then waits for the publishes of every write that ran under it. Otherwise
+    (a live waiter, a lost lease, an error, 60 s reached): the parked lease is released after its
+    publishes and the next write acquires like anyone else, so the waiter goes first. A slow bus
+    delays the live events and the handoff to another instance, never an answer, and a burst of
+    one account's writes on one instance is not spaced by the bus.
   - **Clock steps:** a mongod clock step back is covered by the clamp above (at most one extra
     lease length). A step **forward** of more than 10 s (lease minus renew interval) between two
     renewals expires live leases early: they can then be taken over (the lost-lease case below).
@@ -245,15 +255,28 @@ Three layers, one shared backend:
       order too, and the request is not slowed. (Chosen over routing an instance's own events
       through its tailer, which would add the tail latency to every push on a single instance and
       drop local pushes when the bus fails.)
+    - **A tailer lagging past the wait** (QA-MI3-8, e.g. a cursor re-open backing off up to 5 s):
+      when the fence gives up, the account is marked **superseded** up to the watermark event: its
+      bus position (`ts`, `bus.positionOf`, read once, bounded 1 s) is recorded, and until the
+      tailer reaches that event (at most 10 s; 10000 accounts at most, oldest dropped) every event
+      of that account arriving from the bus at or before that position is **dropped for this
+      instance's sockets** (`devEvents.receive` asks `accountLeases.isSuperseded`, by the payload's
+      `github_id`), instead of being pushed after the newer local one (which would bring a deleted
+      dev back). A genuinely newer remote event is never dropped: it can only be written after this
+      holder released the lease, the release waits for the position to be recorded, and mongod's
+      `ts` only grows. If the read is slow (over 1 s) or fails, the mark is the event itself: the
+      account's bus events are dropped until the tailer reaches it (one account's events are
+      strictly ordered on the bus, so newer ones come after it), at most 10 s; if the event is no
+      longer on the bus, nothing is dropped.
     - **Not covered:** a bus that does not tail on the next holder (disabled or stopped: no wait),
-      a tailer lagging more than 5 s (the watermark is then assumed handled) or more than the 2 s
-      wait, a lost lease, and a bus write that took more than 2 s (no watermark is stored for it).
-    - The bus's dedupe keys now really are the documents' `_id` (PR2 read `mongoose.mongo.EJSON`,
-      undefined on this driver, so every key had fallen back to the server `ts`; still unique, but
-      not what the docs said, and the watermark needs the `_id`).
-  - **Cost per write:** an acquire round trip before the task; the bus wait and the release round
-    trip come after the answer (a back-to-back next write of the same account on the same instance
-    still waits for them). Single instance, one client writing sequentially, in-memory mongod
+      a tailer lagging more than 5 s at acquire time (the watermark is then assumed handled) or
+      more than 10 s after the wait gave up, a lost lease, a bus write that took more than 2 s (no
+      watermark is stored for it), and legacy devs without a `github_id` (no account to compare).
+    - The watermark relies on the bus's dedupe keys being the documents' `_id` (PR2, 223ebd6: EJSON
+      from `mongoose.mongo.BSON`).
+  - **Cost per write:** an acquire round trip before the task (or the carry-over renewal for a
+    back-to-back write of the same account on the same instance); the bus wait and the release
+    round trip come after the answer. Single instance, one client writing sequentially, in-memory mongod
     (2026-11-30, QA's bench, mean of the warm round vs PR2): `PUT /devs/me` +1.3 ms, `DELETE` +1.0
     ms, `POST /devs` +1.1 ms; `GET /devs/me` unchanged.
   - **Several keys** (`keyedQueue.runAll` via `inLoginOrder`): the local keys in sorted order, then
@@ -271,8 +294,9 @@ Three layers, one shared backend:
     API holds the account's lease makes one of the two miss: the CLI reports "changed since read",
     or the API's conditional write misses and retries / starts over. Neither side corrupts the
     other; connected clients see the CLI's change on their next search, as before.
-  - **Lifecycle:** `context.close()` stops every renewal, frees the leases this instance holds
-    (best effort, at most 2 s even with MongoDB unreachable), wakes acquirers that are waiting and
+  - **Lifecycle:** `context.close()` stops every renewal, frees the leases this instance holds or
+    has parked (best effort, at most 2 s even with MongoDB unreachable), wakes acquirers that are
+    waiting (they remove their waiter registration) and
     refuses new acquisitions with `ProfileBusyError` (a client retries, e.g. on another instance).
     No timer of the lease module outlives `close()` (`qa/backend-tests/unit/accountLeasesClose.test.js`).
     A task still running at `close()` loses its lease early and finishes without it (accepted for
@@ -282,7 +306,8 @@ Three layers, one shared backend:
     acquireTimeoutMs, signInAcquireTimeoutMs, maxHoldMs, publishWaitMs, watermarkWaitMs, handoffMs,
     closeTimeoutMs } })`, tests only): `qa/backend-tests/features/account-lease.feature`, QA's
     `mi-pr3-review.feature`, the queue scenario of `multi-instance.feature`,
-    `qa/backend-tests/unit/accountLeases.test.js`.
+    `qa/backend-tests/unit/accountLeases.test.js`. `status()` lists the leases held (running or
+    parked) and the parked ones.
 - **External dependency:** GitHub is only called during sign-in (OAuth token
   exchange, then `GET https://api.github.com/user` with the user's access
   token). Registration makes no GitHub call, so the unauthenticated 60 req/hr

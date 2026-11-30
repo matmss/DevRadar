@@ -19,7 +19,9 @@
 // And the next holder's OWN sockets: the previous holder's event reaches them through this
 // instance's bus tailer, which may lag, so a write whose account still has such an event in flight
 // gets a fence (`deliveryFence`, from the lease's watermark) and its local pushes wait for it
-// (QA-MI3-1). Without a fence (the usual case) the local push happens at once, as in PR2.
+// (QA-MI3-1). Without a fence (the usual case) the local push happens at once, as in PR2. If the
+// fence gives up (bounded), the account is marked superseded and receive() drops the older events
+// that arrive late for this instance's sockets (QA-MI3-8).
 //
 // A failed bus write is logged (one line, no payload) and never fails the request: the database
 // write is done and the local sockets got the push; remote clients catch up on their next search.
@@ -82,10 +84,12 @@ function busEventOf(doc) {
  *   deliveryFence?: (() => Promise<void> | null) | null }} [options] - `onPublish` gets the
  *   promise of every bus publish (settles once written or dropped); `deliveryFence` returns what
  *   this instance's local pushes of the running write must wait for, or null (serverContext.js:
- *   both from the publish tracker the account lock uses)
+ *   both from the publish tracker the account lock uses); `superseded(githubId, doc)` tells
+ *   whether an event from the bus is older than a local push already made for that account
+ *   (utils/accountLeases.js isSuperseded, QA-MI3-8)
  * @returns {DevEvents}
  */
-function createDevEvents(realtime, bus = null, { onPublish = null, deliveryFence = null } = {}) {
+function createDevEvents(realtime, bus = null, { onPublish = null, deliveryFence = null, superseded = null } = {}) {
   /**
    * Pushes to this instance's sockets that match.
    * @param {string} event
@@ -155,6 +159,10 @@ function createDevEvents(realtime, bus = null, { onPublish = null, deliveryFence
   function receive(doc) {
     const received = busEventOf(doc);
     if (!received) return false;
+    // Older than what this instance already pushed for the account (its next write ran here while
+    // the tailer lagged): pushing it now would show a stale or deleted dev. Handled, not pushed.
+    const { payload } = received;
+    if (superseded && payload && typeof payload === 'object' && superseded(payload.github_id, doc)) return true;
     deliver(received.event, received.position, received.techs, received.payload);
     return true;
   }

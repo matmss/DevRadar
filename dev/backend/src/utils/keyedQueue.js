@@ -13,10 +13,10 @@
 // lease. Without `hold` (unit tests), tasks just run.
 //
 // `hold` answers two things: the task's `result` (what the caller gets, as soon as the task
-// settles) and `settled` (when the keys may go to the next task: after the lease work that follows
-// the task, e.g. waiting for its bus publishes and releasing the lease, QA-MI3-4). The keys stay
-// held here until `settled`, so the caller's answer never waits for that work, but the next task
-// of the key does. Each call also passes `hold` its arrival time (`arrivedAt`, performance.now()
+// settles) and `settled` (when the keys may go to the next task: the account leases settle it once
+// the task settled and its leases are parked, so the next local write can carry them over without
+// waiting for the bus, QA-MI3-7; the leases' release to other instances follows in the background).
+// The keys stay held here until `settled`. Each call also passes `hold` its arrival time (`arrivedAt`, performance.now()
 // when run/runAll was called, or the caller's), so a wait budget runs from the request's arrival,
 // not from when it reached the head of the queue (QA-MI3-2).
 //

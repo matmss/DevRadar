@@ -369,8 +369,13 @@ Then('instance {string} should hold the lease of my account', async function (na
   expect(lease.expiresAt).to.be.instanceOf(Date);
 });
 
-Then('instance {string} should hold no account lease', function (name) {
-  expect(instanceNamed(this, name).context.accountLeases.status().held).to.deep.equal([]);
+// A lease stays parked (held) after a write until that write's bus publishes settled, then is
+// released (QA-MI3-7); this waits for that, up to 2.5 s.
+Then('instance {string} should hold no account lease', async function (name) {
+  const { accountLeases } = instanceNamed(this, name).context;
+  const deadline = Date.now() + 2500;
+  while (accountLeases.status().held.length > 0 && Date.now() < deadline) await sleep(20);
+  expect(accountLeases.status().held).to.deep.equal([]);
 });
 
 Then('the lease of my account should keep its owner for {int} ms, never expiring', async function (ms) {
