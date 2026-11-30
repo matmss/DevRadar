@@ -297,10 +297,30 @@ Legend: **P** = Priority (P1 highest), **Type** = Functional / Regression / Inte
   - OAuth state (inverted by PR1): a state from `GET /auth/github` on A is accepted at B's callback (302 to the client with a one-time code), and then 400 `state_invalid` at A's.
   - One-time code (inverted by PR1): a code issued by A is redeemed on B (200, session token for the user), and then 400 `code_invalid` on A.
   - Rate limits (inverted by PR1): with a sign-in limit of 2, two starts on A then one on B is 429 `rate_limited`.
-  - Sockets: a watcher on each instance; each instance lists exactly its own socket; a registration on A pushes `new-dev` to A's watcher and nothing to B's within 1 s.
+  - Sockets (inverted by PR2): a watcher on each instance; each instance lists exactly its own socket, before and after a registration on A, which pushes `new-dev` to A's watcher and, through the push bus, to B's (TC-040).
   - Write queues: A's `DELETE /devs/me` held at the database leaves 1 account queued on A and 0 on B; the same account's `DELETE` on B answers 204 meanwhile; released, A's answers 404 `dev_not_found` and A's queue is empty.
   - Later phases invert these on purpose: PR1 (state, codes, rate limits in MongoDB) inverted the first three, PR2 (cross-instance push) the push to B's watcher, PR3 (per-account lease lock) makes B's delete wait for A's.
 - **Automated:** `qa/backend-tests/features/multi-instance.feature` (`@multi-instance @regression`, 5 scenarios).
+
+## TC-040 — Live pushes reach the sockets of every instance (multi-instance PR2)
+- **Requirement:** FR-4.2, FR-4.3 (live pushes to nearby, tech-matching subscribers), US-4 write ordering, Q4 (dev-updated follows the new position and techs). Bus design in `dev/docs/00-architecture.md` "Live push bus".
+- **Type:** Integration / Regression | **P1** (P2 for failure handling)
+- **Preconditions:** As TC-038 (instances "A" and "B", more started with `startTestInstance`). The bus is the capped collection `dev_events`, never emptied between scenarios; scratch bus collections (`dev_events_not_capped`, `dev_events_tiny`) are dropped after their scenario.
+- **Steps / expected result:**
+  - `dev-updated` from A reaches B's watcher at the new position and techs, not B's watcher that only matched the old ones; `dev-deleted` from A reaches B's watcher at the last position, nothing reaches B's watcher 360 km away; remote watchers far away or watching other techs get nothing.
+  - Payload identity: a watcher on A and one on B receive the same events with byte-identical JSON payloads, for a normal dev and for a hand-edited dev with a string `_id` (both get that `_id`).
+  - Order: with A's first bus write delayed 300 ms, register, update and delete on A arrive on B as `new-dev, dev-updated, dev-deleted`.
+  - No replay: an instance started after A's `new-dev` was on the bus gets nothing within 1 s, then A's next `dev-updated` only.
+  - A failed bus write: the registration still answers 200, A's watcher gets `new-dev`, B's nothing; exactly one warning `could not publish 1 event(s)`, no log line holds the dev's data or a token; the next event reaches B.
+  - A pre-existing non-capped bus collection: the instance logs one error naming it, runs local-only (bus state `disabled`), its own watcher still gets its pushes, the collection is untouched (not capped, same documents).
+  - Close: each instance has one tailing cursor on the database (`$currentOp`, matched by its origin); after closing B, B's bus is stopped and has none, A's still works.
+  - Cursor killed on the database (`killCursors`) after a delivered event: one warning, re-opened, and B gets exactly `new-dev, dev-updated` (nothing lost, nothing repeated by the re-open overlap). The bus collection dropped under A and B: created capped again, both re-open a cursor that stays open, the next event reaches B. Cursor opens failing with a network error: 2 to 6 attempts in 1.5 s (backoff, no spin), and the event published meanwhile arrives once opening works again.
+  - Fell behind (a 3-document capped bus, C holding its delivery while D writes 5 updates): a `fell behind` warning, C re-opens at the latest point and gets the next event; it received exactly `new-dev, dev-updated` (nothing replayed from the lost window).
+  - Mobile: the socket is created with `transports: ['websocket']` (`dev/tests/mobile/services/socket.test.js`).
+  - QA review (QA-MI2-1..6, `mi-pr2-review.feature`, `unit/devEventBusClose.test.js`): a WebSocket-only native client sending the backend's own origin (as React Native does) is accepted, and so is the pre-PR2 polling-then-upgrade client; a bus document whose `_id` cannot be turned into a string, a burst of 200 malformed documents (at most 10 log lines), an event dated an hour ahead followed by a re-open, and a drop just before a bus write (the collection is created capped again, no "disabled") do not stop later deliveries; `stop()` settles within 2 s (+1 s slack) with MongoDB up and unreachable.
+  - Fix follow-ups (`push-bus.feature`, `cors.feature`, `unit/cors.test.js`): an event committed late with a `ts` 3 s older than the newest is still delivered after a re-open (5 s overlap); after an event dated in the future, an event published while the cursor is down still arrives and no "clock went back" is logged; an event whose push throws is skipped (one line), later ones arrive, the cursor stays open. The Socket.io origin check accepts the backend's own origin only by Host (or the first X-Forwarded-Host with `TRUST_PROXY`), refuses another port, a foreign origin on polling and on WebSocket, and X-Forwarded-Host without `TRUST_PROXY`.
+  - QA re-check (QA-MI2-7, QA-MI2-8, `mi-pr2-recheck.feature`): an instance started after bus events dated 30 min ahead (a mongod clock step back) replays none of them; such an event is not delivered again by a later re-open; after 20001 recent events a re-open delivers none twice. `cors.feature`: X-Forwarded-Host from a peer `TRUST_PROXY` does not trust is ignored.
+- **Automated:** `qa/backend-tests/features/push-bus.feature` (`@multi-instance @push-bus`, 17 scenarios), QA's `mi-pr2-review.feature` (`@mi-pr2-review`, 6 scenarios) and `mi-pr2-recheck.feature` (`@mi-pr2-recheck`, 3 scenarios), `cors.feature` (5 own-origin scenarios), `unit/cors.test.js`, `unit/devEventBusClose.test.js`, plus the inverted socket scenario of `multi-instance.feature`.
 
 ## TC-039 — Sign-in state, one-time codes and rate limits are shared by every instance (multi-instance PR1)
 - **Requirement:** US-1 (sign-in, rate limits) and the auth spec's security criteria (`dev/docs/03-auth-spec.md`: single-use `state`, short-lived one-time code, rate-limited auth endpoints, no secrets in logs), US-4 (profile change rate limit per account). PO acceptance criteria AC-1.1 to AC-1.7 and AC-2.1 to AC-2.3 of multi-instance PR1.
@@ -376,14 +396,14 @@ Legend: **P** = Priority (P1 highest), **Type** = Functional / Regression / Inte
 |---|---|
 | FR-1 | TC-001, TC-002, TC-003, TC-004, TC-011, TC-012, TC-013, TC-031, TC-032, TC-037 |
 | US-3 (auth) | TC-001, TC-002, TC-011, TC-012, TC-025 |
-| US-4 (auth) | TC-031, TC-032, TC-033, TC-037, TC-038, TC-039 |
+| US-4 (auth) | TC-031, TC-032, TC-033, TC-037, TC-038, TC-039, TC-040 |
 | US-6 (auth) | TC-015, TC-016, TC-023, TC-024, TC-025, TC-026, TC-029, TC-033 |
 | US-5 (auth) | TC-027, TC-028 |
 | US-7 (auth) | TC-019, TC-030, TC-034 |
 | US-8, Q10 (auth) | TC-002, TC-031, TC-032, TC-034, TC-035, TC-036 |
 | FR-2 | TC-007, TC-027 |
 | FR-3 | TC-008, TC-009, TC-010, TC-027 |
-| FR-4 | TC-004, TC-005, TC-006, TC-019, TC-028, TC-031, TC-032, TC-038 |
+| FR-4 | TC-004, TC-005, TC-006, TC-019, TC-028, TC-031, TC-032, TC-038, TC-040 |
 | FR-5 | TC-014, TC-015, TC-016, TC-029, TC-033, TC-037 |
 | FR-6 | TC-017, TC-018, TC-019, TC-020, TC-021, TC-030, TC-037 |
 | FR-7 | TC-012, TC-034, TC-035, TC-036 |

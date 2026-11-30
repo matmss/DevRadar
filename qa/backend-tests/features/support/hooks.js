@@ -55,6 +55,12 @@ Before(async function () {
   }
   // Belt and braces for the shared stores (the same documents; also what other harnesses call).
   await Promise.all([this.context.rateLimits.reset(), this.context.signInStores.clear()]);
+  // The live push bus (`dev_events`, a capped collection, multi-instance PR2) is NOT emptied: it
+  // has no model, so the loop above skips it, and it must not be dropped or emptied under the
+  // tailing cursors of running instances. It needs no reset: an instance delivers only events
+  // published after its own start marker (services/devEventBus.js), and every instance of the
+  // previous scenario was closed by the After hook below, which also waited for its queued bus
+  // writes. So this scenario's instances never see an earlier scenario's events.
 
   nock.cleanAll();
   nock.disableNetConnect();
@@ -111,6 +117,11 @@ After(async function () {
   for (const { server } of this.extraInstances || []) {
     if (server.listening) await closeServer(server);
   }
+  // Stops every instance's bus tailer and waits for its queued bus writes (also for an instance
+  // whose server never listened, or did not close within CLOSE_TIMEOUT_MS), so no cursor or late
+  // write outlives the scenario. Idempotent: closing a server already called it.
+  const contexts = [this.context, ...(this.extraInstances || []).map(({ context }) => context)];
+  await Promise.all(contexts.filter(Boolean).map((context) => context.close()));
   this.extraInstances = [];
 
   nock.cleanAll();

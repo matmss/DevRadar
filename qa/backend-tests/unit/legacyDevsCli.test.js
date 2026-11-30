@@ -206,8 +206,9 @@ describe('isolation from the API (AC-23, AC-24, AC-25)', () => {
     });
   });
 
+  // devEventBus/serverContext: the tool publishes no live event to the push bus (multi-instance PR2).
   it('the tool makes no HTTP call and takes no API lock or socket', () => {
-    const forbidden = /^(node:)?(https?|http2|net|tls|dgram)$|axios|socket\.io|websocket|devEvents|devOwnership|keyedQueue/;
+    const forbidden = /^(node:)?(https?|http2|net|tls|dgram)$|axios|socket\.io|websocket|devEvents|devEventBus|serverContext|devOwnership|keyedQueue/;
     scriptFiles.forEach((file) => {
       requiresOf(file).forEach((id) => expect(`${path.relative(BACKEND, file)}: ${id}`).not.toMatch(forbidden));
     });

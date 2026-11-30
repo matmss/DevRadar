@@ -76,7 +76,88 @@ Three layers, one shared backend:
   | `dev-updated` | a dev's login was refreshed (its owner renamed on GitHub, then signed in or saved), or the dev was displaced from a login GitHub gave to someone else (placeholder login, `github_username_stale: true`) | its position and techs | the dev |
   | `dev-deleted` | `DELETE /devs/me` succeeded | the last position and techs | `{ _id, github_id, github_username }` only |
 
-  Events are sent from `services/devEvents.js`.
+  Events are sent from `services/devEvents.js`, to the matching sockets of **every** backend
+  instance (multi-instance PR2): see "Live push bus" below.
+- **Live push bus** (multi-instance PR2, `backend/src/services/devEventBus.js`). Each instance
+  keeps its own sockets and matches them itself; the instances exchange the events through
+  MongoDB, nothing else (standalone mongod 4.4+: no replica set, no change streams, no Redis).
+  - **Collection** `dev_events`, **capped** (16 MB, at most 50000 documents), created capped by
+    the first instance that needs it (concurrent creation is fine). An insert cannot stop MongoDB
+    from creating a missing collection, so a drop just before a publish leaves an uncapped one
+    (QA-MI2-4): an uncapped `dev_events` that holds nothing but bus documents (or nothing) is the
+    bus's own and is dropped and created capped again by the next tailer that checks (on every
+    re-open; its few events are stale). Any other uncapped `dev_events` is never touched: the
+    instance logs an error and runs local-only (its pushes reach only its own sockets). Fix: drop
+    it (it only ever holds live events) or `convertToCapped`, and restart. The publisher checks the
+    collection once, then writes; a failed check fails only that batch. A document: `{ _id, ts, kind: 'event' | 'marker', origin, event, position:
+    { latitude, longitude }, techs, payload }`; `origin` is a random id per server context,
+    `payload` the JSON text Socket.io sends for the local push. No tokens, no request data.
+  - **Publishing** (`announce()`): first the local sockets, exactly as before (same payload, same
+    moment, so one instance behaves and performs as it always did); then the event joins this
+    instance's bus FIFO, written with an ordered `insertMany`, one batch at a time. `announce()` runs
+    inside the per-account write queue in database order, so one account's events reach the bus,
+    and every instance, in the order of its writes. The insert is not awaited by the request: the
+    account's queue key is not held for the bus round trip and the response time does not change. A
+    failed insert logs one warning (count and error code; no payload, ids or keys), drops that
+    batch and never fails the request: the database write happened and the local sockets got the
+    push; remote clients catch up on their next search. More than 1000 queued events (MongoDB down)
+    drops the oldest, logged.
+  - **Tailing**: started when the HTTP server listens (`createServer`), once mongoose is connected;
+    a tailable awaitData cursor over `{ ts > from, kind: 'event', origin != mine }`, read in
+    `$natural` (insertion) order; each document is checked (event name, numeric position, string
+    techs, parseable payload), then matched and pushed like a local event. The **resume point is
+    `ts`**, a BSON Timestamp that mongod fills in on insert (an empty Timestamp in a document's
+    first two fields; `ts` is second): one server's clock and counter, increasing within a mongod
+    process. ObjectIds and instance clocks are never compared.
+    - **Markers**: every (re-)open first inserts a `marker` and reads its `ts` back, the server's
+      "now". The first one is the start point: only later events are delivered, so nothing
+      published before the instance started is replayed. Markers also keep the collection non-empty
+      (a tailable cursor on an empty capped collection dies at once, e.g. after a drop). A marker
+      older than the resume point means mongod's clock went back (a restart with an earlier clock):
+      the resume point restarts at that marker, logged.
+    - **Untrusted `ts`** (QA-MI2-3): mongod only fills in an empty Timestamp; a client can store
+      any other value. A delivered document moves the resume point to its `ts`, but never past the
+      server's "now" as estimated from the last marker plus the monotonic time since (rounded
+      down). So a document dated in the future cannot make later re-opens skip real events.
+      A document dated more than **2 s** past that "now" is skipped, never delivered (QA-MI2-7):
+      mongod can't have dated it so. That covers hand-written `ts` values and every document
+      written before mongod restarted with its clock stepped back; those sit before the start
+      marker but match `ts > marker`, so without this a new instance would replay them (up to the
+      whole collection) and a re-open would re-deliver them after they left the dedupe memory.
+      Before skipping, the estimate is refreshed with a new marker (at most once a second),
+      inserted after the document was read, so a drifted estimate never hides a real event.
+      Residual: when the new clock catches up with such a document, it can be delivered once
+      (within 2 s of "now", or within a re-open's 5 s overlap).
+    - **Re-open** after a dead cursor or an error (network, killed): from the resume point minus
+      **5 s**, skipping documents already delivered (remembered by `_id` for 10 s and at most 20000
+      entries; when the size cap evicts entries, a re-open never starts at or before the newest
+      evicted mark, so a burst of more than 20000 events in 5 s is not delivered again,
+      QA-MI2-8). mongod assigns `ts` before the insert takes its place in the collection, so
+      concurrent inserts sit out of `ts` order: QA measured about 85% of the documents out of
+      order, by up to 1 s, under 8 concurrent writers. **Residual risk:** an event whose insert
+      commits more than 5 s after it got its `ts`, while this instance re-opens in between, is
+      missed (its clients catch up on their next search). "Capped position lost" (the reader fell
+      more than the collection's size behind) means events are gone: it logs and continues from a
+      new marker (the latest point).
+    - **Bad documents** (QA-MI2-2, QA-MI2-6): each document is handled on its own; one that cannot
+      be read, keyed, matched or pushed is skipped and still advances the resume point, never
+      blocking the ones after it. Skipped documents are logged rate limited: the first at once,
+      then one line with the count at most once a minute.
+    - Every re-open waits a backoff (100 ms doubling to 5 s, reset after a delivery or a cursor
+      that lived 5 s) and logs one warning: never a crash, never a spin.
+  - **Closing**: `context.close()` (called when the server closes; idempotent) closes the cursor,
+    ends the loop and waits for queued publishes, all within **2 s** even with MongoDB unreachable
+    (QA-MI2-5: what is still waiting on the driver then finishes on its own).
+  - **Deployment**: several instances behind a load balancer need **WebSocket-only clients**: the
+    mobile app uses `transports: ['websocket']`, one connection to one instance, so no sticky
+    sessions. HTTP long-polling spreads one Socket.io session over many requests that must all reach
+    the same instance; the server still accepts polling, so older app builds keep working against a
+    single instance. The web client has no socket. `scripts/legacy-devs.js` publishes no events.
+  - **Limits**: an instance that misses events (socket down, fell behind, bus write failed) is not
+    repaired; clients reconcile on their next search, as before for any missed push. Two writes of
+    one account on two different instances are ordered only by the database until PR3's lease
+    lock (with PR3, the bus insert must complete before the lease is released: `publish()` returns
+    a promise for that).
 - **External dependency:** GitHub is only called during sign-in (OAuth token
   exchange, then `GET https://api.github.com/user` with the user's access
   token). Registration makes no GitHub call, so the unauthenticated 60 req/hr
@@ -104,10 +185,11 @@ Three layers, one shared backend:
   sockets with `isNearby`); PR3 adds a MongoDB lease lock per account under the local queue.
   `qa/backend-tests/features/multi-instance.feature` pins what is shared and what is not; each
   phase inverts its scenarios.
-  **Interim, with PR1 only:** a live push (`new-dev`, `dev-updated`, `dev-deleted`) still reaches
-  only the sockets connected to the instance that made the write, and two writes of one account on
-  different instances are not ordered against each other, until PR2 and PR3. Run one instance (or
-  sticky sockets) for live updates until then; sign-in no longer needs sticky sessions.
+  PR2 (done) shares live pushes through the `dev_events` capped collection ("Live push bus"
+  above); the context's `bus` tails it while the server listens, `context.close()` stops it.
+  **Interim, until PR3:** two writes of one account on different instances are not ordered against
+  each other (the write queue is per instance). Sign-in and live pushes no longer need sticky
+  sessions; mobile clients connect with WebSocket only.
 - **Error handler** (`middleware/errorHandler.js`, BUG-012): every route answers errors as
   `{ error, code, details }`, never Express's HTML page with a stack trace.
   `body_invalid` (400, malformed JSON), `body_too_large` (413, over 100 kb),
@@ -326,8 +408,20 @@ existed) is found (Q5, US-8).
     it reconnects later (network drop, backend restart), the handshake runs again and an
     expired token is refused as `token_expired`.
   - **CORS:** `allowRequest` (browser `Origin` allow-list, `config/cors.js`) runs at the
-    Engine.IO level before the middleware, so a disallowed origin is refused even with a valid
-    token; requests without an `Origin` (native mobile) are unaffected.
+    Engine.IO level before the middleware for every new connection (polling or WebSocket-only;
+    not for the upgrade of an existing polling session), so a disallowed origin is refused even
+    with a valid token; requests without an `Origin` are unaffected. It also accepts the
+    backend's **own origin** (QA-MI2-1): React Native's native WebSocket always sends the origin
+    of the URL it dials (Android `WebSocketModule` `getDefaultOrigin`, iOS SocketRocket), and the
+    WebSocket-only app (multi-instance PR2) meets this check. Own origin = an `Origin` that is a
+    bare `http(s)://host[:port]` whose host and port equal the host Express would report
+    (`req.host`): the `Host` header, or the first `X-Forwarded-Host` entry when the app's
+    `trust proxy fn` (`TRUST_PROXY`) trusts the connecting peer, so a client that bypasses the
+    trusted proxy can't use the header. The scheme only picks the default port (80/443): a
+    proxy may end TLS, so an `http://` Origin also matches a request made over TLS to the same
+    host (by design). The API serves no pages, so no browser page has that origin, and a page
+    can't set `Host` or `X-Forwarded-Host` on a WebSocket. Express's CORS is
+    unchanged (the app's HTTP requests send no `Origin`).
 - **Profile ownership** (Q5, Q10, US-8; `services/devOwnership.js`). One helper,
   `resolveOwnDev`, decides which dev is the signed-in user's, for `POST /devs` and every
   `/devs/me` route. For `req.user = { github_id, github_username }`:
@@ -624,11 +718,10 @@ existed) is found (Q5, US-8).
   redirects, and startup logs a warning that does not print the value. It must equal the
   mobile app's scheme (see Mobile, "App scheme").
 - **Multi-instance status:** the `state` store, the one-time code store and the rate-limit
-  counters are shared through MongoDB since PR1 (above). The per-account write queue
-  (`utils/keyedQueue.js`) and the socket subscriptions still live in memory, per server instance
-  (the server context, see "App assembly and errors"): with more than one instance, live pushes
-  reach only the writing instance's sockets and one account's writes on different instances are
-  not serialized until PR2 and PR3.
+  counters are shared through MongoDB since PR1 (above), and live pushes since PR2 (the
+  `dev_events` bus, see Backend). The per-account write queue (`utils/keyedQueue.js`) and the
+  socket subscriptions still live in memory, per server instance (the server context, see "App
+  assembly and errors"): one account's writes on different instances are not serialized until PR3.
 
 ## Web (`web/`)
 
@@ -773,7 +866,9 @@ existed) is found (Q5, US-8).
 - **Framework:** Expo SDK 57 / React Native.
 - **API access:** `mobile/src/services/api.js` and `services/socket.js`,
   read `EXPO_PUBLIC_API_URL` via `src/config.js` (Expo's build-time-inlined env var prefix,
-  supported SDK 49+) with a `localhost:3333` fallback. Requests time out after 15 s.
+  supported SDK 49+) with a `localhost:3333` fallback. Requests time out after 15 s. The socket
+  uses the WebSocket transport only (`transports: ['websocket']`, multi-instance PR2), so it works
+  behind a load balancer over several backend instances without sticky sessions.
   - This was previously hardcoded to a developer's LAN IP (BUG-001), which
     blocked CI entirely. Fixed — see `mobile/.env.example`.
 - **Location:** uses `expo-location` for the device's current position,
@@ -871,7 +966,8 @@ existed) is found (Q5, US-8).
    persists the `Dev` with the account's `github_id`.
 3. Backend computes which currently-connected sockets have a search radius
    and tech filter that the new dev matches, and emits `new-dev` to just
-   those sockets.
+   those sockets; then it publishes the event to the `dev_events` bus, and every other backend
+   instance does the same matching for its own sockets.
 4. Any signed-in client with an open socket connection whose filters match sees the
    new dev appear on their map without polling or refreshing.
 

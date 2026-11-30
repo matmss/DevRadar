@@ -47,8 +47,9 @@
 // Concurrency: every write runs in the per-account queue of each account whose dev it touches
 // (utils/keyedQueue.js, keyed by github_id), together with its socket announcement, so the live
 // events follow the database order. The queue and the announcer are the server instance's
-// (serverContext.js, handed in through createDevOwnership): per server instance; a shared
-// (cross-instance) lock arrives in a later phase. Taking a login (inLoginOrder) may touch the holder's dev, so
+// (serverContext.js, handed in through createDevOwnership). The announcer's events reach every
+// instance through the push bus in this order (multi-instance PR2); the queue is per server
+// instance, a shared (cross-instance) lock arrives in PR3. Taking a login (inLoginOrder) may touch the holder's dev, so
 // it looks the holder up first and holds both accounts' keys, taken in sorted order: no two
 // tasks can wait for each other, so swaps cannot deadlock. Under the keys it re-checks the
 // holder and starts over (at most three times) if it changed. Legacy devs have no account key;

@@ -39,7 +39,17 @@ describe('socket service', () => {
   afterEach(() => warn.mockRestore());
 
   it('is created for the backend URL and does not connect by itself', () => {
-    expect(createdWith).toEqual([[API_URL, { autoConnect: false }]]);
+    expect(createdWith).toHaveLength(1);
+    expect(createdWith[0][0]).toBe(API_URL);
+    expect(createdWith[0][1]).toMatchObject({ autoConnect: false });
+  });
+
+  // Multi-instance PR2: a WebSocket is one connection to one backend instance, so no sticky
+  // sessions are needed behind a load balancer; HTTP long-polling (the default first transport)
+  // would spread one session over requests to different instances.
+  it('uses WebSocket only, never HTTP long-polling', () => {
+    expect(createdWith[0][1].transports).toEqual(['websocket']);
+    expect(createdWith[0][1]).toEqual({ autoConnect: false, transports: ['websocket'] });
   });
 
   it('sends the token in the handshake auth payload and the subscription in the query', () => {

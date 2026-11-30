@@ -14,12 +14,13 @@ Feature: What backend instances share and what they keep to themselves (multi-in
   #   PR1 (done: OAuth state, one-time codes and rate limits in MongoDB): a state or code issued by
   #       A is accepted by B, once, and A and B count against one rate limit (the first three
   #       scenarios; the details are in shared-auth.feature).
-  #   PR2 (cross-instance socket push): B's subscribers get the events of writes made on A. Each
-  #       instance still keeps its own connections (A never lists B's sockets).
+  #   PR2 (done: cross-instance push over the MongoDB capped collection dev_events): B's
+  #       subscribers get the events of writes made on A. Each instance still keeps its own
+  #       connections (A never lists B's sockets) (the fourth scenario; the details are in
+  #       push-bus.feature).
   #   PR3 (a lease lock per account under the local queue): a write on B waits for the same
   #       account's write held on A.
-  # Until PR2, the socket scenario still pins today's behaviour: a live push reaches only the
-  # sockets of the instance that made the write.
+  # Until PR3, the queue scenario still pins today's behaviour: write queues are per instance.
 
   Background:
     Given the developer database is empty
@@ -53,7 +54,7 @@ Feature: What backend instances share and what they keep to themselves (multi-in
     And the response should be an auth error with code "rate_limited"
 
   @integration @regression @P2
-  Scenario: Sockets and live pushes stay on the instance they are connected to
+  Scenario: Sockets stay on their instance, live pushes reach every instance
     Given a signed-in client "watcher-a" is connected to instance "A" at latitude "-23.5505", longitude "-46.6333" watching techs "ReactJS"
     And a signed-in client "watcher-b" is connected to instance "B" at latitude "-23.5505", longitude "-46.6333" watching techs "ReactJS"
     Then instance "A" should have 1 live subscription near latitude "-23.5505", longitude "-46.6333" for techs "ReactJS"
@@ -62,7 +63,9 @@ Feature: What backend instances share and what they keep to themselves (multi-in
     When I register on instance "A" with techs "ReactJS", latitude "-23.5510" and longitude "-46.6330"
     Then the response status should be 200
     And client "watcher-a" should receive a "new-dev" event within 2 seconds
-    And client "watcher-b" should not receive a "new-dev" event within 1 seconds
+    And client "watcher-b" should receive a "new-dev" event within 3 seconds
+    And instance "A" should have 1 live subscription near latitude "-23.5505", longitude "-46.6333" for techs "ReactJS"
+    And instance "B" should have 1 live subscription near latitude "-23.5505", longitude "-46.6333" for techs "ReactJS"
 
   @regression @P2
   Scenario: Write queues are per instance

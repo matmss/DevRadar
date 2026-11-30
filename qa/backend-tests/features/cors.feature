@@ -42,3 +42,32 @@ Feature: Cross-origin access is limited to the DevRadar clients (BUG-006)
   Scenario: A WebSocket handshake from the web app's origin is accepted
     When a signed-in browser client at origin "http://localhost:3000" connects via WebSocket watching techs "ReactJS"
     Then that WebSocket connection should be accepted
+
+  # QA-MI2-1 follow-up: the Socket.io check also accepts the backend's own origin (what React
+  # Native's WebSocket sends, mi-pr2-review.feature), and nothing more.
+  @integration @regression @edge @P2
+  Scenario: A polling handshake from an unknown browser origin is rejected
+    When a signed-in browser client at origin "https://evil.example" connects via polling watching techs "ReactJS"
+    Then that WebSocket connection should be refused
+
+  @integration @regression @edge @P2
+  Scenario: A WebSocket handshake whose Origin names the backend's host on another port is rejected
+    When a signed-in client connects via WebSocket with the backend's own origin on another port
+    Then that WebSocket connection should be refused
+
+  @integration @regression @P2
+  Scenario: Behind a trusted proxy, the backend's public origin from X-Forwarded-Host is accepted
+    Given the backend runs with TRUST_PROXY "1"
+    When a signed-in client connects via WebSocket with origin "https://api.devradar.example" and X-Forwarded-Host "api.devradar.example"
+    Then that WebSocket connection should be accepted
+
+  @integration @regression @edge @P2
+  Scenario: X-Forwarded-Host from a peer the trust proxy setting does not trust is ignored
+    Given the backend runs with TRUST_PROXY "10.0.0.0/8"
+    When a signed-in client connects via WebSocket with origin "https://api.devradar.example" and X-Forwarded-Host "api.devradar.example"
+    Then that WebSocket connection should be refused
+
+  @integration @regression @edge @P2
+  Scenario: Without a trusted proxy, an Origin matching only X-Forwarded-Host is rejected
+    When a signed-in client connects via WebSocket with origin "https://api.devradar.example" and X-Forwarded-Host "api.devradar.example"
+    Then that WebSocket connection should be refused
