@@ -204,8 +204,13 @@ Routes (`dev/backend/src/routes.js`):
   holds; a failed insert logs one warn line (no payload) and never fails the request (clients
   reconcile on their next search). A non-capped `dev_events` logs an error and leaves that instance
   local-only. `createServer()` starts tailing on `listening` and `context.close()` (called on server
-  `close`) stops it. Multi-instance deployments need **websocket-only clients** (mobile sets
-  `transports: ['websocket']`; the server still accepts polling for old builds on one instance).
+  `close`) stops it, bounded at 2 s even with MongoDB down. Each bus document is handled on its own
+  (a bad one is skipped and counted, logged at most once a minute); a document's own `ts` never
+  moves the resume point past the server's "now" (estimated from the last marker); re-opens overlap
+  5 s (dedupe 10 s / 20000 ids); an uncapped `dev_events` holding only bus documents (an insert
+  after a drop) is re-created capped, any other is left alone. Multi-instance deployments need **websocket-only clients** (mobile sets
+  `transports: ['websocket']`; the server still accepts polling for old builds on one instance;
+  its `allowRequest` accepts the app's own-origin WebSocket, see BUG-006 below).
   `scripts/legacy-devs.js` publishes nothing.
 - `GET /devs` and `GET /search` are behind `requireAuth` (auth is checked before query params, so
   anonymous calls get 401, not 400).
@@ -329,5 +334,9 @@ rather than a single cross-language framework:
 - Known **open** issues worth checking before you "fix" related behavior yourself:
   BUG-009 (Detox timeout, above). BUG-006 (auth + CORS) is fixed: browser origins must be in
   `CORS_ORIGINS` (`dev/backend/src/config/cors.js`, used by Express and Socket.io; requests with
-  no `Origin`, like the native app, are unaffected), so add any new web client origin there. Full detail and status in
+  no `Origin`, like the native app's HTTP requests, are unaffected), so add any new web client origin there.
+  The native app's WebSocket sends the backend's own origin (React Native sets it to the URL it
+  dials, QA-MI2-1): the Socket.io `allowRequest` also accepts an `Origin` whose host:port equals the
+  request's `Host` (or the first `X-Forwarded-Host` with `TRUST_PROXY` set; scheme ignored);
+  Express's CORS doesn't. Full detail and status in
   `qa/docs/05-bug-tracker.md`.

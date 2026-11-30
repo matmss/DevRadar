@@ -198,3 +198,53 @@ Feature: Live pushes reach the sockets of every backend instance (multi-instance
     Then client "watcher-c" should have received "new-dev, dev-updated" in that order
     And the last event client "watcher-c" received should list the techs "ReactJS, Rust"
     And no captured log line should contain the developer's data or a session token
+
+  # mongod gives an insert its ts before the insert takes its place in the collection, so under
+  # concurrent writers documents sit out of ts order (QA measured up to 1 s with 8 writers). A
+  # re-open starts OVERLAP_SECONDS (5 s) before the last delivered ts, deduplicated by _id.
+  @integration @regression @P2
+  Scenario: A re-open still delivers an event committed late with a ts up to a few seconds older
+    Given a capped bus collection "dev_events_lag" that keeps at most 1000 documents
+    And backend instance "C" starts with the bus collection "dev_events_lag"
+    And backend instance "D" starts with the bus collection "dev_events_lag"
+    And a signed-in client "watcher-c" is connected to instance "C" at latitude "-23.5505", longitude "-46.6333" watching techs "ReactJS"
+    And 4500 ms pass
+    When I register on instance "D" with techs "ReactJS", latitude "-23.5510" and longitude "-46.6330"
+    Then client "watcher-c" should receive a "new-dev" event within 3 seconds
+    When the tailing bus cursor of instance "C" is killed on the database
+    And an event for the place of "watcher-c" with a ts 3 seconds older than the newest bus event is written to "dev_events_lag"
+    Then client "watcher-c" should have received "new-dev, new-dev" in that order
+    And the last event client "watcher-c" received should have _id "qa-lagging-event"
+
+  # QA-MI2-3 follow-up: a document's own ts never moves the resume point past the server's "now",
+  # so an event published while the cursor is down still arrives (nothing is mistaken for a clock
+  # step back and skipped).
+  @integration @regression @P2
+  Scenario: After a bus event dated in the future, an event published while the cursor is down still arrives
+    Given a capped bus collection "dev_events_future" that keeps at most 1000 documents
+    And backend instance "C" starts with the bus collection "dev_events_future"
+    And backend instance "D" starts with the bus collection "dev_events_future"
+    And a signed-in client "watcher-c" is connected to instance "C" at latitude "-23.5505", longitude "-46.6333" watching techs "ReactJS"
+    And the server's warnings and errors are captured
+    When a bus event dated one hour ahead, matching no socket, is written to "dev_events_future"
+    And I register on instance "D" with techs "ReactJS", latitude "-23.5510" and longitude "-46.6330"
+    Then client "watcher-c" should receive a "new-dev" event within 3 seconds
+    Given opening a bus cursor on instance "C" fails with a network error
+    When the tailing bus cursor of instance "C" is killed on the database
+    And I update my profile on instance "D" with techs "ReactJS", latitude "-23.5512" and longitude "-46.6331"
+    And instance "D" has written its events to the bus
+    And opening a bus cursor on instance "C" works again
+    Then client "watcher-c" should receive a "dev-updated" event within 6 seconds
+    And the server should have logged 0 lines containing "clock went back"
+
+  @integration @regression @P2
+  Scenario: An event that fails to be pushed is skipped without stopping the ones after it
+    Given a signed-in client "watcher-b" is connected to instance "B" at latitude "-23.5505", longitude "-46.6333" watching techs "ReactJS"
+    And the server's warnings and errors are captured
+    And instance "B" fails to push the next event it receives from the bus
+    When I register on instance "A" with techs "ReactJS", latitude "-23.5510" and longitude "-46.6330"
+    And I update my profile on instance "A" with techs "ReactJS", latitude "-23.5512" and longitude "-46.6331"
+    Then client "watcher-b" should have received "dev-updated" in that order
+    And the server should have logged 1 line containing "skipped an event document"
+    And the server should have logged 0 lines containing "tailing failed"
+    And the database should have 1 tailing bus cursor of instance "B"

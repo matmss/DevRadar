@@ -47,6 +47,58 @@ When('a signed-in browser client at origin {string} connects via WebSocket watch
   });
 });
 
+/**
+ * Connects to the scenario's server with the session token of "I am signed in as" and resolves
+ * 'accepted', 'refused' or 'timeout'.
+ * @param {object} world
+ * @param {object} options - socket.io-client options (transports, extraHeaders)
+ * @returns {Promise<string>}
+ */
+async function handshakeWith(world, options) {
+  if (!world.server.listening) await new Promise((resolve) => world.server.listen(0, '127.0.0.1', resolve));
+  const { port } = world.server.address();
+  const socket = io(`http://127.0.0.1:${port}`, {
+    auth: { token: world.sessionToken },
+    query: { latitude: '-23.5505', longitude: '-46.6333', techs: 'ReactJS' },
+    forceNew: true,
+    reconnection: false,
+    ...options,
+  });
+  world.sockets.push(socket);
+  return new Promise((resolve) => {
+    socket.on('connect', () => resolve('accepted'));
+    socket.on('connect_error', () => resolve('refused'));
+    setTimeout(() => resolve('timeout'), 2000);
+  });
+}
+
+When('a signed-in browser client at origin {string} connects via polling watching techs {string}', async function (origin, techs) {
+  this.handshakeResult = await handshakeWith(this, {
+    transports: ['polling'],
+    extraHeaders: { Origin: origin },
+    query: { latitude: '-23.5505', longitude: '-46.6333', techs },
+  });
+});
+
+When("a signed-in client connects via WebSocket with the backend's own origin on another port", async function () {
+  if (!this.server.listening) await new Promise((resolve) => this.server.listen(0, '127.0.0.1', resolve));
+  const { port } = this.server.address();
+  this.handshakeResult = await handshakeWith(this, {
+    transports: ['websocket'],
+    extraHeaders: { Origin: `http://127.0.0.1:${port === 65535 ? port - 1 : port + 1}` },
+  });
+});
+
+When(
+  'a signed-in client connects via WebSocket with origin {string} and X-Forwarded-Host {string}',
+  async function (origin, forwardedHost) {
+    this.handshakeResult = await handshakeWith(this, {
+      transports: ['websocket'],
+      extraHeaders: { Origin: origin, 'X-Forwarded-Host': forwardedHost },
+    });
+  }
+);
+
 Then('that WebSocket connection should be refused', function () {
   expect(this.handshakeResult).to.equal('refused');
 });

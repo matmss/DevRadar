@@ -17,18 +17,29 @@
 // Resume point: `ts`, a BSON Timestamp the SERVER fills in. An empty Timestamp in one of a
 // document's first two fields is replaced by mongod on insert (4.4: first two top-level fields,
 // 5.0+: any top-level field; `_id` itself is never replaced, hence `ts` second). It comes from
-// the one mongod's clock and counter, unique and increasing across every client, so instances
+// the one mongod's clock and counter, unique and increasing within a mongod process, so instances
 // never compare their own clocks or ObjectIds (whose order across hosts means nothing).
-// - Start: an instance inserts a `marker` document and delivers only events with a larger `ts`,
-//   so nothing published before it started is replayed. The marker also means the collection is
-//   never empty (a tailable cursor on an empty capped collection dies at once).
-// - Re-open after a dead cursor or an error: from the last delivered `ts` minus OVERLAP_SECONDS
-//   (never below the start marker), skipping documents already delivered (by `_id`): two inserts
-//   from different instances may commit in a slightly different order than their `ts`. A cursor
-//   that ended without an error found the collection empty (dropped and created again): a new
-//   marker keeps it non-empty, and the resume point stays.
+// - Every (re-)open first inserts a `marker` and reads its `ts` back: the server's "now". The
+//   first marker is the start point: only events with a larger `ts` are delivered, so nothing
+//   published before the instance started is replayed. Markers also keep the collection non-empty
+//   (a tailable cursor on an empty capped collection dies at once, e.g. after a drop).
+// - The cursor delivers in `$natural` (insertion) order. What a delivered document contributes to
+//   the resume point is its `ts`, but never more than the server's "now" as estimated from the
+//   last marker plus the monotonic time since (QA-MI2-3): a document written with a `ts` of its
+//   own (a client may store any non-empty Timestamp) cannot move the resume point ahead.
+// - Re-open after a dead cursor or an error: from the resume point minus OVERLAP_SECONDS (never
+//   below the start marker), skipping documents already delivered (by `_id`, remembered for
+//   DEDUPE_SECONDS and at most DEDUPE_MAX entries). mongod assigns `ts` before the insert takes its
+//   place in the collection, so concurrent inserts sit out of `ts` order (QA measured up to 1 s
+//   under 8 writers). Residual risk: an event whose insert commits more than OVERLAP_SECONDS after
+//   it got its `ts`, while this instance re-opens in between, is missed.
+// - A marker older than the resume point means the server's clock went back (mongod restarted
+//   with an earlier clock): the resume point restarts at that marker (logged).
 // - Fell behind ("capped position lost": the collection wrapped past the reader): the events in
-//   between are gone; it logs, inserts a new marker and continues from there (the latest point).
+//   between are gone; it logs and continues from a new marker (the latest point).
+// - Each document is handled on its own: one that cannot be read, delivered or keyed (QA-MI2-2) is
+//   skipped and counted, never stopping the ones after it. Skipped documents are logged rate
+//   limited: the first at once, then one line with the count at most every WARN_INTERVAL_MS.
 // Every re-open waits a bounded backoff (BACKOFF_MIN_MS doubling to BACKOFF_MAX_MS) and logs one
 // warning line (error name and code only): it never crashes the process and never spins.
 //
@@ -39,16 +50,21 @@
 // line (no payload, no keys) and drops that batch: the write already happened and the local
 // sockets got the push; remote clients catch up on their next search.
 //
-// Collection: created capped (CAPPED_SIZE_BYTES, CAPPED_MAX_DOCS) when missing. If a collection
-// with that name exists but is not capped, the instance logs an error and runs without the bus
-// (local pushes only) instead of crashing.
+// Collection: created capped (CAPPED_SIZE_BYTES, CAPPED_MAX_DOCS) when missing. An insert cannot
+// stop MongoDB from creating a missing collection, so a drop just before a publish leaves an
+// uncapped one (QA-MI2-4): an uncapped collection that holds nothing but bus documents (or
+// nothing) is the bus's own, and is created capped again (its events are stale anyway). Any other
+// uncapped collection with that name is never touched: the instance logs an error and runs without
+// the bus (local pushes only) instead of crashing.
 //
 // Lifecycle: start() begins tailing once mongoose is connected (app.js starts it when the HTTP
 // server listens: no socket can connect before). stop() closes the cursor, ends the loop and
-// waits (bounded) for queued publishes; app.js calls it when the server closes.
+// waits for queued publishes, all within STOP_TIMEOUT_MS even with MongoDB unreachable
+// (QA-MI2-5); app.js calls it when the server closes.
+const { performance } = require('perf_hooks');
 const mongoose = require('mongoose');
 
-const { ObjectId, Timestamp } = mongoose.mongo;
+const { ObjectId, Timestamp, EJSON } = mongoose.mongo;
 
 const DEFAULT_COLLECTION = 'dev_events';
 const CAPPED_SIZE_BYTES = 16 * 1024 * 1024;
@@ -56,14 +72,24 @@ const CAPPED_MAX_DOCS = 50000;
 const KIND = Object.freeze({ EVENT: 'event', MARKER: 'marker' });
 const BACKOFF_MIN_MS = 100;
 const BACKOFF_MAX_MS = 5000;
-const OVERLAP_SECONDS = 1;
+const OVERLAP_SECONDS = 5;
+const DEDUPE_SECONDS = 2 * OVERLAP_SECONDS;
+const DEDUPE_MAX = 20000;
 const MAX_BATCH = 100;
 // Publishes waiting while MongoDB is slow or down; beyond this the oldest are dropped (logged).
 const MAX_PENDING = 1000;
-const STOP_FLUSH_TIMEOUT_MS = 2000;
+const STOP_TIMEOUT_MS = 2000;
+const WARN_INTERVAL_MS = 60000;
 const CAPPED_POSITION_LOST = 136;
 const NAMESPACE_EXISTS = 48;
+const NAMESPACE_NOT_FOUND = 26;
 const CONNECTED = 1;
+// A document of the bus's own shape (what publish() and insertMarker() write).
+const BUS_SHAPED = {
+  kind: { $in: Object.values(KIND) },
+  origin: { $type: 'string' },
+  ts: { $type: 'timestamp' },
+};
 
 /** @returns {Timestamp} an empty Timestamp, filled in by mongod on insert */
 function emptyTimestamp() {
@@ -77,6 +103,52 @@ function errorLabel(err) {
   return err.code === undefined ? name : `${name} ${err.codeName || err.code}`;
 }
 
+/** @returns {number} monotonic seconds (not the wall clock) */
+function monotonicSeconds() {
+  return performance.now() / 1000;
+}
+
+/**
+ * The dedupe key of a bus document: its `_id` as extended JSON (type included), or, if that
+ * cannot be computed, its `ts`. Never throws.
+ * @param {object} doc
+ * @returns {string | null}
+ */
+function documentKey(doc) {
+  try {
+    return `id:${EJSON.stringify(doc._id, { relaxed: false })}`;
+  } catch {
+    try {
+      return `ts:${doc.ts.toString()}`;
+    } catch {
+      return null;
+    }
+  }
+}
+
+/**
+ * A warning logged at once the first time, then at most once per `intervalMs` with how many were
+ * not logged in between.
+ * @param {string} message
+ * @param {number} intervalMs
+ * @returns {() => void}
+ */
+function rateLimitedWarning(message, intervalMs) {
+  let lastAt = -Infinity;
+  let unlogged = 0;
+  return function warn() {
+    const now = performance.now();
+    if (now - lastAt < intervalMs) {
+      unlogged += 1;
+      return;
+    }
+    const more = unlogged > 0 ? ` (and ${unlogged} more since the last warning)` : '';
+    console.warn(`${message}${more}`);
+    lastAt = now;
+    unlogged = 0;
+  };
+}
+
 /**
  * @typedef {{
  *   origin: string,
@@ -85,7 +157,7 @@ function errorLabel(err) {
  *   stop: () => Promise<void>,
  *   ready: () => Promise<void>,
  *   idle: () => Promise<void>,
- *   status: () => { state: string, tailing: boolean, cursorsOpened: number, pending: number },
+ *   status: () => { state: string, tailing: boolean, cursorsOpened: number, pending: number, remembered: number },
  *   collection: () => import('mongodb').Collection | null,
  * }} DevEventBus
  */
@@ -93,11 +165,12 @@ function errorLabel(err) {
 /**
  * One instance's view of the bus.
  * @param {{
- *   onEvent: (doc: object) => (void | Promise<void>),
+ *   onEvent: (doc: object) => (boolean | void | Promise<boolean | void>),
  *   collectionName?: string,
  *   connection?: import('mongoose').Connection,
  * }} options - `onEvent` gets every event document another instance published after this one
- *   started (awaited, one at a time, in bus order)
+ *   started (awaited, one at a time, in bus order); it returns false for a document it could
+ *   not push (counted with the skipped ones)
  * @returns {DevEventBus}
  */
 function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, connection = mongoose.connection }) {
@@ -119,6 +192,12 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
   const wakers = new Set();
   /** @type {Promise<import('mongodb').Collection | null> | null} the ensureCollection in flight */
   let ensuring = null;
+  /** @type {Map<string, number>} key -> resume seconds of recently delivered documents */
+  const delivered = new Map();
+  const warnSkipped = rateLimitedWarning(
+    'Live event bus: skipped an event document this instance cannot read or push',
+    WARN_INTERVAL_MS
+  );
 
   let markReady;
   const readyPromise = new Promise((resolve) => { markReady = resolve; });
@@ -147,9 +226,9 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
   }
 
   /**
-   * The bus collection, created capped if missing; null if stopped or if a non-capped
-   * collection holds the name (then the bus is disabled for good, logged once). Concurrent calls
-   * (the first publish and the tailer) share one check.
+   * The bus collection, created capped if missing (or re-created capped if an insert after a drop
+   * created it uncapped); null if stopped or if a foreign uncapped collection holds the name (then
+   * the bus is disabled for good, logged once). Concurrent calls share one check.
    * @returns {Promise<import('mongodb').Collection | null>}
    */
   function ensureCollection() {
@@ -159,19 +238,42 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
     return ensuring;
   }
 
+  /** @param {import('mongodb').Db} db @returns {Promise<object | undefined>} */
+  async function collectionInfo(db) {
+    const [info] = await db.listCollections({ name: collectionName }).toArray();
+    return info;
+  }
+
+  /** @param {import('mongodb').Db} db */
+  async function createCapped(db) {
+    try {
+      await db.createCollection(collectionName, { capped: true, size: CAPPED_SIZE_BYTES, max: CAPPED_MAX_DOCS });
+    } catch (err) {
+      // Another instance created it meanwhile: fine, checked by the caller.
+      if (err.code !== NAMESPACE_EXISTS) throw err;
+    }
+  }
+
   /** @returns {Promise<import('mongodb').Collection | null>} */
   async function checkCollection() {
     if (disabled || !(await connected())) return null;
     const { db } = connection;
-    let [info] = await db.listCollections({ name: collectionName }).toArray();
+    let info = await collectionInfo(db);
     if (!info) {
-      try {
-        await db.createCollection(collectionName, { capped: true, size: CAPPED_SIZE_BYTES, max: CAPPED_MAX_DOCS });
-      } catch (err) {
-        // Another instance created it meanwhile: fine, checked below.
-        if (err.code !== NAMESPACE_EXISTS) throw err;
+      await createCapped(db);
+      info = await collectionInfo(db);
+    }
+    if (info && !(info.options && info.options.capped)) {
+      // Uncapped. If it holds nothing but bus documents, an insert re-created it after a drop.
+      const foreign = await db.collection(collectionName).findOne({ $nor: [BUS_SHAPED] }, { projection: { _id: 1 } });
+      if (!foreign) {
+        console.warn('Live event bus: the bus collection was created uncapped by a write after a drop; creating it capped again');
+        await db.dropCollection(collectionName).catch((err) => {
+          if (err.code !== NAMESPACE_NOT_FOUND) throw err;
+        });
+        await createCapped(db);
+        info = await collectionInfo(db);
       }
-      [info] = await db.listCollections({ name: collectionName }).toArray();
     }
     if (!info || !info.options || !info.options.capped) {
       disabled = true;
@@ -220,29 +322,23 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
     return settled;
   }
 
-  /** Writes the queue to the bus, one ordered batch at a time, until it is empty. */
+  /**
+   * Writes the queue to the bus, one ordered batch at a time, until it is empty. The collection is
+   * checked once (then known); a failed check fails only the batch it was made for.
+   */
   async function flush() {
     try {
-      let target = null;
-      let failure = null;
-      try {
-        target = await ensureCollection();
-      } catch (err) {
-        failure = err;
-      }
       while (pending.length > 0) {
         const batch = pending.splice(0, MAX_BATCH);
-        // No target and no failure: stopped before MongoDB connected, or disabled (logged once).
-        if (target || failure) {
-          try {
-            if (failure) throw failure;
-            await target.insertMany(batch.map(({ doc }) => doc), { ordered: true });
-          } catch (err) {
-            console.warn(
-              `Live event bus: could not publish ${batch.length} event(s); other instances miss them `
-              + `until their clients search again (${errorLabel(err)})`
-            );
-          }
+        try {
+          const target = coll || await ensureCollection();
+          // No target: stopped before MongoDB connected, or disabled (logged once).
+          if (target) await target.insertMany(batch.map(({ doc }) => doc), { ordered: true });
+        } catch (err) {
+          console.warn(
+            `Live event bus: could not publish ${batch.length} event(s); other instances miss them `
+            + `until their clients search again (${errorLabel(err)})`
+          );
         }
         batch.forEach(({ done }) => done());
       }
@@ -283,43 +379,79 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
   }
 
   /**
-   * Checks that `doc` is an event document this instance can deliver.
+   * Checks that `doc` is an event document this instance can hand to onEvent.
    * @param {object} doc
    * @returns {boolean}
    */
   function wellFormed(doc) {
-    return doc && doc.ts instanceof Timestamp && typeof doc.event === 'string'
-      && typeof doc.payload === 'string';
+    return Boolean(doc) && typeof doc.event === 'string' && typeof doc.payload === 'string';
   }
 
   async function tail() {
     /** @type {Timestamp | null} the start (or latest re-seed) marker: never deliver at or below it */
     let floor = null;
-    /** @type {Timestamp | null} the last delivered event */
-    let last = null;
-    /** @type {Map<string, number>} _id -> ts seconds of recently delivered events (re-open overlap) */
-    const delivered = new Map();
+    /** @type {number | null} resume point, seconds of server time (never ahead of serverNow()) */
+    let resumeAt = null;
+    /** the last marker's server seconds and the monotonic time it was read at */
+    let clock = { t: 0, at: 0 };
     let backoff = BACKOFF_MIN_MS;
 
+    // The server's current second as far as this instance can tell, never ahead of it (rounded
+    // down: a legitimate ts this second may be counted a second early, which only widens the
+    // overlap; and a later marker is never older than a resume point taken from this).
+    const serverNow = () => clock.t + Math.floor(monotonicSeconds() - clock.at);
+
+    function remember(key, t) {
+      if (key !== null) delivered.set(key, t);
+      if (resumeAt === null || t > resumeAt) resumeAt = t;
+      for (const [oldKey, oldT] of delivered) {
+        if (delivered.size <= DEDUPE_MAX && oldT >= resumeAt - DEDUPE_SECONDS) break;
+        delivered.delete(oldKey);
+      }
+    }
+
+    /** Handles one document; never throws. */
+    async function handle(doc) {
+      try {
+        const key = documentKey(doc);
+        if (key !== null && delivered.has(key)) return;
+        const t = Math.min(doc.ts.t, serverNow());
+        remember(key, t);
+        if (!wellFormed(doc)) {
+          warnSkipped();
+          return;
+        }
+        if ((await onEvent(doc)) === false) warnSkipped();
+      } catch {
+        warnSkipped();
+      }
+    }
+
     while (!stopped) {
-      let openedAt = Date.now();
+      let openedAt = performance.now();
       try {
         const target = await ensureCollection();
         if (!target) break; // stopped, or disabled (logged)
+        const marker = await insertMarker(target);
+        clock = { t: marker.t, at: monotonicSeconds() };
+        if (stopped) break;
+        if (floor && resumeAt !== null && marker.t < resumeAt) {
+          console.warn('Live event bus: the server clock went back (MongoDB restarted?); continuing from the latest event');
+          floor = null;
+        }
         if (!floor) {
-          floor = await insertMarker(target);
-          last = null;
+          floor = marker;
+          resumeAt = null;
           delivered.clear();
           state = 'tailing';
           markReady();
         }
-        if (stopped) break;
         let from = floor;
-        if (last) {
-          const overlap = new Timestamp({ t: Math.max(last.t - OVERLAP_SECONDS, 0), i: 0 });
+        if (resumeAt !== null) {
+          const overlap = new Timestamp({ t: Math.max(resumeAt - OVERLAP_SECONDS, 0), i: 0 });
           if (overlap.greaterThan(from)) from = overlap;
         }
-        openedAt = Date.now();
+        openedAt = performance.now();
         cursor = target.find(
           { ts: { $gt: from }, kind: KIND.EVENT, origin: { $ne: origin } },
           { tailable: true, awaitData: true }
@@ -327,31 +459,12 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
         cursorsOpened += 1;
         for await (const doc of cursor) {
           if (stopped) break;
-          if (!wellFormed(doc)) {
-            console.warn('Live event bus: skipped a malformed event document');
-            continue;
-          }
-          const id = String(doc._id);
-          if (delivered.has(id)) continue;
-          if (!last || doc.ts.greaterThan(last)) last = doc.ts;
-          delivered.set(id, doc.ts.t);
-          for (const [oldId, t] of delivered) {
-            if (t >= last.t - OVERLAP_SECONDS - 1) break;
-            delivered.delete(oldId);
-          }
-          backoff = BACKOFF_MIN_MS;
-          try {
-            await onEvent(doc);
-          } catch (err) {
-            console.warn(`Live event bus: could not deliver an event (${errorLabel(err)})`);
-          }
+          await handle(doc);
         }
         if (stopped) break;
         // A tailable cursor ends without an error when it found the collection empty (dropped
-        // and created again meanwhile): a marker keeps it non-empty. The resume point stays, so
-        // events published since the last one delivered still arrive.
+        // and created again meanwhile). The next open inserts a marker; the resume point stays.
         console.warn('Live event bus: the tailing cursor ended, re-opening');
-        await insertMarker(target);
       } catch (err) {
         if (stopped) break;
         if (err && err.code === CAPPED_POSITION_LOST) {
@@ -370,7 +483,7 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
         if (open && !open.closed) await open.close().catch(() => {});
       }
       if (stopped) break;
-      if (Date.now() - openedAt >= BACKOFF_MAX_MS) backoff = BACKOFF_MIN_MS;
+      if (performance.now() - openedAt >= BACKOFF_MAX_MS) backoff = BACKOFF_MIN_MS;
       await sleep(backoff);
       backoff = Math.min(backoff * 2, BACKOFF_MAX_MS);
     }
@@ -391,7 +504,8 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
   }
 
   /**
-   * Stops tailing and waits (at most STOP_FLUSH_TIMEOUT_MS) for queued publishes. Idempotent.
+   * Stops tailing and waits for queued publishes, all within STOP_TIMEOUT_MS (a cursor close or
+   * an insert waiting for an unreachable MongoDB is left to finish on its own). Idempotent.
    * @returns {Promise<void>}
    */
   function stop() {
@@ -400,20 +514,20 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
     if (state !== 'disabled') state = 'stopped';
     [...wakers].forEach((done) => done());
     const open = cursor;
-    stopping = (async () => {
+    const work = (async () => {
       if (open) await open.close().catch(() => {});
       if (loop) await loop;
-      if (flushing) {
-        let timer;
-        await Promise.race([
-          flushing,
-          new Promise((resolve) => { timer = setTimeout(resolve, STOP_FLUSH_TIMEOUT_MS); }),
-        ]);
-        clearTimeout(timer);
-      }
+      while (flushing) await flushing;
+    })();
+    let timer;
+    stopping = Promise.race([
+      work,
+      new Promise((resolve) => { timer = setTimeout(resolve, STOP_TIMEOUT_MS); }),
+    ]).then(() => {
+      clearTimeout(timer);
       pending.splice(0).forEach(({ done }) => done());
       markReady();
-    })();
+    });
     return stopping;
   }
 
@@ -428,8 +542,17 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
     async idle() {
       while (flushing) await flushing;
     },
-    /** @returns {{ state: string, tailing: boolean, cursorsOpened: number, pending: number }} */
-    status: () => ({ state, tailing: cursor !== null, cursorsOpened, pending: pending.length }),
+    /**
+     * @returns {{ state: string, tailing: boolean, cursorsOpened: number, pending: number,
+     *   remembered: number }} `remembered`: documents in the re-open dedupe memory
+     */
+    status: () => ({
+      state,
+      tailing: cursor !== null,
+      cursorsOpened,
+      pending: pending.length,
+      remembered: delivered.size,
+    }),
     /** @returns {import('mongodb').Collection | null} the bus collection once known (for tests) */
     collection: () => coll,
   };
@@ -443,4 +566,7 @@ module.exports = {
   KIND,
   BACKOFF_MIN_MS,
   BACKOFF_MAX_MS,
+  OVERLAP_SECONDS,
+  DEDUPE_SECONDS,
+  DEDUPE_MAX,
 };

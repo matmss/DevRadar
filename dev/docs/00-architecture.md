@@ -82,10 +82,14 @@ Three layers, one shared backend:
   keeps its own sockets and matches them itself; the instances exchange the events through
   MongoDB, nothing else (standalone mongod 4.4+: no replica set, no change streams, no Redis).
   - **Collection** `dev_events`, **capped** (16 MB, at most 50000 documents), created capped by
-    the first instance that needs it (concurrent creation is fine). An existing `dev_events` that
-    is not capped is never touched: the instance logs an error and runs local-only (its pushes reach
-    only its own sockets). Fix: drop it (it only ever holds live events) or `convertToCapped`, and
-    restart. A document: `{ _id, ts, kind: 'event' | 'marker', origin, event, position:
+    the first instance that needs it (concurrent creation is fine). An insert cannot stop MongoDB
+    from creating a missing collection, so a drop just before a publish leaves an uncapped one
+    (QA-MI2-4): an uncapped `dev_events` that holds nothing but bus documents (or nothing) is the
+    bus's own and is dropped and created capped again by the next tailer that checks (on every
+    re-open; its few events are stale). Any other uncapped `dev_events` is never touched: the
+    instance logs an error and runs local-only (its pushes reach only its own sockets). Fix: drop
+    it (it only ever holds live events) or `convertToCapped`, and restart. The publisher checks the
+    collection once, then writes; a failed check fails only that batch. A document: `{ _id, ts, kind: 'event' | 'marker', origin, event, position:
     { latitude, longitude }, techs, payload }`; `origin` is a random id per server context,
     `payload` the JSON text Socket.io sends for the local push. No tokens, no request data.
   - **Publishing** (`announce()`): first the local sockets, exactly as before (same payload, same
@@ -99,22 +103,40 @@ Three layers, one shared backend:
     push; remote clients catch up on their next search. More than 1000 queued events (MongoDB down)
     drops the oldest, logged.
   - **Tailing**: started when the HTTP server listens (`createServer`), once mongoose is connected;
-    a tailable awaitData cursor over `{ ts > from, kind: 'event', origin != mine }`; each document
-    is checked (event name, numeric position, string techs, parseable payload), then matched and
-    pushed like a local event. The **resume point is `ts`**, a BSON Timestamp that mongod fills in
-    on insert (an empty Timestamp in a document's first two fields; `ts` is second): one server's
-    clock and counter, unique and increasing for every client. ObjectIds and instance clocks are
-    never compared. At start an instance inserts a `marker` and delivers only later events, so
-    nothing published before it started is replayed (this also keeps the collection non-empty: a
-    tailable cursor on an empty capped collection dies at once). A cursor that dies or fails
-    (network error, killed) re-opens from the last delivered `ts` minus 1 s, skipping documents
-    already delivered (by `_id`; two instances' inserts may commit in a slightly different order
-    than their `ts`). "Capped position lost" (the reader fell more than the collection's size
-    behind) means events are gone: it logs, inserts a new marker and continues from the latest
-    point. Every re-open waits a backoff (100 ms doubling to 5 s, reset after a delivery or a
-    cursor that lived 5 s) and logs one warning: never a crash, never a spin.
+    a tailable awaitData cursor over `{ ts > from, kind: 'event', origin != mine }`, read in
+    `$natural` (insertion) order; each document is checked (event name, numeric position, string
+    techs, parseable payload), then matched and pushed like a local event. The **resume point is
+    `ts`**, a BSON Timestamp that mongod fills in on insert (an empty Timestamp in a document's
+    first two fields; `ts` is second): one server's clock and counter, increasing within a mongod
+    process. ObjectIds and instance clocks are never compared.
+    - **Markers**: every (re-)open first inserts a `marker` and reads its `ts` back, the server's
+      "now". The first one is the start point: only later events are delivered, so nothing
+      published before the instance started is replayed. Markers also keep the collection non-empty
+      (a tailable cursor on an empty capped collection dies at once, e.g. after a drop). A marker
+      older than the resume point means mongod's clock went back (a restart with an earlier clock):
+      the resume point restarts at that marker, logged.
+    - **Untrusted `ts`** (QA-MI2-3): mongod only fills in an empty Timestamp; a client can store
+      any other value. A delivered document moves the resume point to its `ts`, but never past the
+      server's "now" as estimated from the last marker plus the monotonic time since (rounded
+      down). So a document dated in the future cannot make later re-opens skip real events.
+    - **Re-open** after a dead cursor or an error (network, killed): from the resume point minus
+      **5 s**, skipping documents already delivered (remembered by `_id` for 10 s and at most 20000
+      entries). mongod assigns `ts` before the insert takes its place in the collection, so
+      concurrent inserts sit out of `ts` order: QA measured about 85% of the documents out of
+      order, by up to 1 s, under 8 concurrent writers. **Residual risk:** an event whose insert
+      commits more than 5 s after it got its `ts`, while this instance re-opens in between, is
+      missed (its clients catch up on their next search). "Capped position lost" (the reader fell
+      more than the collection's size behind) means events are gone: it logs and continues from a
+      new marker (the latest point).
+    - **Bad documents** (QA-MI2-2, QA-MI2-6): each document is handled on its own; one that cannot
+      be read, keyed, matched or pushed is skipped and still advances the resume point, never
+      blocking the ones after it. Skipped documents are logged rate limited: the first at once,
+      then one line with the count at most once a minute.
+    - Every re-open waits a backoff (100 ms doubling to 5 s, reset after a delivery or a cursor
+      that lived 5 s) and logs one warning: never a crash, never a spin.
   - **Closing**: `context.close()` (called when the server closes; idempotent) closes the cursor,
-    ends the loop and waits up to 2 s for queued publishes.
+    ends the loop and waits for queued publishes, all within **2 s** even with MongoDB unreachable
+    (QA-MI2-5: what is still waiting on the driver then finishes on its own).
   - **Deployment**: several instances behind a load balancer need **WebSocket-only clients**: the
     mobile app uses `transports: ['websocket']`, one connection to one instance, so no sticky
     sessions. HTTP long-polling spreads one Socket.io session over many requests that must all reach
@@ -375,8 +397,17 @@ existed) is found (Q5, US-8).
     it reconnects later (network drop, backend restart), the handshake runs again and an
     expired token is refused as `token_expired`.
   - **CORS:** `allowRequest` (browser `Origin` allow-list, `config/cors.js`) runs at the
-    Engine.IO level before the middleware, so a disallowed origin is refused even with a valid
-    token; requests without an `Origin` (native mobile) are unaffected.
+    Engine.IO level before the middleware for every new connection (polling or WebSocket-only;
+    not for the upgrade of an existing polling session), so a disallowed origin is refused even
+    with a valid token; requests without an `Origin` are unaffected. It also accepts the
+    backend's **own origin** (QA-MI2-1): React Native's native WebSocket always sends the origin
+    of the URL it dials (Android `WebSocketModule` `getDefaultOrigin`, iOS SocketRocket), and the
+    WebSocket-only app (multi-instance PR2) meets this check. Own origin = an `Origin` that is a
+    bare `http(s)://host[:port]` whose host and port equal the request's `Host` header, or, when
+    `TRUST_PROXY` is set, the first `X-Forwarded-Host` entry. The scheme only picks the default
+    port (80/443): a proxy may end TLS, and the API serves no pages, so no browser page has that
+    origin, and a page can't set `Host` or `X-Forwarded-Host` on a WebSocket. Express's CORS is
+    unchanged (the app's HTTP requests send no `Origin`).
 - **Profile ownership** (Q5, Q10, US-8; `services/devOwnership.js`). One helper,
   `resolveOwnDev`, decides which dev is the signed-in user's, for `POST /devs` and every
   `/devs/me` route. For `req.user = { github_id, github_username }`:

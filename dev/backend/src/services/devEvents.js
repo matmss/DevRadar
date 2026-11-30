@@ -63,7 +63,7 @@ function busEventOf(doc) {
  * @typedef {{
  *   announce: (event: string, position: { latitude: number, longitude: number }, techs: string[], payload: object) => void,
  *   announceStored: (event: string, dev: object, payload?: object) => void,
- *   receive: (doc: object) => void,
+ *   receive: (doc: object) => boolean,
  * }} DevEvents
  */
 
@@ -128,14 +128,14 @@ function createDevEvents(realtime, bus = null) {
    * An event another instance published (a bus document): pushed to this instance's matching
    * sockets with the payload that instance's own sockets got. Never published again.
    * @param {object} doc
+   * @returns {boolean} false for a document this instance cannot push (the bus counts and logs
+   *   those, rate limited)
    */
   function receive(doc) {
     const received = busEventOf(doc);
-    if (!received) {
-      console.warn('Live event bus: skipped an event document this instance cannot push');
-      return;
-    }
+    if (!received) return false;
     deliver(received.event, received.position, received.techs, received.payload);
+    return true;
   }
 
   return { announce, announceStored, receive };

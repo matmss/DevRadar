@@ -148,6 +148,35 @@ Then('every payload client {string} received should have _id {string}', function
   expect(ids, `payload _ids of client "${alias}"`).to.deep.equal(ids.map(() => id));
 });
 
+Then('the last event client {string} received should have _id {string}', function (alias, id) {
+  const events = eventsOf(this, alias);
+  const last = events[events.length - 1];
+  expect(last && last.payload && last.payload._id).to.equal(id);
+});
+
+When(
+  'an event for the place of {string} with a ts {int} seconds older than the newest bus event is written to {string}',
+  async function (alias, seconds, name) {
+    eventsOf(this, alias);
+    expect(name, 'a scratch bus collection').to.not.equal(DEFAULT_COLLECTION);
+    const collection = mongoose.connection.db.collection(name);
+    const [newest] = await collection.find({ kind: 'event' }).sort({ $natural: -1 }).limit(1).toArray();
+    expect(newest, 'an event on the bus').to.not.equal(undefined);
+    // A hand-written ts (mongod keeps a non-empty one as written): an insert that got its ts
+    // `seconds` before the newest event but only now takes its place in the collection.
+    await collection.insertOne({
+      _id: new mongoose.mongo.ObjectId(),
+      ts: new mongoose.mongo.Timestamp({ t: newest.ts.t - seconds, i: 1 }),
+      kind: 'event',
+      origin: 'qa-lagging-writer',
+      event: 'new-dev',
+      position: { latitude: -23.551, longitude: -46.633 },
+      techs: ['ReactJS'],
+      payload: '{"_id":"qa-lagging-event"}',
+    });
+  }
+);
+
 Then('the last event client {string} received should list the techs {string}', function (alias, techs) {
   const events = eventsOf(this, alias);
   const last = events[events.length - 1];
@@ -373,6 +402,20 @@ Given('instance {string} holds the next event it receives from the bus', functio
       return receive(doc);
     };
   });
+});
+
+Given('instance {string} fails to push the next event it receives from the bus', function (name) {
+  const { events } = instanceNamed(this, name).context;
+  const receive = events.receive;
+  events.receive = () => {
+    events.receive = receive;
+    throw new TypeError('simulated push failure');
+  };
+  this.restoreReceive = () => { events.receive = receive; };
+});
+
+After(function () {
+  if (this.restoreReceive) this.restoreReceive();
 });
 
 When('instance {string} has received the held event', async function (name) {

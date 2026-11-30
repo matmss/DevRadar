@@ -1,4 +1,4 @@
-const { allowedOrigins, isOriginAllowed } = require('../../../dev/backend/src/config/cors');
+const { allowedOrigins, isOriginAllowed, isOwnOrigin, socketCorsOptions } = require('../../../dev/backend/src/config/cors');
 
 describe('CORS config', () => {
   const original = process.env.CORS_ORIGINS;
@@ -30,5 +30,74 @@ describe('CORS config', () => {
     expect(isOriginAllowed('https://localhost:3000')).toBe(false);
     expect(isOriginAllowed('http://127.0.0.1:30001')).toBe(false);
     expect(isOriginAllowed('http://127.0.0.1:3000.evil.example')).toBe(false);
+  });
+});
+
+// QA-MI2-1: React Native's WebSocket sends the origin of the URL it dials (the backend's own);
+// the Socket.io check accepts exactly that, by the request's Host (or a trusted X-Forwarded-Host).
+describe('the backend\'s own origin (Socket.io allowRequest)', () => {
+  const originalProxy = process.env.TRUST_PROXY;
+  afterEach(() => {
+    if (originalProxy === undefined) delete process.env.TRUST_PROXY;
+    else process.env.TRUST_PROXY = originalProxy;
+  });
+  const req = (origin, host, forwarded) => ({
+    headers: { origin, host, ...(forwarded === undefined ? {} : { 'x-forwarded-host': forwarded }) },
+  });
+  const allowRequest = (request) => new Promise((resolve) => {
+    socketCorsOptions.allowRequest(request, (err, ok) => resolve(ok));
+  });
+
+  it.each([
+    ['http://127.0.0.1:3334', '127.0.0.1:3334'],
+    ['https://api.devradar.example', 'api.devradar.example'],
+    ['https://api.devradar.example:443', 'api.devradar.example'],
+    ['http://api.devradar.example', 'api.devradar.example:80'],
+    ['https://API.devradar.example', 'api.devradar.example'],
+    ['http://[::1]:3333', '[::1]:3333'],
+  ])('accepts Origin %s for Host %s', (origin, host) => {
+    delete process.env.TRUST_PROXY;
+    expect(isOwnOrigin(req(origin, host))).toBe(true);
+  });
+
+  it.each([
+    ['http://127.0.0.1:9999', '127.0.0.1:3334'],
+    ['https://evil.example', 'api.devradar.example'],
+    ['https://api.devradar.example.evil.example', 'api.devradar.example'],
+    ['http://api.devradar.example', 'api.devradar.example:8080'],
+    ['null', 'api.devradar.example'],
+    ['https://api.devradar.example/', 'api.devradar.example'],
+    ['https://api.devradar.example/path', 'api.devradar.example'],
+    ['https://user@api.devradar.example', 'api.devradar.example'],
+    ['ws://api.devradar.example', 'api.devradar.example'],
+    ['https://api.devradar.example', 'api.devradar.example@evil.example'],
+    ['https://api.devradar.example', undefined],
+    [undefined, 'api.devradar.example'],
+  ])('refuses Origin %s for Host %s', (origin, host) => {
+    delete process.env.TRUST_PROXY;
+    expect(isOwnOrigin(req(origin, host))).toBe(false);
+  });
+
+  it('uses the first X-Forwarded-Host only behind a trusted proxy', () => {
+    const behindProxy = req('https://api.devradar.example', 'backend:3333', 'api.devradar.example, other.example');
+    delete process.env.TRUST_PROXY;
+    expect(isOwnOrigin(behindProxy)).toBe(false);
+    process.env.TRUST_PROXY = '1';
+    expect(isOwnOrigin(behindProxy)).toBe(true);
+    expect(isOwnOrigin(req('https://api.devradar.example', 'backend:3333', 'evil.example, api.devradar.example'))).toBe(false);
+  });
+
+  it('allowRequest accepts allowed and own origins and no Origin, and refuses foreign ones', async () => {
+    delete process.env.CORS_ORIGINS;
+    delete process.env.TRUST_PROXY;
+    expect(await allowRequest(req(undefined, 'api.devradar.example'))).toBe(true);
+    expect(await allowRequest(req('http://localhost:3000', 'api.devradar.example'))).toBe(true);
+    expect(await allowRequest(req('https://api.devradar.example', 'api.devradar.example'))).toBe(true);
+    expect(await allowRequest(req('https://evil.example', 'api.devradar.example'))).toBe(false);
+  });
+
+  it('leaves the Express CORS check (browser HTTP requests) unchanged', () => {
+    delete process.env.CORS_ORIGINS;
+    expect(isOriginAllowed('https://api.devradar.example')).toBe(false);
   });
 });
