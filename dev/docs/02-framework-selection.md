@@ -24,12 +24,14 @@ set. The rest of this doc is about what to *add* as the team grows past
 Ordered by how much pain they prevent per unit of setup effort:
 
 ### 1. Linting + formatting (ESLint + Prettier), shared across all three layers
-None of `backend/`, `web/`, or `mobile/` currently enforce a lint rule set
-(the web client's `eslintConfig: { extends: "react-app" }` came from react-scripts and was dropped with it on 2026-11-23).
+`backend/` and `mobile/` enforce no lint rule set. The web client's `eslintConfig: { extends: "react-app" }`
+came from react-scripts and was dropped with it on 2026-11-23; `dev/web` has its own ESLint flat
+config again (`eslint.config.js`, Vite's React template, `npm run lint`, run in pr.yml `web-unit`).
 Before more than one person is writing
 code here, "run linting mentally before presenting code" (the stated
 convention) needs an actual linter behind it, or it silently stops
-happening. A root-level `.eslintrc` extended per-package, plus
+happening. A root-level flat `eslint.config.js` (ESLint 10 dropped `.eslintrc`) that each
+package's config imports and extends, plus
 `lint-staged` + Husky pre-commit hook, is the standard shape for this.
 
 ### 2. Request validation (Zod or Joi) on the backend

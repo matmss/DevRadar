@@ -1,5 +1,3 @@
-import React from 'react';
-
 import { githubProfileUrl } from '../../services/githubLogin';
 import './styles.css';
 

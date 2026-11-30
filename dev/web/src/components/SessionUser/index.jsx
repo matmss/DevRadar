@@ -1,5 +1,3 @@
-import React from 'react';
-
 import './styles.css';
 
 // Who is signed in (from the session: POST /auth/token or GET /auth/me) and the sign-out button.

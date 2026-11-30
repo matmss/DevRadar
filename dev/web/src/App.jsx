@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import api, { setUnauthorizedHandler } from './services/api'
 import { getToken, saveToken, clearToken, SESSION_TOKEN_KEY } from './services/session';
 import {
@@ -221,16 +221,27 @@ function App() {
     start();
   }, [restoreStoredSession, showSignedOut]);
 
+  // A new signed-in session (status or user changed) first resets the profile and form state. That
+  // happens here, while rendering ("adjusting state when a prop changes", react.dev), not in the
+  // effect below: an effect would run after the first signed-in render, which still showed the
+  // previous session's profile and draft.
+  const [profileSession, setProfileSession] = useState(session);
+  if (profileSession.status !== session.status || profileSession.user !== session.user) {
+    setProfileSession(session);
+    if (session.status === 'signedIn') {
+      setProfile(PROFILE_UNKNOWN);
+      setFormDraft(null);
+      setFormError(null);
+      setFormNotice(null);
+    }
+  }
+
   // Signed in: load the dev list and the user's own profile (GET /devs/me), which decides between
   // the registration and the update form. Answers that arrive after the session changed are
   // dropped.
   useEffect(() => {
     if (session.status !== 'signedIn') return undefined;
     let current = true;
-    setProfile(PROFILE_UNKNOWN);
-    setFormDraft(null);
-    setFormError(null);
-    setFormNotice(null);
 
     async function loadDevs(){
       try {

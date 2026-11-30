@@ -135,6 +135,14 @@ jobs:
         working-directory: dev/web
         run: npm run build
 
+      # ESLint (dev/web/eslint.config.js; `--max-warnings 0`, so react-hooks warnings such as
+      # exhaustive-deps fail it too). Last, with the same condition as the build: it runs when a
+      # test or the build failed, and a lint error never hides their results.
+      - name: Lint web client (eslint)
+        if: ${{ !cancelled() && steps.install-web.outcome == 'success' }}
+        working-directory: dev/web
+        run: npm run lint
+
   mobile-unit:
     name: Mobile unit (Jest, jest-expo)
     runs-on: ubuntu-latest
