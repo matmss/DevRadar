@@ -28,10 +28,12 @@ const HELD_DELETE_TIMEOUT_MS = 2000;
 
 Given('backend instances {string} and {string} share the database', async function (first, second) {
   this.instancesByName = {
-    [first]: { context: this.context, url: await listenOnLoopback(this.server) },
+    [first]: { context: this.context, url: await listenOnLoopback(this.server), server: this.server },
   };
+  // Listening started A's live push bus tailer (multi-instance PR2): wait for its start marker.
+  await this.context.bus.ready();
   const other = await startTestInstance(this);
-  this.instancesByName[second] = { context: other.context, url: other.url };
+  this.instancesByName[second] = { context: other.context, url: other.url, server: other.server };
   expect(other.context, 'each instance has its own server context').to.not.equal(this.context);
 });
 

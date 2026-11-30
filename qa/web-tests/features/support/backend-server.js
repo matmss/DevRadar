@@ -41,6 +41,7 @@ const {
 
 let mongod;
 let server;
+let context;
 
 // The harness backend listens on 127.0.0.1 and every client (the browser through
 // VITE_API_URL, the steps' fetch calls, the GitHub callback) dials 127.0.0.1, never
@@ -168,7 +169,9 @@ async function startBackend(port) {
   applyTestAuthEnv(port);
   stubGithubApi();
 
-  ({ server } = createServer({
+  // Listening also starts the context's live push bus tailer (dev_events, multi-instance PR2;
+  // a single instance here, so it only ever skips its own events). Closed in stopBackend.
+  ({ server, context } = createServer({
     beforeRoutes: (app) => app.use('/__test__', testRoutes()),
   }));
 
@@ -180,6 +183,8 @@ async function startBackend(port) {
 }
 
 async function stopBackend() {
+  // Stops the bus tailer and drains queued bus writes before MongoDB goes away.
+  if (context) await context.close();
   if (server) await new Promise((resolve) => server.close(resolve));
   if (mongoose.connection.readyState !== 0) await mongoose.disconnect();
   if (mongod) await mongod.stop();

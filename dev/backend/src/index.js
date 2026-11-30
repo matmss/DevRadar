@@ -17,6 +17,9 @@ if (!process.env.MONGO_URI) {
 assertAuthConfig();
 
 // Express app (CORS, JSON body, routes, error handler) plus the HTTP server Socket.io shares.
+// Once listening (and connected to MongoDB), the server tails the live push bus, the capped
+// collection `dev_events` (multi-instance PR2, services/devEventBus.js): created capped on first
+// use; a non-capped one is logged and this instance runs with local pushes only.
 const { server } = createServer();
 
 mongoose.connect(process.env.MONGO_URI);

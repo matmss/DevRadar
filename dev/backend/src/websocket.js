@@ -37,9 +37,12 @@
 // socket.data.user is { github_id, github_username, profile }, like req.user.
 //
 // State: each server instance (app.js createServer, serverContext.js) has its own realtime hub
-// (createRealtime): its own Socket.io server and its own `connections`. Two instances in one
-// process share nothing, and a push only reaches the sockets connected to the instance that sent
-// it (per server instance; a cross-instance push arrives in a later phase).
+// (createRealtime): its own Socket.io server and its own `connections`, matched by this instance
+// only. Since multi-instance PR2 a push still reaches every instance's matching sockets: the
+// announcer publishes it to the MongoDB push bus and each instance matches it against its own
+// `connections` (services/devEvents.js, services/devEventBus.js). Both transports stay accepted;
+// several instances behind a load balancer need WebSocket-only clients (no sticky sessions), as
+// the mobile app is; HTTP long-polling only works against a single instance (or sticky sessions).
 const socketio = require('socket.io');
 const parseStringAsArray = require('./utils/parseStringAsArray');
 const { isNearby } = require('./utils/nearby');
@@ -78,7 +81,7 @@ const HANDSHAKE_ERRORS = {
 const HANDSHAKE_TIMEOUT_MS = 10000;
 // One object shared by every Socket.io server in the process (each createRealtime().attach passes
 // it as is, and Socket.io writes `path` onto it). Keep it to options that are the same for every
-// instance: per-instance options (e.g. a PR2 adapter) go in a copy made in attach, never here.
+// instance: per-instance options go in a copy made in attach, never here.
 const SOCKET_OPTIONS = { ...socketCorsOptions, connectTimeout: HANDSHAKE_TIMEOUT_MS };
 
 /**

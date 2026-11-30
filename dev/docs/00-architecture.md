@@ -76,7 +76,55 @@ Three layers, one shared backend:
   | `dev-updated` | a dev's login was refreshed (its owner renamed on GitHub, then signed in or saved), or the dev was displaced from a login GitHub gave to someone else (placeholder login, `github_username_stale: true`) | its position and techs | the dev |
   | `dev-deleted` | `DELETE /devs/me` succeeded | the last position and techs | `{ _id, github_id, github_username }` only |
 
-  Events are sent from `services/devEvents.js`.
+  Events are sent from `services/devEvents.js`, to the matching sockets of **every** backend
+  instance (multi-instance PR2): see "Live push bus" below.
+- **Live push bus** (multi-instance PR2, `backend/src/services/devEventBus.js`). Each instance
+  keeps its own sockets and matches them itself; the instances exchange the events through
+  MongoDB, nothing else (standalone mongod 4.4+: no replica set, no change streams, no Redis).
+  - **Collection** `dev_events`, **capped** (16 MB, at most 50000 documents), created capped by
+    the first instance that needs it (concurrent creation is fine). An existing `dev_events` that
+    is not capped is never touched: the instance logs an error and runs local-only (its pushes reach
+    only its own sockets). Fix: drop it (it only ever holds live events) or `convertToCapped`, and
+    restart. A document: `{ _id, ts, kind: 'event' | 'marker', origin, event, position:
+    { latitude, longitude }, techs, payload }`; `origin` is a random id per server context,
+    `payload` the JSON text Socket.io sends for the local push. No tokens, no request data.
+  - **Publishing** (`announce()`): first the local sockets, exactly as before (same payload, same
+    moment, so one instance behaves and performs as it always did); then the event joins this
+    instance's bus FIFO, written with an ordered `insertMany`, one batch at a time. `announce()` runs
+    inside the per-account write queue in database order, so one account's events reach the bus,
+    and every instance, in the order of its writes. The insert is not awaited by the request: the
+    account's queue key is not held for the bus round trip and the response time does not change. A
+    failed insert logs one warning (count and error code; no payload, ids or keys), drops that
+    batch and never fails the request: the database write happened and the local sockets got the
+    push; remote clients catch up on their next search. More than 1000 queued events (MongoDB down)
+    drops the oldest, logged.
+  - **Tailing**: started when the HTTP server listens (`createServer`), once mongoose is connected;
+    a tailable awaitData cursor over `{ ts > from, kind: 'event', origin != mine }`; each document
+    is checked (event name, numeric position, string techs, parseable payload), then matched and
+    pushed like a local event. The **resume point is `ts`**, a BSON Timestamp that mongod fills in
+    on insert (an empty Timestamp in a document's first two fields; `ts` is second): one server's
+    clock and counter, unique and increasing for every client. ObjectIds and instance clocks are
+    never compared. At start an instance inserts a `marker` and delivers only later events, so
+    nothing published before it started is replayed (this also keeps the collection non-empty: a
+    tailable cursor on an empty capped collection dies at once). A cursor that dies or fails
+    (network error, killed) re-opens from the last delivered `ts` minus 1 s, skipping documents
+    already delivered (by `_id`; two instances' inserts may commit in a slightly different order
+    than their `ts`). "Capped position lost" (the reader fell more than the collection's size
+    behind) means events are gone: it logs, inserts a new marker and continues from the latest
+    point. Every re-open waits a backoff (100 ms doubling to 5 s, reset after a delivery or a
+    cursor that lived 5 s) and logs one warning: never a crash, never a spin.
+  - **Closing**: `context.close()` (called when the server closes; idempotent) closes the cursor,
+    ends the loop and waits up to 2 s for queued publishes.
+  - **Deployment**: several instances behind a load balancer need **WebSocket-only clients**: the
+    mobile app uses `transports: ['websocket']`, one connection to one instance, so no sticky
+    sessions. HTTP long-polling spreads one Socket.io session over many requests that must all reach
+    the same instance; the server still accepts polling, so older app builds keep working against a
+    single instance. The web client has no socket. `scripts/legacy-devs.js` publishes no events.
+  - **Limits**: an instance that misses events (socket down, fell behind, bus write failed) is not
+    repaired; clients reconcile on their next search, as before for any missed push. Two writes of
+    one account on two different instances are ordered only by the database until PR3's lease
+    lock (with PR3, the bus insert must complete before the lease is released: `publish()` returns
+    a promise for that).
 - **External dependency:** GitHub is only called during sign-in (OAuth token
   exchange, then `GET https://api.github.com/user` with the user's access
   token). Registration makes no GitHub call, so the unauthenticated 60 req/hr
@@ -104,10 +152,11 @@ Three layers, one shared backend:
   sockets with `isNearby`); PR3 adds a MongoDB lease lock per account under the local queue.
   `qa/backend-tests/features/multi-instance.feature` pins what is shared and what is not; each
   phase inverts its scenarios.
-  **Interim, with PR1 only:** a live push (`new-dev`, `dev-updated`, `dev-deleted`) still reaches
-  only the sockets connected to the instance that made the write, and two writes of one account on
-  different instances are not ordered against each other, until PR2 and PR3. Run one instance (or
-  sticky sockets) for live updates until then; sign-in no longer needs sticky sessions.
+  PR2 (done) shares live pushes through the `dev_events` capped collection ("Live push bus"
+  above); the context's `bus` tails it while the server listens, `context.close()` stops it.
+  **Interim, until PR3:** two writes of one account on different instances are not ordered against
+  each other (the write queue is per instance). Sign-in and live pushes no longer need sticky
+  sessions; mobile clients connect with WebSocket only.
 - **Error handler** (`middleware/errorHandler.js`, BUG-012): every route answers errors as
   `{ error, code, details }`, never Express's HTML page with a stack trace.
   `body_invalid` (400, malformed JSON), `body_too_large` (413, over 100 kb),
@@ -624,11 +673,10 @@ existed) is found (Q5, US-8).
   redirects, and startup logs a warning that does not print the value. It must equal the
   mobile app's scheme (see Mobile, "App scheme").
 - **Multi-instance status:** the `state` store, the one-time code store and the rate-limit
-  counters are shared through MongoDB since PR1 (above). The per-account write queue
-  (`utils/keyedQueue.js`) and the socket subscriptions still live in memory, per server instance
-  (the server context, see "App assembly and errors"): with more than one instance, live pushes
-  reach only the writing instance's sockets and one account's writes on different instances are
-  not serialized until PR2 and PR3.
+  counters are shared through MongoDB since PR1 (above), and live pushes since PR2 (the
+  `dev_events` bus, see Backend). The per-account write queue (`utils/keyedQueue.js`) and the
+  socket subscriptions still live in memory, per server instance (the server context, see "App
+  assembly and errors"): one account's writes on different instances are not serialized until PR3.
 
 ## Web (`web/`)
 
@@ -773,7 +821,9 @@ existed) is found (Q5, US-8).
 - **Framework:** Expo SDK 57 / React Native.
 - **API access:** `mobile/src/services/api.js` and `services/socket.js`,
   read `EXPO_PUBLIC_API_URL` via `src/config.js` (Expo's build-time-inlined env var prefix,
-  supported SDK 49+) with a `localhost:3333` fallback. Requests time out after 15 s.
+  supported SDK 49+) with a `localhost:3333` fallback. Requests time out after 15 s. The socket
+  uses the WebSocket transport only (`transports: ['websocket']`, multi-instance PR2), so it works
+  behind a load balancer over several backend instances without sticky sessions.
   - This was previously hardcoded to a developer's LAN IP (BUG-001), which
     blocked CI entirely. Fixed — see `mobile/.env.example`.
 - **Location:** uses `expo-location` for the device's current position,
@@ -871,7 +921,8 @@ existed) is found (Q5, US-8).
    persists the `Dev` with the account's `github_id`.
 3. Backend computes which currently-connected sockets have a search radius
    and tech filter that the new dev matches, and emits `new-dev` to just
-   those sockets.
+   those sockets; then it publishes the event to the `dev_events` bus, and every other backend
+   instance does the same matching for its own sockets.
 4. Any signed-in client with an open socket connection whose filters match sees the
    new dev appear on their map without polling or refreshing.
 

@@ -6,6 +6,13 @@
 // handshake (dev/backend/src/websocket.js): it goes in the Socket.io `auth` payload, never in
 // the query string, so it does not end up in URLs or access logs. A refused handshake arrives as
 // connect_error with `data.code`; socket.io-client does not retry it on its own.
+//
+// WebSocket only, no HTTP long-polling (multi-instance PR2): a polling session is a series of
+// HTTP requests that must all reach the backend instance holding the session, which behind a
+// load balancer needs sticky sessions. A WebSocket is one connection to one instance, so any
+// number of backend instances can sit behind a plain load balancer (the instances share the live
+// pushes through MongoDB, dev/docs/00-architecture.md). The backend still accepts polling, for
+// older app builds against a single instance.
 import socketio from 'socket.io-client';
 
 import { API_URL } from '../config';
@@ -13,6 +20,7 @@ import { socketAuthFailure } from './authErrors';
 
 const socket = socketio(API_URL, {
   autoConnect: false,
+  transports: ['websocket'],
 });
 
 /**

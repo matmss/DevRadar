@@ -93,13 +93,14 @@ raw `http.Server` (not `app.listen`) so Socket.io (`context.realtime.attach(serv
 `index.js` and **both test harnesses** (`qa/backend-tests/.../testApp.js`,
 `qa/web-tests/.../backend-server.js`) call it, so middleware order can't drift between prod and
 tests. **No runtime state is a module singleton:** each `createApp()`/`createServer()` call builds a
-fresh server context (`src/serverContext.js`: Socket.io + `connections`, the OAuth state and
+fresh server context (`src/serverContext.js`: Socket.io + `connections`, the push `bus`, the OAuth state and
 one-time code stores, the three rate limiters, the `writesByAccount` queue, and the announcer /
-`devOwnership` queue operations bound to them; `createServer()` returns `{ app, server, context }`,
+`devOwnership` queue operations bound to them, plus `start()`/`close()`; `createServer()` returns `{ app, server, context }`,
 also `app.locals.context`). Controllers and routes are factories over it (`createRoutes`,
 `createDevController`, `createAuthController`). Since multi-instance PR1 the stores and limiters
-keep their data in MongoDB, shared by every instance (see Auth); sockets and the write queue are
-still per instance until the cross-instance push bus (PR2) and the per-account lease lock (PR3). The one
+keep their data in MongoDB, shared by every instance (see Auth); since PR2 live pushes are shared
+too (**push bus**, below); sockets stay per instance, and the write queue is per instance until the
+per-account lease lock (PR3). The one
 deliberate exception is `config/auth.js`'s `fallbackJwtSecret` (random per process when
 `JWT_SECRET` is unset outside production): separate processes need one `JWT_SECRET`, or a token
 from one is `token_invalid` on another. `websocket.js` `SOCKET_OPTIONS` is one object shared by
@@ -174,7 +175,7 @@ Routes (`dev/backend/src/routes.js`):
   a **unique case-insensitive index on `github_username`** and a partial unique index on `github_id` (`models/Dev.js`, collation
   `{locale:'en', strength:2}`); a lost race (E11000) returns the existing dev, and only the
   request that created the dev pushes `new-dev` (the context's announcer,
-  `services/devEvents.js`, over `realtime.findConnections()` + `sendMessage()`) to nearby, tech-matching sockets. An already registered user gets their dev back unchanged.
+  `services/devEvents.js`, over `realtime.findConnections()` + `sendMessage()`, then the push bus) to nearby, tech-matching sockets of every instance. An already registered user gets their dev back unchanged.
   If legacy case-duplicates block the index build, `index.js` logs it and keeps running.
 - `GET /devs/me`, `PUT /devs/me`, `DELETE /devs/me` (`DevController`, BUG-008 fixed) — the signed-in
   user's own profile; there is no `/devs/:username` route, so nobody can touch another profile.
@@ -188,6 +189,24 @@ Routes (`dev/backend/src/routes.js`):
   **Writes for one account (POST, PUT, DELETE; key `github_id:<id>`) are serialized** by `utils/keyedQueue.js` (the context's
   `writesByAccount`, per instance) so the DB write and its live event happen in arrival order — route new per-user writes through it.
   `validateDevInput` caps techs at 30 entries of 50 characters (POST and PUT).
+- **Push bus** (multi-instance PR2, `services/devEventBus.js`, spec in `dev/docs/00-architecture.md`
+  "Live push bus"): `announce()` pushes to this instance's matching sockets at once (unchanged), then
+  publishes `{ event, position, techs, payload }` (payload = the JSON text Socket.io sends, so remote
+  sockets get identical bytes; no tokens, no request data) to the MongoDB **capped collection
+  `dev_events`** (16 MB / 50000 docs, created capped at first use; standalone mongod 4.4+, no replica
+  set, no change streams). Every instance tails it with a tailable awaitData cursor and pushes other
+  origins' events to its own sockets (`events.receive`, same `isNearby` + techs rule). Resume point
+  is a **server-filled BSON Timestamp `ts`** (second field; never ObjectId order or instance
+  clocks): an instance inserts a start marker and delivers only later events (no replay); a dead cursor
+  re-opens from the last `ts` (1 s overlap, deduped by `_id`); "capped position lost" jumps to a new
+  marker; bounded backoff 100 ms to 5 s, one warn line per failure, never crashes or spins. Publishes go
+  through one FIFO per instance (ordered `insertMany`, one batch at a time), so per-account order
+  holds; a failed insert logs one warn line (no payload) and never fails the request (clients
+  reconcile on their next search). A non-capped `dev_events` logs an error and leaves that instance
+  local-only. `createServer()` starts tailing on `listening` and `context.close()` (called on server
+  `close`) stops it. Multi-instance deployments need **websocket-only clients** (mobile sets
+  `transports: ['websocket']`; the server still accepts polling for old builds on one instance).
+  `scripts/legacy-devs.js` publishes nothing.
 - `GET /devs` and `GET /search` are behind `requireAuth` (auth is checked before query params, so
   anonymous calls get 401, not 400).
 - `GET /search` (`SearchController.index`) — Mongo `$near` geo query on the `Dev.location`
@@ -231,7 +250,8 @@ Routes (`dev/backend/src/routes.js`):
   sign-in; failures for a stale or null token are ignored.
 - `dev/mobile/src/pages/Main.js` is the map experience: `expo-location` for device position →
   `GET /search` (Bearer token) → renders `react-native-maps` markers → opens a Socket.io connection
-  scoped to the current map region (`services/socket.js`, token in the handshake `auth` payload)
+  scoped to the current map region (`services/socket.js`, token in the handshake `auth` payload,
+  WebSocket transport only so no sticky sessions are needed, multi-instance PR2)
   to receive live `new-dev`, `dev-updated` and `dev-deleted` pushes (merged by `services/devList.js`:
   replace by `_id`, then `github_id`, then (legacy only) case-insensitive login, add if new, remove on delete). It only connects if still mounted and the token the search
   used is still the session's (QA-AUTH4-1). A location permission denied with `canAskAgain: false`
@@ -281,10 +301,16 @@ rather than a single cross-language framework:
   scenario's own instance is `this.app`/`this.server`/`this.context`. `multi-instance.feature`
   (`@multi-instance @regression`): since PR1 two instances share states, one-time codes and
   rate-limit counters (details in `shared-auth.feature`, store-level checks in
-  `shared-stores.feature`), but not sockets or write queues; PR2/PR3 invert those two scenarios.
+  `shared-stores.feature`), since PR2 live pushes (details in `push-bus.feature`: payload identity,
+  order, no replay, failure handling, cursor death, fell-behind, close), but not sockets or write
+  queues; PR3 inverts the queue scenario. `startTestInstance(world, { eventBus: { collectionName } })`
+  awaits the instance's bus start marker; scratch bus collections are dropped by push-bus.steps.js.
   `hooks.js` empties every collection before each scenario, `auth_one_time` and `rate_limits`
   included (plus `context.rateLimits.reset()` / `signInStores.clear()`, which clear them for every
-  instance). Those expire by MongoDB's clock, so `N seconds pass` (auth.steps.js) also moves their
+  instance), but **never `dev_events`** (no model; never dropped or emptied under live cursors): each
+  instance only delivers events after its own start marker, and the After hook awaits every
+  instance's `context.close()` (stops its tailer, drains its queued bus writes), so no event crosses
+  scenarios. Those expire by MongoDB's clock, so `N seconds pass` (auth.steps.js) also moves their
   stored expiry back (`support/shared-state.js` `ageSharedState`). The web harness `/__test__/reset`
   empties devs only, as before (its limits are 100000).
 - `qa/mobile-tests/` — Detox + `jest-cucumber` is the intended primary suite
