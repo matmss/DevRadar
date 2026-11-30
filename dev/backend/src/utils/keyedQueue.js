@@ -12,6 +12,14 @@
 // dev/docs/00-architecture.md). Only the task at the head of a key's local queue asks for its
 // lease. Without `hold` (unit tests), tasks just run.
 //
+// `hold` answers two things: the task's `result` (what the caller gets, as soon as the task
+// settles) and `settled` (when the keys may go to the next task: after the lease work that follows
+// the task, e.g. waiting for its bus publishes and releasing the lease, QA-MI3-4). The keys stay
+// held here until `settled`, so the caller's answer never waits for that work, but the next task
+// of the key does. Each call also passes `hold` its arrival time (`arrivedAt`, performance.now()
+// when run/runAll was called, or the caller's), so a wait budget runs from the request's arrival,
+// not from when it reached the head of the queue (QA-MI3-2).
+//
 // A key is forgotten as soon as its last task settles, so idle accounts cost nothing. A failing
 // task (or a failing `hold`, e.g. a lease that stayed busy) rejects its own caller only; the next
 // task for the key still runs.
@@ -22,38 +30,59 @@
 // every task takes its local keys in that global order before any lease, and its leases in that
 // order too, and a single-key task never waits for a second key, no two tasks can wait for each
 // other, on one instance or across instances: no deadlock.
+const { performance } = require('perf_hooks');
 
 /**
- * @typedef {<T>(keys: string[], task: () => Promise<T>) => Promise<T>} Hold
- *   runs `task` once the queue holds `keys` (sorted, no duplicates); its result is the task's
+ * @typedef {{ arrivedAt?: number, acquireTimeoutMs?: number }} HoldOptions
+ *   `arrivedAt`: performance.now() when the request arrived; `acquireTimeoutMs`: a wait budget for
+ *   this call instead of the holder's default
+ * @typedef {<T>(keys: string[], task: () => Promise<T>, options: HoldOptions) =>
+ *   { result: Promise<T>, settled: Promise<void> }} Hold
+ *   runs `task` once the queue holds `keys` (sorted, no duplicates); `settled` never rejects
  */
+
+/** @type {Hold} */
+function runAtOnce(keys, task) {
+  const result = Promise.resolve().then(task);
+  return { result, settled: result.then(() => undefined, () => undefined) };
+}
 
 /**
  * @param {{ hold?: Hold }} [options] - `hold`: what every task runs under, once its keys are held
  *   here (serverContext.js: the account leases). Default: run the task as it is.
- * @returns {{ run: <T>(key: string, task: () => Promise<T>) => Promise<T>,
- *   runAll: <T>(keys: string[], task: () => Promise<T>) => Promise<T>, size: () => number }}
+ * @returns {{ run: <T>(key: string, task: () => Promise<T>, options?: HoldOptions) => Promise<T>,
+ *   runAll: <T>(keys: string[], task: () => Promise<T>, options?: HoldOptions) => Promise<T>,
+ *   size: () => number }}
  */
-function createKeyedQueue({ hold = (keys, task) => task() } = {}) {
+function createKeyedQueue({ hold = runAtOnce } = {}) {
   /** @type {Map<string, Promise<void>>} the settled-or-pending end of each key's chain (never rejects) */
   const tails = new Map();
 
   /**
-   * Runs `task` after every task already queued for `key` has settled.
+   * Calls `start` after every task already queued for `key` has settled, and keeps the key until
+   * the handle `start` returns is `settled`.
    * @template T
    * @param {string} key
-   * @param {() => Promise<T>} task
-   * @returns {Promise<T>} the task's own result or rejection
+   * @param {() => { result: Promise<T>, settled: Promise<void> } | Promise<{ result: Promise<T>, settled: Promise<void> }>} start
+   * @returns {Promise<{ result: Promise<T>, settled: Promise<void> }>}
    */
-  function chain(key, task) {
+  function chain(key, start) {
     const previous = tails.get(key) || Promise.resolve();
-    const result = previous.then(() => task());
-    const tail = result.then(() => undefined, () => undefined);
+    const handle = previous.then(() => start());
+    const tail = handle.then((h) => h.settled, () => undefined).then(() => undefined, () => undefined);
     tails.set(key, tail);
     tail.then(() => {
       if (tails.get(key) === tail) tails.delete(key);
     });
-    return result;
+    return handle;
+  }
+
+  /**
+   * @param {HoldOptions} options
+   * @returns {HoldOptions} with `arrivedAt` (now, unless the caller gave one)
+   */
+  function arrival(options) {
+    return { ...options, arrivedAt: options.arrivedAt === undefined ? performance.now() : options.arrivedAt };
   }
 
   /**
@@ -61,10 +90,12 @@ function createKeyedQueue({ hold = (keys, task) => task() } = {}) {
    * @template T
    * @param {string} key
    * @param {() => Promise<T>} task
+   * @param {HoldOptions} [options]
    * @returns {Promise<T>} the task's own result or rejection
    */
-  function run(key, task) {
-    return chain(key, () => hold([key], task));
+  function run(key, task, options = {}) {
+    const opts = arrival(options);
+    return chain(key, () => hold([key], task, opts)).then((h) => h.result);
   }
 
   /**
@@ -73,12 +104,18 @@ function createKeyedQueue({ hold = (keys, task) => task() } = {}) {
    * @template T
    * @param {string[]} keys
    * @param {() => Promise<T>} task
+   * @param {HoldOptions} [options]
    * @returns {Promise<T>}
    */
-  function runAll(keys, task) {
+  function runAll(keys, task, options = {}) {
+    const opts = arrival(options);
     const sorted = [...new Set(keys)].sort();
-    const take = (i) => (i === sorted.length ? hold(sorted, task) : chain(sorted[i], () => take(i + 1)));
-    return take(0);
+    if (sorted.length === 0) return hold(sorted, task, opts).result;
+    const take = (i) => chain(sorted[i], () => (i === sorted.length - 1
+      ? hold(sorted, task, opts)
+      // The inner handle: this key is kept until the inner keys' task is settled too.
+      : take(i + 1)));
+    return take(0).then((h) => h.result);
   }
 
   return {

@@ -220,7 +220,13 @@ When('the held delete is released', async function () {
   this.response = await this.heldDelete;
 });
 
-Then(/^instance "([^"]*)" should have (\d+) accounts? with a write queued$/, function (name, count) {
+// Since multi-instance PR3 a write keeps its account's key a moment after its answer (the lease is
+// released in the background, QA-MI3-4), so this waits up to 1 s for the count.
+Then(/^instance "([^"]*)" should have (\d+) accounts? with a write queued$/, async function (name, count) {
   const { ownership } = instanceNamed(this, name).context;
+  const deadline = Date.now() + 1000;
+  while (ownership.pendingWrites() !== Number(count) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
   expect(ownership.pendingWrites(), `accounts with a write queued on instance "${name}"`).to.equal(Number(count));
 });

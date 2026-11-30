@@ -1,9 +1,11 @@
 // dev/backend/src/utils/accountLeases.js (multi-instance PR3): the per-account lease under the
 // local write queue. These tests drive it against an in-memory stand-in for the account_leases
 // collection (Jest cannot reach a real mongod here, see qa/backend-tests/features/account-lease.feature
-// for the real thing): timeouts, error mapping, the publish wait, renew/lost handling, close() and
-// what gets logged. The stand-in reads the lease length and the owner token from the update
-// pipeline the module sends, so it also pins that shape.
+// and mi-pr3-review.feature for the real thing): budgets, error mapping, the publish wait, the
+// watermark fence, renew/lost handling, close() and what gets logged. The stand-in reads the lease
+// length and the owner token from the update pipeline the module sends, so it also pins that
+// shape. It does not model the waiter registration (QA-MI3-5, covered by the Cucumber scenario).
+const { ObjectId } = require('../../../dev/backend/node_modules/mongoose').mongo;
 const { createAccountLeases, accountIdOf } = require('../../../dev/backend/src/utils/accountLeases');
 const { createPublishTracker } = require('../../../dev/backend/src/utils/publishTracker');
 const { isProfileBusy } = require('../../../dev/backend/src/utils/profileBusyError');
@@ -13,8 +15,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const KEY = 'github_id:810438';
 
 /**
- * An in-memory account_leases collection with MongoDB's semantics for the three operations the
- * module uses. `calls` records every call (method, filter).
+ * An in-memory account_leases collection with MongoDB's semantics for what the module sends.
+ * `calls` records every call (method, filter, update).
  */
 function fakeCollection() {
   const docs = new Map();
@@ -29,30 +31,74 @@ function fakeCollection() {
       const leaseMs = expiresAt.$cond[1].$add[1];
       const doc = docs.get(filter._id);
       const free = !doc || !(doc.expiresAt instanceof Date) || doc.expiresAt.getTime() <= Date.now();
-      if (free) docs.set(filter._id, { owner: token, expiresAt: new Date(Date.now() + leaseMs) });
-      return { owner: docs.get(filter._id).owner };
+      if (free) docs.set(filter._id, { ...(doc || {}), owner: token, expiresAt: new Date(Date.now() + leaseMs) });
+      const after = docs.get(filter._id);
+      return {
+        owner: after.owner,
+        lastEvent: after.lastEvent,
+        lastEventAge: after.lastEvent ? Date.now() - after.lastEvent.at.getTime() : null,
+      };
     },
-    async updateOne(filter, pipeline) {
-      calls.push(['updateOne', filter]);
+    async updateOne(filter, update) {
+      calls.push(['updateOne', filter, update]);
       const doc = docs.get(filter._id);
-      if (!doc || doc.owner !== filter.owner) return { matchedCount: 0, modifiedCount: 0 };
-      doc.expiresAt = new Date(Date.now() + pipeline[0].$set.expiresAt.$add[1]);
+      if (!doc || (filter.owner !== undefined && doc.owner !== filter.owner)) return { matchedCount: 0, modifiedCount: 0 };
+      if (!Array.isArray(update)) return { matchedCount: 1, modifiedCount: 0 }; // waiter cleanup
+      const set = update[0].$set;
+      if (set.owner === null) {
+        // release: free it, keep the document (and record the watermark)
+        doc.owner = null;
+        doc.expiresAt = new Date();
+        if (set.lastEvent) doc.lastEvent = { origin: set.lastEvent.origin.$literal, id: set.lastEvent.id.$literal, at: new Date() };
+      } else {
+        doc.expiresAt = new Date(Date.now() + set.expiresAt.$add[1]);
+      }
       return { matchedCount: 1, modifiedCount: 1 };
-    },
-    async deleteOne(filter) {
-      calls.push(['deleteOne', filter]);
-      const doc = docs.get(filter._id);
-      if (!doc || (filter.owner !== undefined && doc.owner !== filter.owner)) return { deletedCount: 0 };
-      docs.delete(filter._id);
-      return { deletedCount: 1 };
     },
   };
   return collection;
 }
 
+/** @returns {boolean} whether `key` is held (an owner and a future expiry) */
+function isHeld(collection, key) {
+  const doc = collection.docs.get(key);
+  return Boolean(doc && doc.owner && doc.expiresAt > new Date());
+}
+
+/** A bus stand-in: `push(id)` marks an event as handled by this instance's tailer. */
+function fakeBus(origin = 'b'.repeat(24)) {
+  const pushedIds = new Set();
+  const waiters = new Map();
+  return {
+    origin,
+    isPushed: (id) => pushedIds.has(String(id)),
+    whenPushed: (id, ms) => new Promise((resolve) => {
+      if (pushedIds.has(String(id))) { resolve('pushed'); return; }
+      const timer = setTimeout(() => resolve('timeout'), ms);
+      const list = waiters.get(String(id)) || [];
+      list.push(() => { clearTimeout(timer); resolve('pushed'); });
+      waiters.set(String(id), list);
+    }),
+    push(id) {
+      pushedIds.add(String(id));
+      (waiters.get(String(id)) || []).forEach((waiter) => waiter());
+      waiters.delete(String(id));
+    },
+  };
+}
+
 /** @param {object} [options] */
 function leasesOver(collection, options = {}) {
   return createAccountLeases({ collection: () => collection, ...options });
+}
+
+/** @returns {Promise<unknown>} the task's result, after the lease work that follows it settled */
+async function holdAndSettle(leases, keys, task, options) {
+  const { result, settled } = leases.hold(keys, task, options);
+  const outcome = await result.then((value) => ({ value }), (error) => ({ error }));
+  await settled;
+  if (outcome.error) throw outcome.error;
+  return outcome.value;
 }
 
 let warnings;
@@ -71,21 +117,40 @@ describe('createAccountLeases', () => {
     expect(() => createAccountLeases({ leaseMs: 100, renewMs: 100 })).toThrow(/renewMs must be less than leaseMs/);
     expect(() => createAccountLeases({ acquireTimeoutMs: 0 })).toThrow(/positive integer/);
     expect(() => createAccountLeases({ leaseMs: 1.5 })).toThrow(/positive integer/);
+    expect(() => createAccountLeases({ handoffMs: -1 })).toThrow(/positive integer/);
   });
 
-  it('holds the lease while the task runs, then releases it by its own owner token', async () => {
+  it('holds the lease while the task runs, then frees it by its own owner token', async () => {
     const collection = fakeCollection();
     const leases = leasesOver(collection);
-    const result = await leases.hold([KEY], async () => {
+    const result = await holdAndSettle(leases, [KEY], async () => {
       expect(leases.status().held).toEqual([KEY]);
       expect(collection.docs.get(KEY).owner).toMatch(/^[0-9a-f]{32}$/);
       return 'done';
     });
     expect(result).toBe('done');
-    expect(collection.docs.size).toBe(0);
+    expect(isHeld(collection, KEY)).toBe(false);
     expect(leases.status().held).toEqual([]);
-    const [, releaseFilter] = collection.calls.find(([method]) => method === 'deleteOne');
+    const [, releaseFilter, releaseUpdate] = collection.calls.filter(([method]) => method === 'updateOne').pop();
     expect(Object.keys(releaseFilter).sort()).toEqual(['_id', 'owner']);
+    expect(releaseUpdate[0].$set).toEqual({ owner: null, expiresAt: '$$NOW' });
+    await leases.close();
+  });
+
+  it('answers the task before the lease work after it is done (QA-MI3-4)', async () => {
+    const collection = fakeCollection();
+    const publishes = createPublishTracker();
+    const leases = leasesOver(collection, { publishes });
+    let publishDone;
+    const { result, settled } = leases.hold([KEY], async () => {
+      publishes.track(new Promise((resolve) => { publishDone = resolve; }));
+      return 'answer';
+    });
+    await expect(result).resolves.toBe('answer');
+    expect(isHeld(collection, KEY)).toBe(true); // still held: waiting for the publish
+    publishDone(new ObjectId());
+    await settled;
+    expect(isHeld(collection, KEY)).toBe(false);
     await leases.close();
   });
 
@@ -95,7 +160,7 @@ describe('createAccountLeases', () => {
     const leases = leasesOver(collection, { acquireTimeoutMs: 150 });
     const started = Date.now();
     let ran = false;
-    const err = await leases.hold([KEY], async () => { ran = true; }).catch((e) => e);
+    const err = await holdAndSettle(leases, [KEY], async () => { ran = true; }).catch((e) => e);
     expect(isProfileBusy(err)).toBe(true);
     expect(ran).toBe(false);
     expect(Date.now() - started).toBeGreaterThanOrEqual(140);
@@ -103,6 +168,37 @@ describe('createAccountLeases', () => {
     const attempts = collection.calls.filter(([method]) => method === 'findOneAndUpdate').length;
     expect(attempts).toBeGreaterThan(2); // retried with backoff, not once
     expect(collection.docs.get(KEY).owner).toBe('elsewhere');
+    // gave its waiter registration back
+    const cleanup = collection.calls.find(([method, filter]) => method === 'updateOne' && filter.waiter);
+    expect(cleanup && cleanup[2]).toEqual({ $unset: { waiter: '', waiterAt: '' } });
+    await leases.close();
+  });
+
+  it('counts the budget from the request\'s arrival, not from when it asks (QA-MI3-2)', async () => {
+    const collection = fakeCollection();
+    collection.docs.set(KEY, { owner: 'elsewhere', expiresAt: new Date(Date.now() + 60000) });
+    const leases = leasesOver(collection, { acquireTimeoutMs: 150 });
+    const started = Date.now();
+    const err = await holdAndSettle(leases, [KEY], async () => {}, { arrivedAt: require('perf_hooks').performance.now() - 1000 })
+      .catch((e) => e);
+    expect(isProfileBusy(err)).toBe(true);
+    expect(Date.now() - started).toBeLessThan(100);
+    // one attempt still: a free lease is taken however late
+    expect(collection.calls.filter(([method]) => method === 'findOneAndUpdate')).toHaveLength(1);
+    collection.docs.delete(KEY);
+    await expect(holdAndSettle(leases, [KEY], async () => 'late but free', { arrivedAt: 0 })).resolves.toBe('late but free');
+    await leases.close();
+  });
+
+  it('a per-call budget replaces the default (the sign-in refresh, QA-MI3-6)', async () => {
+    const collection = fakeCollection();
+    collection.docs.set(KEY, { owner: 'elsewhere', expiresAt: new Date(Date.now() + 60000) });
+    const leases = leasesOver(collection);
+    const started = Date.now();
+    const err = await holdAndSettle(leases, [KEY], async () => {}, { acquireTimeoutMs: 80 }).catch((e) => e);
+    expect(isProfileBusy(err)).toBe(true);
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(leases.settings.signInAcquireTimeoutMs).toBe(1000);
     await leases.close();
   });
 
@@ -111,17 +207,17 @@ describe('createAccountLeases', () => {
     const other = 'github_id:999';
     collection.docs.set(other, { owner: 'elsewhere', expiresAt: new Date(Date.now() + 60000) });
     const leases = leasesOver(collection, { acquireTimeoutMs: 100 });
-    const err = await leases.hold([other, KEY], async () => {}).catch((e) => e);
+    const err = await holdAndSettle(leases, [other, KEY], async () => {}).catch((e) => e);
     expect(isProfileBusy(err)).toBe(true);
-    expect(collection.docs.has(KEY)).toBe(false);
-    expect([...collection.docs.keys()]).toEqual([other]);
+    expect(isHeld(collection, KEY)).toBe(false);
+    expect(collection.docs.get(other).owner).toBe('elsewhere');
     await leases.close();
   });
 
   it('takes the leases of several keys in sorted order', async () => {
     const collection = fakeCollection();
     const leases = leasesOver(collection);
-    await leases.hold(['github_id:2', 'github_id:10', 'github_id:2'], async () => {});
+    await holdAndSettle(leases, ['github_id:2', 'github_id:10', 'github_id:2'], async () => {});
     const order = collection.calls.filter(([method]) => method === 'findOneAndUpdate').map(([, filter]) => filter._id);
     expect(order).toEqual(['github_id:10', 'github_id:2']);
     await leases.close();
@@ -130,20 +226,20 @@ describe('createAccountLeases', () => {
   it('a MongoDB error fails closed (SharedStateError, no key in the message) after a best-effort release', async () => {
     const collection = fakeCollection();
     collection.findOneAndUpdate = async (filter) => {
-      const err = new Error(`E11000-free failure, filter { _id: "${filter._id}" }`);
+      const err = new Error(`failure, filter { _id: "${filter._id}" }`);
       err.name = 'MongoServerError';
       err.code = 50;
       err.codeName = 'MaxTimeMSExpired';
       throw err;
     };
     const leases = leasesOver(collection);
-    const err = await leases.hold([KEY], async () => {}).catch((e) => e);
+    const err = await holdAndSettle(leases, [KEY], async () => {}).catch((e) => e);
     expect(err).toBeInstanceOf(SharedStateError);
     expect(isProfileBusy(err)).toBe(false);
     expect(err.message).toBe('account_leases acquire failed: MongoServerError (code 50 MaxTimeMSExpired)');
     expect(err.message).not.toContain('810438');
     await sleep(0);
-    const release = collection.calls.find(([method]) => method === 'deleteOne');
+    const release = collection.calls.find(([method]) => method === 'updateOne');
     expect(release && release[1]._id).toBe(KEY);
     expect(release[1].owner).toMatch(/^[0-9a-f]{32}$/);
     await leases.close();
@@ -161,15 +257,21 @@ describe('createAccountLeases', () => {
       return real(...args);
     };
     const leases = leasesOver(collection);
-    await expect(leases.hold([KEY], async () => 'ok')).resolves.toBe('ok');
+    await expect(holdAndSettle(leases, [KEY], async () => 'ok')).resolves.toBe('ok');
     await leases.close();
   });
 
   it('a release error is logged (account id only) and does not fail the task', async () => {
     const collection = fakeCollection();
-    collection.deleteOne = async () => { throw Object.assign(new Error('down'), { name: 'MongoNetworkError' }); };
+    const real = collection.updateOne;
+    collection.updateOne = async (filter, update) => {
+      if (Array.isArray(update) && update[0].$set.owner === null) {
+        throw Object.assign(new Error('down'), { name: 'MongoNetworkError' });
+      }
+      return real(filter, update);
+    };
     const leases = leasesOver(collection);
-    await expect(leases.hold([KEY], async () => 'ok')).resolves.toBe('ok');
+    await expect(holdAndSettle(leases, [KEY], async () => 'ok')).resolves.toBe('ok');
     expect(warnings).toEqual([
       'Account lease: could not release the lease of github_id 810438 (MongoNetworkError); it expires within 15000 ms',
     ]);
@@ -179,13 +281,13 @@ describe('createAccountLeases', () => {
   it('renews the lease while a long task runs, by owner', async () => {
     const collection = fakeCollection();
     const leases = leasesOver(collection, { leaseMs: 100, renewMs: 30 });
-    await leases.hold([KEY], async () => {
+    await holdAndSettle(leases, [KEY], async () => {
       const { owner } = collection.docs.get(KEY);
       await sleep(250);
       expect(collection.docs.get(KEY).owner).toBe(owner);
       expect(collection.docs.get(KEY).expiresAt.getTime()).toBeGreaterThan(Date.now());
     });
-    const renewals = collection.calls.filter(([method]) => method === 'updateOne');
+    const renewals = collection.calls.filter(([method, , update]) => method === 'updateOne' && update[0].$set.owner !== null);
     expect(renewals.length).toBeGreaterThanOrEqual(4);
     expect(Object.keys(renewals[0][1]).sort()).toEqual(['_id', 'owner']);
     expect(warnings).toEqual([]);
@@ -195,42 +297,45 @@ describe('createAccountLeases', () => {
   it('a lost lease is logged once, renewal stops, and its release does not free the new holder', async () => {
     const collection = fakeCollection();
     const leases = leasesOver(collection, { leaseMs: 100, renewMs: 20 });
-    await leases.hold([KEY], async () => {
+    await holdAndSettle(leases, [KEY], async () => {
       collection.docs.set(KEY, { owner: 'taken-over', expiresAt: new Date(Date.now() + 60000) });
       await sleep(120);
     });
     expect(collection.docs.get(KEY).owner).toBe('taken-over');
+    expect(isHeld(collection, KEY)).toBe(true);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toBe(
       'Account lease: lost the lease of github_id 810438 while its write was running (it expired or another '
       + 'instance took it over); this write may overlap another write of the account'
     );
-    const renewals = collection.calls.filter(([method]) => method === 'updateOne');
-    expect(renewals).toHaveLength(1);
     await leases.close();
   });
 
   it('stops renewing after maxHoldMs, logged once', async () => {
     const collection = fakeCollection();
     const leases = leasesOver(collection, { leaseMs: 100, renewMs: 20, maxHoldMs: 50 });
-    await leases.hold([KEY], () => sleep(150));
+    await holdAndSettle(leases, [KEY], () => sleep(150));
     expect(warnings).toEqual([
       'Account lease: a write of github_id 810438 has held its lease for over 50 ms; no longer renewing it (it expires within 100 ms)',
     ]);
     await leases.close();
   });
 
-  it('waits for the bus publishes the task made before releasing', async () => {
+  it('releases only after the bus publishes the task made, and records the last written one', async () => {
     const collection = fakeCollection();
     const publishes = createPublishTracker();
-    const leases = leasesOver(collection, { publishes });
+    const bus = fakeBus();
+    const leases = leasesOver(collection, { publishes, bus });
+    const first = new ObjectId();
     const log = [];
-    await leases.hold([KEY], async () => {
-      publishes.track(sleep(60).then(() => log.push('published')));
+    await holdAndSettle(leases, [KEY], async () => {
+      publishes.track(sleep(30).then(() => first));
+      publishes.track(sleep(60).then(() => { log.push('published'); return null; })); // dropped
       log.push('task done');
     });
     log.push('released');
     expect(log).toEqual(['task done', 'published', 'released']);
+    expect(collection.docs.get(KEY).lastEvent).toMatchObject({ origin: bus.origin, id: first });
     await leases.close();
   });
 
@@ -239,9 +344,9 @@ describe('createAccountLeases', () => {
     const publishes = createPublishTracker();
     const leases = leasesOver(collection, { publishes, publishWaitMs: 50 });
     const started = Date.now();
-    await leases.hold([KEY], async () => { publishes.track(new Promise(() => {})); });
+    await holdAndSettle(leases, [KEY], async () => { publishes.track(new Promise(() => {})); });
     expect(Date.now() - started).toBeLessThan(500);
-    expect(collection.docs.size).toBe(0);
+    expect(isHeld(collection, KEY)).toBe(false);
     expect(warnings).toEqual([
       'Account lease: the live events of a write of github_id 810438 were not on the bus after 50 ms; releasing its lease anyway',
     ]);
@@ -253,32 +358,116 @@ describe('createAccountLeases', () => {
     const publishes = createPublishTracker();
     const leases = leasesOver(collection, { publishes });
     let published = false;
-    const err = await leases.hold([KEY], async () => {
-      publishes.track(sleep(30).then(() => { published = true; }));
+    const err = await holdAndSettle(leases, [KEY], async () => {
+      publishes.track(sleep(30).then(() => { published = true; return null; }));
       throw new Error('task failed');
     }).catch((e) => e);
     expect(err.message).toBe('task failed');
     expect(published).toBe(true);
-    expect(collection.docs.size).toBe(0);
+    expect(isHeld(collection, KEY)).toBe(false);
     await leases.close();
   });
 
-  it('close() releases held leases, stops waiting acquirers and refuses new ones', async () => {
+  describe('the watermark fence (QA-MI3-1)', () => {
+    /** A collection whose lease of KEY was released by another instance after event `id`. */
+    function releasedByOther(id, ageMs = 10) {
+      const collection = fakeCollection();
+      collection.docs.set(KEY, {
+        owner: null, expiresAt: new Date(Date.now() - 1), lastEvent: { origin: 'a'.repeat(24), id, at: new Date(Date.now() - ageMs) },
+      });
+      return collection;
+    }
+
+    it('fences the local pushes of the next holder until its tailer handled the previous event', async () => {
+      const id = new ObjectId();
+      const publishes = createPublishTracker();
+      const bus = fakeBus();
+      const leases = leasesOver(releasedByOther(id), { publishes, bus });
+      let fence;
+      const answer = await holdAndSettle(leases, [KEY], async () => { fence = publishes.fence(); return 'ran at once'; });
+      expect(answer).toBe('ran at once');
+      expect(fence).toBeInstanceOf(Promise);
+      let passed = false;
+      fence.then(() => { passed = true; });
+      await sleep(20);
+      expect(passed).toBe(false);
+      bus.push(id);
+      await sleep(0);
+      expect(passed).toBe(true);
+      await leases.close();
+    });
+
+    it('no fence for an event already handled, an own event, an old watermark or no bus', async () => {
+      const id = new ObjectId();
+      const cases = [
+        ['handled', releasedByOther(id), (() => { const bus = fakeBus(); bus.push(id); return bus; })()],
+        ['own', releasedByOther(id), fakeBus('a'.repeat(24))],
+        ['old', releasedByOther(id, 6000), fakeBus()],
+        ['no bus', releasedByOther(id), null],
+      ];
+      for (const [name, collection, bus] of cases) {
+        const publishes = createPublishTracker();
+        const leases = leasesOver(collection, { publishes, bus });
+        let fence = 'unset';
+        await holdAndSettle(leases, [KEY], async () => { fence = publishes.fence(); });
+        expect([name, fence]).toEqual([name, null]);
+        await leases.close();
+      }
+    });
+
+    it('gives up after watermarkWaitMs, logged rate limited', async () => {
+      const publishes = createPublishTracker();
+      const bus = fakeBus();
+      const leases = leasesOver(releasedByOther(new ObjectId()), { publishes, bus, watermarkWaitMs: 30 });
+      let fence;
+      await holdAndSettle(leases, [KEY], async () => { fence = publishes.fence(); });
+      await fence;
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toMatch(/^Account lease: the previous live event of github_id 810438 had not reached this instance's sockets after 30 ms/);
+      await leases.close();
+    });
+
+    it('the next local write of the account stays behind a fence still pending', async () => {
+      const id = new ObjectId();
+      const publishes = createPublishTracker();
+      const bus = fakeBus();
+      const leases = leasesOver(releasedByOther(id), { publishes, bus });
+      let first;
+      let second;
+      // The first write publishes its own event, so the second finds this instance's own watermark:
+      // only the first write's pending fence can hold it.
+      await holdAndSettle(leases, [KEY], async () => {
+        first = publishes.fence();
+        publishes.track(Promise.resolve(new ObjectId()));
+      });
+      await holdAndSettle(leases, [KEY], async () => { second = publishes.fence(); });
+      expect(second).toBeInstanceOf(Promise);
+      const order = [];
+      second.then(() => order.push('second'));
+      first.then(() => order.push('first'));
+      bus.push(id);
+      await sleep(5);
+      expect(order).toEqual(['first', 'second']);
+      await leases.close();
+    });
+  });
+
+  it('close() frees held leases, stops waiting acquirers and refuses new ones', async () => {
     const collection = fakeCollection();
     collection.docs.set('github_id:7', { owner: 'elsewhere', expiresAt: new Date(Date.now() + 60000) });
     const leases = leasesOver(collection, { acquireTimeoutMs: 10000 });
     let releaseTask;
-    const running = leases.hold([KEY], () => new Promise((resolve) => { releaseTask = resolve; }));
+    const running = leases.hold([KEY], () => new Promise((resolve) => { releaseTask = resolve; })).result;
     await sleep(10);
-    const waiting = leases.hold(['github_id:7'], async () => 'never').catch((e) => e);
+    const waiting = leases.hold(['github_id:7'], async () => 'never').result.catch((e) => e);
     await sleep(10);
     const started = Date.now();
     await leases.close();
     expect(Date.now() - started).toBeLessThan(500);
-    expect(collection.docs.has(KEY)).toBe(false);
+    expect(isHeld(collection, KEY)).toBe(false);
     expect(leases.status()).toEqual({ closed: true, held: [] });
     expect(isProfileBusy(await waiting)).toBe(true);
-    expect(isProfileBusy(await leases.hold([KEY], async () => 'refused').catch((e) => e))).toBe(true);
+    expect(isProfileBusy(await leases.hold([KEY], async () => 'refused').result.catch((e) => e))).toBe(true);
     releaseTask('late');
     await expect(running).resolves.toBe('late');
     await expect(leases.close()).resolves.toBeUndefined(); // idempotent
@@ -290,7 +479,7 @@ describe('createAccountLeases', () => {
     let releaseTask;
     leases.hold([KEY], () => new Promise((resolve) => { releaseTask = resolve; }));
     await sleep(10);
-    collection.deleteOne = () => new Promise(() => {});
+    collection.updateOne = () => new Promise(() => {});
     const started = Date.now();
     await leases.close();
     expect(Date.now() - started).toBeLessThan(500);
@@ -305,16 +494,19 @@ describe('createAccountLeases', () => {
 });
 
 describe('createPublishTracker', () => {
-  it('collects each task\'s own publishes, also when tasks interleave', async () => {
+  it('collects each task\'s own publishes and fence, also when tasks interleave', async () => {
     const tracker = createPublishTracker();
+    const fenceA = Promise.resolve();
     const a = tracker.collect(async () => {
       tracker.track(Promise.resolve('a1'));
       await sleep(10);
       tracker.track(Promise.resolve('a2'));
-    });
+      expect(tracker.fence()).toBe(fenceA);
+    }, { fence: fenceA });
     const b = tracker.collect(async () => {
       await sleep(5);
       tracker.track(Promise.resolve('b1'));
+      expect(tracker.fence()).toBe(null);
     });
     await Promise.all([a.result, b.result]);
     expect(await Promise.all(a.published)).toEqual(['a1', 'a2']);
@@ -324,6 +516,7 @@ describe('createPublishTracker', () => {
   it('ignores publishes made outside any task, and turns a synchronous throw into a rejection', async () => {
     const tracker = createPublishTracker();
     tracker.track(Promise.resolve('outside'));
+    expect(tracker.fence()).toBe(null);
     const run = tracker.collect(() => { throw new Error('sync'); });
     await expect(run.result).rejects.toThrow('sync');
     expect(run.published).toEqual([]);

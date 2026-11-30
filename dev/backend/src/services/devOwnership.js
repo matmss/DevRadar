@@ -60,7 +60,8 @@
 // that exclude each other. The operator CLI (scripts/legacy-devs.js) takes no lock: its writes are
 // conditional single-document updates too, so they exclude the API's the same way.
 // A write that runs out of attempts (resolveOwnDev's claim loop or inLoginOrder), or whose account
-// lease stays held elsewhere for the bounded wait (accountLeases.js, 5 s), throws
+// lease stays held elsewhere for the bounded wait (accountLeases.js, 5 s from the request's
+// arrival; 1 s for the best-effort sign-in refresh), throws
 // ProfileBusyError, which the error handler answers 503 profile_busy (Retry-After: 1): the
 // caller's own profile is unchanged and a retry can succeed. Displacements of older holders done
 // in earlier rounds stay, and were pushed. A MongoDB error taking a lease is a SharedStateError
@@ -74,6 +75,7 @@
 // the driver instead (writeStored). A miss on a document that has not changed since it was read
 // and that the filter does not match is not contention: it is a plain error (500, naming the
 // stored _id), never "busy, try again".
+const { performance } = require('perf_hooks');
 const mongoose = require('mongoose');
 const Dev = require('../models/Dev');
 const { hydrateStored } = require('../models/utils/hydrateStored');
@@ -630,11 +632,15 @@ function sameStoredId(a, b) {
  * @param {(holder: object | null) => Promise<T | typeof RETRY | typeof DISPLACED>} task -
  *   `holder`: the dev showing the user's login now (any owner, possibly the user's own, or
  *   legacy), or null
+ * @param {{ acquireTimeoutMs?: number }} [options] - a lease wait budget instead of the default
+ *   (the sign-in refresh: a short one, QA-MI3-6). Every round shares one budget, counted from this
+ *   call (QA-MI3-2).
  * @returns {Promise<T>}
  * @throws {ProfileBusyError} after MAX_ATTEMPTS lost races or MAX_ROUNDS rounds, or when a lease
  *   stays held elsewhere (not a round: it ends the call)
  */
-async function inLoginOrder(writesByAccount, user, task) {
+async function inLoginOrder(writesByAccount, user, task, options = {}) {
+  const arrivedAt = performance.now();
   let attempts = 0;
   for (let round = 0; round < MAX_ROUNDS && attempts < MAX_ATTEMPTS; round += 1) {
     const expected = await findDevByLogin(user.github_username);
@@ -646,7 +652,7 @@ async function inLoginOrder(writesByAccount, user, task) {
       const holder = await findDevByLogin(user.github_username);
       if (!sameHolder(holder, expected)) return RETRY;
       return task(holder);
-    });
+    }, { ...options, arrivedAt });
     if (outcome === RETRY) attempts += 1;
     else if (outcome !== DISPLACED) return outcome;
   }
@@ -723,11 +729,13 @@ async function displaceStaleHolder(events, user, holder, own) {
  * first write), and only displaced if the account owns a dev or they are guarded against it.
  * Best effort: a failure is logged and never fails the sign-in (also a busy account lease,
  * ProfileBusyError, or a MongoDB error taking it, SharedStateError: the sign-in still succeeds).
- * @param {{ writesByAccount: WriteQueue, events: import('./devEvents').DevEvents }} instance
+ * @param {{ writesByAccount: WriteQueue, events: import('./devEvents').DevEvents,
+ *   signInAcquireTimeoutMs?: number }} instance - `signInAcquireTimeoutMs`: how long it may wait
+ *   for an account lease held elsewhere (short: it is best effort, QA-MI3-6)
  * @param {AccountIdentity & { login_read_at: number }} user
  * @returns {Promise<void>}
  */
-async function refreshLoginAtSignIn({ writesByAccount, events }, user) {
+async function refreshLoginAtSignIn({ writesByAccount, events, signInAcquireTimeoutMs }, user) {
   try {
     await inLoginOrder(writesByAccount, user, async (holder) => {
       const own = await findDevByAccount(user);
@@ -740,7 +748,7 @@ async function refreshLoginAtSignIn({ writesByAccount, events }, user) {
         if (result.renamed) events.announceStored(EVENT.DEV_UPDATED, result.dev);
       }
       return undefined;
-    });
+    }, { acquireTimeoutMs: signInAcquireTimeoutMs });
   } catch (err) {
     console.error('Could not refresh the developer login at sign-in:', err.message);
   }
@@ -750,16 +758,17 @@ async function refreshLoginAtSignIn({ writesByAccount, events }, user) {
  * The ownership operations that queue writes or announce them, bound to one server instance's
  * write queue and announcer (serverContext.js). Everything else in this module is stateless and
  * exported as is.
- * @param {{ writesByAccount: WriteQueue, events: import('./devEvents').DevEvents }} instance
+ * @param {{ writesByAccount: WriteQueue, events: import('./devEvents').DevEvents,
+ *   signInAcquireTimeoutMs?: number }} instance
  */
-function createDevOwnership({ writesByAccount, events }) {
+function createDevOwnership({ writesByAccount, events, signInAcquireTimeoutMs }) {
   return {
     /** @type {<T>(user: AccountIdentity, task: () => Promise<T>) => Promise<T>} */
     inAccountOrder: (user, task) => inAccountOrder(writesByAccount, user, task),
     /** @type {<T>(user: AccountIdentity, task: (holder: object | null) => Promise<T | typeof RETRY | typeof DISPLACED>) => Promise<T>} */
     inLoginOrder: (user, task) => inLoginOrder(writesByAccount, user, task),
     displaceStaleHolder: (user, holder, own) => displaceStaleHolder(events, user, holder, own),
-    refreshLoginAtSignIn: (user) => refreshLoginAtSignIn({ writesByAccount, events }, user),
+    refreshLoginAtSignIn: (user) => refreshLoginAtSignIn({ writesByAccount, events, signInAcquireTimeoutMs }, user),
     /** @returns {number} accounts with a write queued or running on this instance (for tests) */
     pendingWrites: () => writesByAccount.size(),
   };

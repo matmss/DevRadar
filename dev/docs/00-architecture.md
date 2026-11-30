@@ -166,72 +166,122 @@ Three layers, one shared backend:
   4.4+, single-document atomic updates only (no transactions, no replica set, no Redis).
   - **Guarantee:** one account's writes never overlap across instances while every holder keeps
     its lease. Within an instance they run in arrival order, as before; **across instances they are
-    serialized but not FIFO**: waiting instances poll, and whichever asks first after a release
-    gets the lease (a busy instance can win several times in a row; the others give up after 5 s).
-  - **Document:** `{ _id: "github_id:<id>", owner: <16 random bytes, hex, per acquisition>,
-    expiresAt }`, nothing else (no login, no request data, no session). Every time is MongoDB's
-    clock (`$$NOW`), never an instance's. The TTL index on `expiresAt` (built by `index.js`) only
-    removes leases nobody released.
+    serialized but not FIFO**. One fairness rule (QA-MI3-5): an acquirer that finds the lease held
+    registers as its `waiter` (its owner token and `waiterAt`, refreshed by each poll); while that
+    registration is younger than **500 ms** (`handoffMs`; a waiter polls at least every ~200 ms) a
+    free lease can be taken only by that waiter, so the instance that just released cannot take it
+    straight back for its next write. One waiter at a time (the first; a stale registration is
+    taken over); an acquirer that gives up removes its registration. No FIFO among several
+    waiting instances, and a free lease can sit idle up to one poll interval while its waiter is
+    on its way.
+  - **Document:** `{ _id: "github_id:<id>", owner: <16 random bytes, hex, per acquisition> | null,
+    expiresAt, waiter?, waiterAt?, lastEvent?: { origin, id, at } }`, nothing else (no login, no
+    request data, no session). Every time is MongoDB's clock (`$$NOW`), never an instance's. A
+    released lease stays stored, free (`owner: null`, `expiresAt` = release time), as the
+    account's watermark; the TTL index on `expiresAt` (built by `index.js`) removes it about a
+    minute later, and removes leases nobody released.
   - **Acquire:** one `findOneAndUpdate` upsert on `{ _id }` whose update pipeline takes the lease
     (`owner`, `expiresAt = $$NOW + 15 s`) only if it is free (no document, `expiresAt <= $$NOW`, or
     an `expiresAt` that is no date, e.g. a hand-edited Timestamp, which would sort after every date
-    and never expire) and otherwise leaves it as it is; the returned `owner` says whether it is
-    ours. (The design asked for a filter `{ _id, expiresAt <= $$NOW }`, but MongoDB refuses `$expr`
-    in an upsert's query, error 224; the conditional pipeline is the same single-document atomic
-    operation. Two acquirers inserting a missing lease: one wins, the other reads the winner's
-    owner, or gets E11000, also contention.) Contention is retried with a jittered exponential
-    backoff (5 ms doubling to 200 ms, each sleep between half and all of the step) for at most
-    **5 s** in all (measured with the monotonic clock), then `ProfileBusyError`: **503
-    `profile_busy`, `Retry-After: 1`**. A MongoDB error is a `SharedStateError` (**500
-    `internal_error`**, fail closed, logged without key, like PR1's stores), after a best-effort
-    delete of our owner in case the update was applied before its reply was lost.
+    and never expire) and not reserved for another live waiter, and otherwise leaves the holder as
+    it is; the returned `owner` says whether it is ours. A held lease whose `expiresAt` is further
+    ahead than `$$NOW + 15 s` (a hand-edited date, or one written before mongod's clock stepped
+    back) is cut back to `$$NOW + 15 s` by the attempt (QA-MI3-3): it blocks the account for one
+    lease length at most, and no live holder ever stores more. (The design asked for a filter
+    `{ _id, expiresAt <= $$NOW }`, but MongoDB refuses `$expr` in an upsert's query, error 224; the
+    conditional pipeline is the same single-document atomic operation. Two acquirers inserting a
+    missing lease: one wins, the other reads the winner's owner, or gets E11000, also contention.)
+    Contention is retried with a jittered exponential backoff (5 ms doubling to 200 ms, each sleep
+    between half and all of the step) until **5 s after the request arrived** (the local queue
+    passes the arrival time to `hold`, so a write queued behind others does not get a fresh 5 s at
+    the head of the queue, QA-MI3-2; it always makes at least one attempt), measured with the
+    monotonic clock. The sign-in login refresh, which is best effort, waits **1 s** at most
+    (`signInAcquireTimeoutMs`, QA-MI3-6). Then `ProfileBusyError`: **503 `profile_busy`,
+    `Retry-After: 1`**. A MongoDB error is a `SharedStateError` (**500 `internal_error`**, fail
+    closed, logged without key, like PR1's stores), after a best-effort release of our owner in
+    case the update was applied before its reply was lost.
   - **Renew:** every **5 s** (lease/3) while the write runs, `expiresAt = $$NOW + 15 s` where
     `{ _id, owner }` still match, so a lease never expires under a working holder and expires
     within 15 s of a holder crashing. Renewal stops after **60 s** held (one warn line): a write
     stuck on a dead connection must not block the account on every instance for ever. A renew
     error logs one warn line (account id, error class and code) and the next tick retries.
-  - **Release:** delete `{ _id, owner }`, so a holder never frees a lease someone else took over.
-    A release error logs one warn line and never fails a request that already succeeded (the lease
-    then expires on its own).
+  - **Release:** a conditional update on `{ _id, owner }` (never frees a lease someone else took
+    over) that frees it and stores the watermark (below). A release error logs one warn line and
+    never fails a request (the lease then expires on its own).
+  - **Answer first** (QA-MI3-4): the write's HTTP answer goes out as soon as its task settles. The
+    wait for its bus publishes and the release follow in the background; the local queue keeps the
+    account's key until they are done, so the next local write still waits. A slow bus delays the
+    live event and the account's next write, never the answer.
+  - **Clock steps:** a mongod clock step back is covered by the clamp above (at most one extra
+    lease length). A step **forward** of more than 10 s (lease minus renew interval) between two
+    renewals expires live leases early: they can then be taken over (the lost-lease case below).
   - **Lost lease** (a renewal matched nothing: MongoDB was unreachable for longer than the lease,
-    the TTL monitor removed it, or another instance took it over after it expired): one warn line
-    with the account id only, renewal stops. The write in flight is **not aborted**: a MongoDB write
-    cannot be stopped halfway and its database part may already be done, so it finishes and its
-    request answers as usual; its release then matches nothing. **Residual risk (accepted):** a
-    standalone mongod offers no fencing tokens, so a holder that lost its lease can overlap the next
-    holder's write of the same account. Every ownership write is still a conditional
-    single-document update on the state it read (claims, displacements, `writeStored`), so an
-    overlap makes one of them miss and retry, or answer from a stale read, as two racing writes did
-    before any lock; only the order of their live events across instances is not guaranteed then.
-    A mongod clock stepped back by X keeps a crashed holder's lease up to X longer.
-  - **Event order:** the write runs inside a publish tracker (`utils/publishTracker.js`,
-    AsyncLocalStorage; `devEvents.announce` hands every `bus.publish()` promise to it). Before the
-    release it waits for those publishes (they settle once their batch was written or dropped), at
-    most **2 s** (logged when cut short), so a slow bus cannot hold an account for ever. The next
-    write of the account, on any instance, therefore publishes after: a watcher on any instance gets
-    one account's events in its database order. Cost per write: an acquire and a release round trip
-    plus waiting for the bus insert before answering.
+    the clock stepped forward, the TTL monitor removed it, or another instance took it over after
+    it expired): one warn line with the account id only, renewal stops. The write in flight is **not
+    aborted**: a MongoDB write cannot be stopped halfway and its database part may already be done,
+    so it finishes and its request answers as usual; its release then matches nothing. **Residual
+    risk (accepted):** a standalone mongod offers no fencing tokens, so a holder that lost its lease
+    can overlap the next holder's write of the same account. Every ownership write is still a
+    conditional single-document update on the state it read (claims, displacements,
+    `writeStored`), so an overlap makes one of them miss and retry, or answer from a stale read, as
+    two racing writes did before any lock; only the order of their live events is not guaranteed
+    then.
+  - **Event order** (what is guaranteed, within the bounded waits):
+    - **On the bus, so on every other instance:** the release waits for the bus publishes the write
+      made (`utils/publishTracker.js`, AsyncLocalStorage; `devEvents.announce` hands every
+      `bus.publish()` promise to it; they settle once their batch was written or dropped), at most
+      **2 s** (`publishWaitMs`, logged when cut short), so the next holder, on any instance,
+      publishes after. A watcher on a third instance gets one account's events in database order.
+    - **On the next holder's own instance** (QA-MI3-1): the previous holder's event reaches its
+      sockets through its bus tailer, which may lag, while its own event would be pushed to them at
+      once. So the release stores a **watermark**, `lastEvent: { origin, id, at }` (the instance id
+      and bus `_id` of the holder's last written event; a holder that wrote none keeps the previous
+      one). If the next holder finds a watermark of another instance, younger than 5 s, whose event
+      its tailer has not handled yet (`devEventBus.js` `whenPushed`: handled = pushed to its sockets
+      or skipped), it runs its task at once but holds its **local** pushes behind a fence until the
+      tailer has handled it, at most **2 s** (`watermarkWaitMs`, one warn line at most a minute).
+      Its bus publishes are not held. The next writes of the account on that instance stay behind
+      the same fence. So watchers on the instance making the next write get the events in database
+      order too, and the request is not slowed. (Chosen over routing an instance's own events
+      through its tailer, which would add the tail latency to every push on a single instance and
+      drop local pushes when the bus fails.)
+    - **Not covered:** a bus that does not tail on the next holder (disabled or stopped: no wait),
+      a tailer lagging more than 5 s (the watermark is then assumed handled) or more than the 2 s
+      wait, a lost lease, and a bus write that took more than 2 s (no watermark is stored for it).
+    - The bus's dedupe keys now really are the documents' `_id` (PR2 read `mongoose.mongo.EJSON`,
+      undefined on this driver, so every key had fallen back to the server `ts`; still unique, but
+      not what the docs said, and the watermark needs the `_id`).
+  - **Cost per write:** an acquire round trip before the task; the bus wait and the release round
+    trip come after the answer (a back-to-back next write of the same account on the same instance
+    still waits for them). Single instance, one client writing sequentially, in-memory mongod
+    (2026-11-30, QA's bench, mean of the warm round vs PR2): `PUT /devs/me` +1.3 ms, `DELETE` +1.0
+    ms, `POST /devs` +1.1 ms; `GET /devs/me` unchanged.
   - **Several keys** (`keyedQueue.runAll` via `inLoginOrder`): the local keys in sorted order, then
-    the leases in the same sorted order, all released at the end; one acquire budget (5 s) for all
-    of them, and a timeout on any releases the ones already taken. Every task acquires in that one
-    global order (local keys by key, then leases by key), so no two tasks, on one instance or on
-    several, can wait for each other in a cycle. `MAX_ATTEMPTS`/`MAX_ROUNDS` are unchanged; a busy
-    lease ends the call (503), it is not a round.
+    the leases in the same sorted order, all released at the end; one acquire budget (from the
+    call's arrival, shared by every round of `inLoginOrder`) for all of them, and a timeout on any
+    releases the ones already taken. Every task acquires in that one global order (local keys by
+    key, then leases by key), so no two tasks, on one instance or on several, can wait for each
+    other in a cycle. `MAX_ATTEMPTS`/`MAX_ROUNDS` are unchanged; a busy lease ends the call (503),
+    it is not a round.
   - **Sign-in:** `refreshLoginAtSignIn` catches a busy lease (`ProfileBusyError`) and a MongoDB
     error taking it (`SharedStateError`) like any other refresh failure: logged, the sign-in
-    succeeds (it may wait up to 5 s for a busy lease first).
+    succeeds, after 1 s at most for a busy lease.
   - **Legacy CLI** (`scripts/legacy-devs.js`): takes no lease and sends no event. Each of its writes
     is one conditional single-document update on the state it read, so a write it makes while the
     API holds the account's lease makes one of the two miss: the CLI reports "changed since read",
     or the API's conditional write misses and retries / starts over. Neither side corrupts the
     other; connected clients see the CLI's change on their next search, as before.
-  - **Lifecycle:** `context.close()` stops every renewal, releases the leases this instance holds
+  - **Lifecycle:** `context.close()` stops every renewal, frees the leases this instance holds
     (best effort, at most 2 s even with MongoDB unreachable), wakes acquirers that are waiting and
     refuses new acquisitions with `ProfileBusyError` (a client retries, e.g. on another instance).
     No timer of the lease module outlives `close()` (`qa/backend-tests/unit/accountLeasesClose.test.js`).
+    A task still running at `close()` loses its lease early and finishes without it (accepted for
+    now, QA). **A future graceful shutdown** should stop taking requests first and wait (bounded)
+    for running tasks, and only then release their leases.
   - **Tests:** lease times are options (`createServer({ accountLeases: { leaseMs, renewMs,
-    acquireTimeoutMs, maxHoldMs, publishWaitMs, closeTimeoutMs } })`, tests only):
-    `qa/backend-tests/features/account-lease.feature`, the queue scenario of `multi-instance.feature`,
+    acquireTimeoutMs, signInAcquireTimeoutMs, maxHoldMs, publishWaitMs, watermarkWaitMs, handoffMs,
+    closeTimeoutMs } })`, tests only): `qa/backend-tests/features/account-lease.feature`, QA's
+    `mi-pr3-review.feature`, the queue scenario of `multi-instance.feature`,
     `qa/backend-tests/unit/accountLeases.test.js`.
 - **External dependency:** GitHub is only called during sign-in (OAuth token
   exchange, then `GET https://api.github.com/user` with the user's access
@@ -263,8 +313,8 @@ Three layers, one shared backend:
   PR2 (done) shares live pushes through the `dev_events` capped collection ("Live push bus"
   above); the context's `bus` tails it while the server listens, `context.close()` stops it.
   PR3 (done) puts a MongoDB lease per account under the local write queue ("Account leases"
-  above): one account's writes are serialized across instances (FIFO within an instance only);
-  `context.close()` also releases the leases. Sign-in, live pushes and profile writes need no
+  above): one account's writes are serialized across instances (FIFO within an instance only, one
+  live waiter gets the next turn); `context.close()` also frees the leases. Sign-in, live pushes and profile writes need no
   sticky sessions; mobile clients connect with WebSocket only.
 - **Error handler** (`middleware/errorHandler.js`, BUG-012): every route answers errors as
   `{ error, code, details }`, never Express's HTML page with a stack trace.
@@ -277,7 +327,8 @@ Three layers, one shared backend:
   `services/devOwnership.js` that runs out of retries after concurrent changes (the legacy claim
   loop in `resolveOwnDev`, `MAX_ATTEMPTS`; taking the login in `inLoginOrder`, `MAX_ATTEMPTS` lost
   races / `MAX_ROUNDS` rounds), or whose account lease stays held by another instance's write for
-  the bounded wait (5 s, "Account leases"), throws a `ProfileBusyError`. The handler answers it **503**
+  the bounded wait (5 s from the request's arrival, 1 s at sign-in, "Account leases"), throws a
+  `ProfileBusyError`. The handler answers it **503**
   `{ error: "Profile is busy", code: "profile_busy", details: ["Too many concurrent changes to
   this profile; try again"] }` with **`Retry-After: 1`** and logs one warn line
   (`Gave up on <method> <path>: profile_busy (503)`, no stack, no message). The caller's own

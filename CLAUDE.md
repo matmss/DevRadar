@@ -159,7 +159,7 @@ Routes (`dev/backend/src/routes.js`):
   These multi-account writes take both accounts' queue keys in sorted order, then their account
   leases in the same order (`keyedQueue.runAll` via `inLoginOrder`); don't add another lock order.
   Retries are bounded (`resolveOwnDev`'s claim loop and `inLoginOrder`: `MAX_ATTEMPTS`/`MAX_ROUNDS`;
-  an account lease held elsewhere: 5 s);
+  an account lease held elsewhere: 5 s from the request's arrival, 1 s at sign-in);
   giving up throws `ProfileBusyError` → **503 `profile_busy`**, `Retry-After: 1` (POST /devs,
   PUT/DELETE /devs/me; GET /devs/me never claims, so never gives up; sign-in catches it and still
   succeeds). Web and mobile show "Perfil ocupado, tente novamente." and never sign out for it.
@@ -191,24 +191,36 @@ Routes (`dev/backend/src/routes.js`):
   **Writes for one account (POST, PUT, DELETE, the sign-in login refresh, displacements; key
   `github_id:<id>`) are serialized across instances** by the context's `writesByAccount`: the local
   FIFO `utils/keyedQueue.js` and, under it (its `hold`), the **account leases** (multi-instance PR3,
-  `utils/accountLeases.js`, collection `account_leases` `{ _id: key, owner: random token, expiresAt }`,
-  TTL index for cleanup only, built by `index.js`). Within an instance writes keep arrival order;
-  across instances they run one at a time but **not in arrival order** (waiters poll with jittered
-  backoff). Acquire = one pipeline `findOneAndUpdate` upsert on `{ _id }` that takes the lease only if
-  free (missing, `expiresAt` <= `$$NOW`, or no date; MongoDB refuses `$expr` in an upsert filter);
-  lease 15 s, renewed every 5 s by owner, renewal stops after 60 s held; waits at most 5 s, then
-  `ProfileBusyError` (503 `profile_busy`, `Retry-After: 1`); a MongoDB error acquiring is a
-  `SharedStateError` (500, fail closed); release = delete on `{ _id, owner }`; release/renew errors
-  only log (account id only). A lost lease logs one warn line and the write in flight finishes as
-  usual (no fencing on a standalone: it may overlap the next holder's write; residual risk documented
-  in `dev/docs/00-architecture.md`). Before releasing, it waits (max 2 s) for the bus publishes the
-  task made (`utils/publishTracker.js`, AsyncLocalStorage; `devEvents` hands each `publish()` promise
-  over), so event order follows database order across instances. Multi-key writes (`runAll`) take the
-  local keys, then the leases, both in sorted order; don't add another lock order. Sign-in's
+  `utils/accountLeases.js`, collection `account_leases` `{ _id: key, owner, expiresAt, lastEvent?,
+  waiter?, waiterAt? }`, TTL index for cleanup only, built by `index.js`). Within an instance writes
+  keep arrival order; across instances they run one at a time but **not in arrival order**: waiters
+  poll with jittered backoff, and one live waiter registers in the lease and gets the next turn
+  (`handoffMs` 500 ms reservation, QA-MI3-5). Acquire = one pipeline `findOneAndUpdate` upsert on
+  `{ _id }` that takes the lease only if free (missing, `expiresAt` <= `$$NOW`, or no date) and not
+  reserved for another waiter, and cuts a held expiry further ahead than `$$NOW` + lease back to that
+  (QA-MI3-3; MongoDB refuses `$expr` in an upsert filter). Lease 15 s, renewed every 5 s by owner,
+  renewal stops after 60 s held; a mongod clock step forward of more than 10 s expires live leases
+  early. The wait budget is **5 s from the request's arrival** (keyedQueue passes `arrivedAt` to
+  `hold`, QA-MI3-2; at least one attempt), **1 s for the sign-in refresh** (`signInAcquireTimeoutMs`,
+  QA-MI3-6), then `ProfileBusyError` (503 `profile_busy`, `Retry-After: 1`); a MongoDB error acquiring
+  is a `SharedStateError` (500, fail closed). The **answer goes out when the task settles**; then, in
+  the background, it waits (max 2 s) for the bus publishes the task made (`utils/publishTracker.js`,
+  AsyncLocalStorage; `devEvents` hands each `publish()` promise over) and releases: a conditional
+  update on `{ _id, owner }` that frees the lease (owner null) and stores the **watermark**
+  `lastEvent: { origin, id, at }` (the last written bus event). The local queue keeps the key until
+  then (QA-MI3-4). The next holder on another instance, if its tailer has not handled that event yet
+  (`bus.whenPushed`), runs its task at once but **fences its own local pushes** behind it (max 2 s,
+  `watermarkWaitMs`), so its own watchers get the events in database order too (QA-MI3-1);
+  local pushes of one account on one instance also stay behind the previous write's fence.
+  Release/renew errors only log (account id only). A lost lease logs one warn line and the write in
+  flight finishes as usual (no fencing on a standalone: it may overlap the next holder's write;
+  residual risks in `dev/docs/00-architecture.md` "Account leases"). Multi-key writes (`runAll`) take
+  the local keys, then the leases, both in sorted order; don't add another lock order. Sign-in's
   `refreshLoginAtSignIn` catches both errors (sign-in still succeeds). `context.close()` stops renewals,
-  releases held leases (bounded 2 s) and refuses new ones. The legacy CLI takes no lease and sends no
-  event (its single-document conditional writes exclude the API's). Route new per-user writes through
-  `inAccountOrder`/`inLoginOrder`. `validateDevInput` caps techs at 30 entries of 50 characters (POST and PUT).
+  frees held leases (bounded 2 s; a future graceful shutdown should wait for running tasks first) and
+  refuses new ones. The legacy CLI takes no lease and sends no event (its single-document conditional
+  writes exclude the API's). Route new per-user writes through `inAccountOrder`/`inLoginOrder`.
+  `validateDevInput` caps techs at 30 entries of 50 characters (POST and PUT).
 - **Push bus** (multi-instance PR2, `services/devEventBus.js`, spec in `dev/docs/00-architecture.md`
   "Live push bus"): `announce()` pushes to this instance's matching sockets at once (unchanged), then
   publishes `{ event, position, techs, payload }` (payload = the JSON text Socket.io sends, so remote
@@ -333,8 +345,11 @@ rather than a single cross-language framework:
   writes (a write on B waits for the same account's write held on A; details in
   `account-lease.feature`: busy 503, takeover of expired/broken leases, renew, lost lease, cross-instance
   displacement and login swap without deadlock, event order on a third instance, publish wait cap,
-  close, Mongo error 500), but not sockets or the local queues.
-  `startTestInstance(world, { eventBus: { collectionName }, accountLeases: { leaseMs, renewMs, acquireTimeoutMs, publishWaitMs } })`
+  close, Mongo error 500; QA's `mi-pr3-review.feature`: order on the next holder's own instance,
+  budget from arrival, far-future expiry clamp, answer not delayed by the bus, no starvation, short
+  sign-in wait), but not sockets or the local queues. A released lease stays stored (owner null) as
+  the watermark until the TTL index removes it: "no account lease should be stored" checks none is held.
+  `startTestInstance(world, { eventBus: { collectionName }, accountLeases: { leaseMs, renewMs, acquireTimeoutMs, publishWaitMs, ... } })`
   awaits the instance's bus start marker; scratch bus collections are dropped by push-bus.steps.js.
   `hooks.js` empties every collection before each scenario, `auth_one_time`, `rate_limits` and
   `account_leases` included (plus `context.rateLimits.reset()` / `signInStores.clear()`, which clear them for every

@@ -32,6 +32,12 @@ async function ageSharedState(ms) {
   await AuthOneTime.collection.updateMany({}, [{ $set: { expiresAt: { $subtract: ['$expiresAt', ms] } } }]);
   await RateLimit.collection.updateMany({}, [{ $set: { resetTime: { $subtract: ['$resetTime', ms] } } }]);
   await AccountLease.collection.updateMany({}, [{ $set: { expiresAt: { $subtract: ['$expiresAt', ms] } } }]);
+  // A waiting acquirer's registration and the last event's time age too (QA-MI3-5, QA-MI3-1).
+  await AccountLease.collection.updateMany({ waiterAt: { $type: 'date' } }, [{ $set: { waiterAt: { $subtract: ['$waiterAt', ms] } } }]);
+  await AccountLease.collection.updateMany(
+    { 'lastEvent.at': { $type: 'date' } },
+    [{ $set: { 'lastEvent.at': { $subtract: ['$lastEvent.at', ms] } } }]
+  );
 }
 
 /**

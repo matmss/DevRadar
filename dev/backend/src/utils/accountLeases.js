@@ -9,26 +9,40 @@
 // Guarantee: within an instance, one account's writes still run in arrival order (the local queue
 // is FIFO, and only the write at its head asks for the lease). Across instances they never overlap
 // while every holder keeps its lease (below), but they are NOT ordered by arrival: waiting
-// instances poll with a jittered backoff and whichever asks first after a release gets the lease.
+// instances poll with a jittered backoff. One fairness rule (QA-MI3-5): a waiting acquirer
+// registers in the lease (`waiter`, `waiterAt`, refreshed by each of its polls); while that
+// registration is live (younger than `handoffMs`, 500 ms) a free lease can be taken only by that
+// waiter, so the releasing instance's next write cannot take it straight back. Only one waiter is
+// registered at a time (the first; others take over a stale registration): no FIFO among several.
 //
-// Lease document: { _id: key, owner: <random token per acquisition>, expiresAt }. Every time is
+// Lease document: { _id: key, owner, expiresAt, waiter?, waiterAt?, lastEvent? }. Every time is
 // MongoDB's clock ($$NOW), never an instance's, so skewed instance clocks agree on expiry.
 //   acquire  one atomic findOneAndUpdate upsert on { _id: key } whose update pipeline takes the
-//            lease only if it is free (no document, expiresAt passed by $$NOW, or no date) and
-//            otherwise leaves it unchanged; the returned owner says who holds it. (The condition
-//            cannot go into the filter: MongoDB refuses $expr in an upsert's query, error 224.)
-//            Two acquirers racing for a missing document: one inserts, the other gets the
-//            holder's owner back (or E11000), so contention is "someone else's owner" or E11000.
-//            Retried with a jittered exponential backoff (BACKOFF_MIN_MS to BACKOFF_MAX_MS) until
-//            `acquireTimeoutMs` (5 s) after the first try, then ProfileBusyError (503
-//            profile_busy, Retry-After: 1). A MongoDB error fails closed: SharedStateError (500
-//            internal_error), after a best-effort release in case the write was applied.
+//            lease only if it is free (no document, expiresAt passed by $$NOW, or no date) and not
+//            reserved for another live waiter, and otherwise leaves the holder unchanged; the
+//            returned owner says who holds it. (The condition cannot go into the filter: MongoDB
+//            refuses $expr in an upsert's query, error 224.) A held lease whose expiresAt is more
+//            than one lease length ahead ($$NOW + leaseMs: a hand-edited date, or written before
+//            mongod's clock stepped back) is cut back to $$NOW + leaseMs by the attempt, so it
+//            blocks the account for one lease length at most (QA-MI3-3); no live holder ever
+//            stores more. Contention ("someone else's owner", or E11000 when two insert a missing
+//            lease) is retried with a jittered exponential backoff (BACKOFF_MIN_MS to
+//            BACKOFF_MAX_MS) until `acquireTimeoutMs` (5 s) after the REQUEST ARRIVED (keyedQueue
+//            passes `arrivedAt`, QA-MI3-2; the sign-in login refresh uses
+//            `signInAcquireTimeoutMs`, 1 s, QA-MI3-6), always at least one attempt, then
+//            ProfileBusyError (503 profile_busy, Retry-After: 1), after removing its waiter
+//            registration. A MongoDB error fails closed: SharedStateError (500 internal_error),
+//            after a best-effort release in case the write was applied.
 //   renew    every `renewMs` (5 s) while the write runs: expiresAt = $$NOW + `leaseMs` (15 s),
 //            only where { _id, owner } still match. So a lease does not expire while its holder
 //            works, and expires within leaseMs of a holder crashing. Renewal stops after
 //            `maxHoldMs` (60 s; a write stuck on a dead connection must not block the account on
-//            every instance for ever: its lease then expires leaseMs later).
-//   release  a conditional delete on { _id, owner }: never frees a lease someone else took over.
+//            every instance for ever: its lease then expires leaseMs later). A mongod clock step
+//            FORWARD of more than leaseMs - renewMs (10 s) between two renewals expires a live
+//            lease early (it can then be taken over: the lost-lease case below).
+//   release  a conditional update on { _id, owner }: never frees a lease someone else took over.
+//            It frees the lease (owner null, expiresAt = $$NOW) and keeps the document, with the
+//            watermark below; the TTL index removes it about a minute later.
 // Lost lease (renewal matched nothing: it expired, e.g. MongoDB unreachable for longer than
 // leaseMs, or the TTL monitor removed it, and maybe another instance took it): one warning line
 // (the account id only) and renewal stops. The write in flight is NOT aborted (a MongoDB write
@@ -38,13 +52,27 @@
 // next holder's write of the same account. Every devOwnership write is still a conditional
 // single-document update matching the stored state it read, so an overlap makes one of them miss
 // and retry, or answer from a stale read (the same as two writes racing before the lock existed);
-// only the order of their live events across instances is not guaranteed then.
+// only the order of their live events is not guaranteed then.
 //
-// Event order across instances: the task runs inside a publish tracker (utils/publishTracker.js);
-// after it settles the lease waits for the bus publishes it made (at most `publishWaitMs`, 2 s, so
-// a slow bus cannot hold an account for ever; logged when cut short), then releases. The next
-// holder's events are therefore written to the bus after this one's: watchers on every instance
-// get one account's events in its database order.
+// Answer first, release after (QA-MI3-4): hold() answers the task's result as soon as the task
+// settles; the bus wait and the release follow in the background, and the local queue keeps the
+// keys until they are done (`settled`), so the next local write of the account still waits.
+//
+// Event order (QA-MI3-1). What is guaranteed, within publishWaitMs and watermarkWaitMs:
+//   - the bus: the lease is released only once the task's bus publishes settled (at most
+//     `publishWaitMs`, 2 s, logged when cut short), so the next holder, on any instance, publishes
+//     after it. Watchers on any third instance get one account's events in database order.
+//   - the next holder's own sockets: the previous holder's event reaches them through this
+//     instance's bus tailer, which may lag behind. The release stores a watermark in the lease:
+//     `lastEvent: { origin, id, at }`, the bus `_id` of the holder's last written event (a holder
+//     that wrote none keeps the previous one). The next holder, if the watermark is another
+//     instance's and recent (younger than WATERMARK_WINDOW_MS), and its tailer has not handled
+//     that event yet (devEventBus.js whenPushed), runs its task at once but holds its LOCAL pushes
+//     behind a fence until its tailer has (at most `watermarkWaitMs`, 2 s, logged rate limited);
+//     its bus publishes are not held. The local pushes of one account on one instance also stay
+//     behind the previous write's fence. So watchers on the instance making the next write get
+//     the events in database order too. Not covered: a bus without tailing here (disabled or
+//     stopped: no wait), a tailer lagging more than the window or the wait, a lost lease.
 //
 // Several keys (keyedQueue.runAll, via devOwnership inLoginOrder): the leases are taken one by one
 // in sorted key order, after all the local keys (also sorted), and all released at the end. Every
@@ -60,8 +88,11 @@
 // (utils/sharedStateError.js describeDriverError), never the owner token, a payload or a session.
 //
 // Lifecycle (serverContext.js close()): stops every renewal, releases every lease this instance
-// still holds (best effort, at most `closeTimeoutMs`, 2 s) and refuses new acquisitions with
-// ProfileBusyError (a client retries, e.g. on another instance). No timer outlives close().
+// still holds (best effort, at most `closeTimeoutMs`, 2 s), wakes waiting acquirers and refuses new
+// acquisitions with ProfileBusyError (a client retries, e.g. on another instance). No timer
+// outlives close(). A task still running then loses its lease early (it finishes without it);
+// QA accepted that for now. A future graceful shutdown should first stop taking requests and wait
+// (bounded) for running tasks, and only then release their leases.
 const crypto = require('crypto');
 const { performance } = require('perf_hooks');
 const AccountLease = require('../models/AccountLease');
@@ -72,15 +103,24 @@ const DEFAULTS = Object.freeze({
   leaseMs: 15000,
   renewMs: 5000,
   acquireTimeoutMs: 5000,
+  signInAcquireTimeoutMs: 1000,
   maxHoldMs: 60000,
   publishWaitMs: 2000,
+  watermarkWaitMs: 2000,
+  handoffMs: 500,
   closeTimeoutMs: 2000,
 });
 const OPTION_NAMES = Object.keys(DEFAULTS);
 const BACKOFF_MIN_MS = 5;
 const BACKOFF_MAX_MS = 200;
+// A watermark older than this is taken as handled: the bus tailer handles events within
+// milliseconds, and remembers handled ones for 10 s (devEventBus.js DEDUPE_SECONDS), so a recent
+// one that is not remembered is really still on its way.
+const WATERMARK_WINDOW_MS = 5000;
+const WARN_INTERVAL_MS = 60000;
 const DUPLICATE_KEY = 11000;
 const OWNER_BYTES = 16;
+const noop = () => {};
 
 // The lease is free: no document yet (upsert: expiresAt is missing), expired by MongoDB's clock, or
 // broken (expiresAt is not a date, e.g. hand-edited; it could never expire otherwise).
@@ -118,10 +158,12 @@ function settingsFrom(options) {
 }
 
 /**
+ * @typedef {{ origin: unknown, id: unknown, age: unknown } | null} Watermark
  * @typedef {{ key: string, owner: string, since: number, timer: NodeJS.Timeout | null,
- *   renewing: Promise<void> | null, lost: boolean, released: boolean }} Lease
+ *   renewing: Promise<void> | null, lost: boolean, released: boolean, watermark: Watermark }} Lease
  * @typedef {{
- *   hold: <T>(keys: string[], task: () => Promise<T>) => Promise<T>,
+ *   hold: <T>(keys: string[], task: () => Promise<T>, options?: import('./keyedQueue').HoldOptions)
+ *     => { result: Promise<T>, settled: Promise<void> },
  *   close: () => Promise<void>,
  *   status: () => { closed: boolean, held: string[] },
  *   settings: typeof DEFAULTS,
@@ -132,20 +174,32 @@ function settingsFrom(options) {
  * One instance's view of the account leases.
  * @param {Partial<typeof DEFAULTS> & {
  *   publishes?: import('./publishTracker').PublishTracker | null,
+ *   bus?: Pick<import('../services/devEventBus').DevEventBus, 'origin' | 'isPushed' | 'whenPushed'> | null,
  *   collection?: () => import('mongodb').Collection,
  * }} [options] - the times (ms; tests shorten them), the context's publish tracker (none: no
- *   publish wait) and the collection (default: `account_leases` through Mongoose's connection)
+ *   publish wait), its bus (none: no watermarks) and the collection (default: `account_leases`
+ *   through Mongoose's connection)
  * @returns {AccountLeases}
  */
-function createAccountLeases({ publishes = null, collection = () => AccountLease.collection, ...times } = {}) {
+function createAccountLeases({
+  publishes = null,
+  bus = null,
+  collection = () => AccountLease.collection,
+  ...times
+} = {}) {
   const settings = settingsFrom(times);
+  const nowPlusLease = { $add: ['$$NOW', settings.leaseMs] };
   let closed = false;
   /** @type {Promise<void> | null} */
   let closing = null;
   /** @type {Map<string, Lease>} owner -> lease, every lease this instance holds */
   const held = new Map();
+  /** @type {Map<string, { promise: Promise<void>, done: boolean }>} key -> local pushes still fenced */
+  const localTails = new Map();
   /** @type {Set<() => void>} wake the backoff sleeps and the publish waits (close) */
   const wakers = new Set();
+  let unloggedWatermarks = 0;
+  let lastWatermarkWarning = -Infinity;
 
   /**
    * @param {number} ms
@@ -169,29 +223,63 @@ function createAccountLeases({ publishes = null, collection = () => AccountLease
   }
 
   /**
+   * @param {string} owner
+   * @returns {object} the aggregation condition "another acquirer's waiter registration is live"
+   */
+  function reservedForOther(owner) {
+    return {
+      $and: [
+        { $eq: [{ $type: '$waiter' }, 'string'] },
+        { $ne: ['$waiter', { $literal: owner }] },
+        { $eq: [{ $type: '$waiterAt' }, 'date'] },
+        { $gt: ['$waiterAt', { $subtract: ['$$NOW', settings.handoffMs] }] },
+      ],
+    };
+  }
+
+  /**
    * One acquire attempt.
    * @param {string} key
    * @param {string} owner
-   * @returns {Promise<boolean>} true if this owner holds the lease now
+   * @returns {Promise<{ acquired: boolean, watermark: Watermark }>} acquired: this owner holds it now
    * @throws the driver error, other than E11000
    */
   async function tryAcquire(key, owner) {
+    const reserved = reservedForOther(owner);
+    const take = { $and: [FREE, { $not: [reserved] }] };
     try {
       const doc = await collection().findOneAndUpdate(
         { _id: key },
         [{
           $set: {
             // $literal: stored as given, never read as an expression or a field path.
-            owner: { $cond: [FREE, { $literal: owner }, '$owner'] },
-            expiresAt: { $cond: [FREE, { $add: ['$$NOW', settings.leaseMs] }, '$expiresAt'] },
+            owner: { $cond: [take, { $literal: owner }, '$owner'] },
+            // Held: never further ahead than one lease length (QA-MI3-3).
+            expiresAt: { $cond: [take, nowPlusLease, { $cond: [FREE, '$expiresAt', { $min: ['$expiresAt', nowPlusLease] }] }] },
+            // Taken: no waiter. Not taken: keep a live waiter of another acquirer, else register.
+            waiter: { $cond: [take, '$$REMOVE', { $cond: [reserved, '$waiter', { $literal: owner }] }] },
+            waiterAt: { $cond: [take, '$$REMOVE', { $cond: [reserved, '$waiterAt', '$$NOW'] }] },
           },
         }],
-        { upsert: true, returnDocument: 'after', projection: { _id: 0, owner: 1 } }
+        {
+          upsert: true,
+          returnDocument: 'after',
+          projection: {
+            _id: 0,
+            owner: 1,
+            lastEvent: 1,
+            lastEventAge: {
+              $cond: [{ $eq: [{ $type: '$lastEvent.at' }, 'date'] }, { $subtract: ['$$NOW', '$lastEvent.at'] }, null],
+            },
+          },
+        }
       );
-      return Boolean(doc) && doc.owner === owner;
+      if (!doc || doc.owner !== owner) return { acquired: false, watermark: null };
+      const last = doc.lastEvent && typeof doc.lastEvent === 'object' ? doc.lastEvent : null;
+      return { acquired: true, watermark: last ? { origin: last.origin, id: last.id, age: doc.lastEventAge } : null };
     } catch (err) {
       // Lost the race to insert a missing lease: someone else holds it now.
-      if (err && err.code === DUPLICATE_KEY) return false;
+      if (err && err.code === DUPLICATE_KEY) return { acquired: false, watermark: null };
       throw err;
     }
   }
@@ -218,7 +306,7 @@ function createAccountLeases({ publishes = null, collection = () => AccountLease
       try {
         const result = await collection().updateOne(
           { _id: lease.key, owner: lease.owner },
-          [{ $set: { expiresAt: { $add: ['$$NOW', settings.leaseMs] } } }]
+          [{ $set: { expiresAt: nowPlusLease } }]
         );
         if (result.matchedCount === 0 && !lease.released) {
           lease.lost = true;
@@ -241,28 +329,37 @@ function createAccountLeases({ publishes = null, collection = () => AccountLease
   /**
    * @param {string} key
    * @param {string} owner
+   * @param {Watermark} watermark - what the lease held when taken
    * @returns {Lease} a lease this owner holds, renewed until released
    */
-  function startHolding(key, owner) {
-    const lease = { key, owner, since: performance.now(), timer: null, renewing: null, lost: false, released: false };
+  function startHolding(key, owner, watermark) {
+    const lease = {
+      key, owner, since: performance.now(), timer: null, renewing: null, lost: false, released: false, watermark,
+    };
     lease.timer = setInterval(() => renew(lease), settings.renewMs);
     held.set(owner, lease);
     return lease;
   }
 
   /**
-   * Frees the lease if this owner still holds it. Never throws: an error is logged (the lease then
-   * expires on its own). Idempotent.
+   * Frees the lease if this owner still holds it, recording `lastEventId` (this holder's last bus
+   * event) as its watermark. Never throws: an error is logged (the lease then expires on its own).
+   * Idempotent.
    * @param {Lease} lease
+   * @param {unknown} [lastEventId]
    * @returns {Promise<void>}
    */
-  async function release(lease) {
+  async function release(lease, lastEventId = null) {
     if (lease.released) return;
     lease.released = true;
     stopRenewing(lease);
     held.delete(lease.owner);
+    const set = { owner: null, expiresAt: '$$NOW' };
+    if (lastEventId && bus) {
+      set.lastEvent = { origin: { $literal: bus.origin }, id: { $literal: lastEventId }, at: '$$NOW' };
+    }
     try {
-      await collection().deleteOne({ _id: lease.key, owner: lease.owner });
+      await collection().updateOne({ _id: lease.key, owner: lease.owner }, [{ $set: set }]);
     } catch (err) {
       console.warn(
         `Account lease: could not release the lease of github_id ${accountIdOf(lease.key)} `
@@ -272,7 +369,7 @@ function createAccountLeases({ publishes = null, collection = () => AccountLease
   }
 
   /**
-   * Takes the lease of `key`, waiting until `deadline` (performance.now() ms) at the latest.
+   * Takes the lease of `key`, retrying until `deadline` (performance.now() ms); at least once.
    * @param {string} key
    * @param {number} deadline
    * @returns {Promise<Lease>}
@@ -284,18 +381,18 @@ function createAccountLeases({ publishes = null, collection = () => AccountLease
     let backoff = BACKOFF_MIN_MS;
     for (;;) {
       if (closed) throw closingError();
-      let acquired;
+      let attempt;
       try {
-        acquired = await tryAcquire(key, owner);
+        attempt = await tryAcquire(key, owner);
       } catch (err) {
         // The update may have been applied before its reply was lost: free it, so the account is
         // not blocked for a whole lease. Best effort and not awaited (MongoDB is failing); the
         // acquire error is what gets logged (by the error handler, or the sign-in refresh).
-        collection().deleteOne({ _id: key, owner }).catch(() => {});
+        collection().updateOne({ _id: key, owner }, [{ $set: { owner: null, expiresAt: '$$NOW' } }]).catch(noop);
         throw new SharedStateError('account_leases acquire', err);
       }
-      if (acquired) {
-        const lease = startHolding(key, owner);
+      if (attempt.acquired) {
+        const lease = startHolding(key, owner, attempt.watermark);
         if (closed) {
           await release(lease);
           throw closingError();
@@ -304,6 +401,8 @@ function createAccountLeases({ publishes = null, collection = () => AccountLease
       }
       const left = deadline - performance.now();
       if (left <= 0) {
+        // Give the turn back: this acquirer no longer waits.
+        await collection().updateOne({ _id: key, waiter: owner }, { $unset: { waiter: '', waiterAt: '' } }).catch(noop);
         throw new ProfileBusyError('Could not take the account lease: another write of this account is running');
       }
       // Full jitter between half and all of the current step, so waiting instances spread out.
@@ -312,27 +411,85 @@ function createAccountLeases({ publishes = null, collection = () => AccountLease
     }
   }
 
+  /** One line for watermark waits cut short, at most every WARN_INTERVAL_MS (with the count). */
+  function warnWatermark(key) {
+    unloggedWatermarks += 1;
+    const now = performance.now();
+    if (now - lastWatermarkWarning < WARN_INTERVAL_MS) return;
+    console.warn(
+      `Account lease: the previous live event of github_id ${accountIdOf(key)} had not reached this instance's `
+      + `sockets after ${settings.watermarkWaitMs} ms; pushing anyway (${unloggedWatermarks} time(s) since the last line)`
+    );
+    unloggedWatermarks = 0;
+    lastWatermarkWarning = now;
+  }
+
+  /**
+   * What the task's local pushes must wait for: the previous write's fenced pushes of the same
+   * keys on this instance, and the previous holder's last event if this instance's tailer has not
+   * handled it yet.
+   * @param {Lease[]} leases
+   * @returns {Promise<void> | null} null: nothing to wait for (push at once)
+   */
+  function fenceFor(leases) {
+    const waits = [];
+    for (const lease of leases) {
+      const tail = localTails.get(lease.key);
+      if (tail && !tail.done) waits.push(tail.promise);
+      const mark = lease.watermark;
+      if (!bus || !mark || !mark.id || mark.origin === bus.origin) continue;
+      if (typeof mark.age !== 'number' || mark.age < 0 || mark.age >= WATERMARK_WINDOW_MS) continue;
+      if (bus.isPushed(mark.id)) continue;
+      waits.push(bus.whenPushed(mark.id, settings.watermarkWaitMs).then((outcome) => {
+        if (outcome === 'timeout') warnWatermark(lease.key);
+      }));
+    }
+    return waits.length > 0 ? Promise.all(waits).then(noop, noop) : null;
+  }
+
+  /**
+   * Keeps the fence of a write that ran, so the next write of these keys on this instance pushes
+   * after its deferred pushes (registered on the fence before this).
+   * @param {string[]} keys
+   * @param {Promise<void> | null} fence
+   */
+  function keepFence(keys, fence) {
+    if (!fence) return;
+    for (const key of keys) {
+      const entry = { promise: fence.then(noop), done: false };
+      entry.promise.then(() => {
+        entry.done = true;
+        if (localTails.get(key) === entry) localTails.delete(key);
+      });
+      localTails.set(key, entry);
+    }
+  }
+
   /**
    * Waits for the bus publishes a task made, at most publishWaitMs (or until close()).
-   * @param {Promise<void>[]} published
+   * @param {Promise<unknown>[]} published
    * @param {string[]} keys
+   * @returns {Promise<unknown>} the `_id` of the last one written, or null (none, or cut short)
    */
   async function settle(published, keys) {
-    if (published.length === 0) return;
+    if (published.length === 0) return null;
     let wake;
     const cutShort = new Promise((resolve) => { wake = resolve; });
-    const timer = setTimeout(() => wake(true), settings.publishWaitMs);
-    const onClose = () => wake(false);
+    const timer = setTimeout(() => wake('timeout'), settings.publishWaitMs);
+    const onClose = () => wake('closed');
     wakers.add(onClose);
-    const timedOut = await Promise.race([Promise.all(published).then(() => false), cutShort]);
+    const outcome = await Promise.race([Promise.all(published), cutShort]);
     clearTimeout(timer);
     wakers.delete(onClose);
-    if (timedOut) {
+    if (outcome === 'timeout') {
       console.warn(
         `Account lease: the live events of a write of github_id ${keys.map(accountIdOf).join(', github_id ')} `
         + `were not on the bus after ${settings.publishWaitMs} ms; releasing its lease anyway`
       );
     }
+    if (!Array.isArray(outcome)) return null;
+    const written = outcome.filter(Boolean);
+    return written.length > 0 ? written[written.length - 1] : null;
   }
 
   /**
@@ -341,30 +498,43 @@ function createAccountLeases({ publishes = null, collection = () => AccountLease
    * @template T
    * @param {string[]} keys
    * @param {() => Promise<T>} task
-   * @returns {Promise<T>} the task's own result or rejection
-   * @throws {ProfileBusyError} a lease stayed held elsewhere for acquireTimeoutMs, or closing
-   * @throws {SharedStateError} MongoDB failed an acquire
+   * @param {import('./keyedQueue').HoldOptions} [options] - `arrivedAt`: when the request arrived
+   *   (the wait budget runs from then); `acquireTimeoutMs`: a budget for this call
+   * @returns {{ result: Promise<T>, settled: Promise<void> }} `result`: the task's own result or
+   *   rejection, or ProfileBusyError (a lease stayed held elsewhere, or closing) /
+   *   SharedStateError (MongoDB failed an acquire); `settled` (never rejects): the publishes were
+   *   waited for and the leases released
    */
-  async function hold(keys, task) {
+  function hold(keys, task, { arrivedAt, acquireTimeoutMs } = {}) {
     const sorted = [...new Set(keys)].sort();
-    const deadline = performance.now() + settings.acquireTimeoutMs;
-    /** @type {Lease[]} */
-    const leases = [];
-    try {
-      for (const key of sorted) leases.push(await acquire(key, deadline));
-    } catch (err) {
-      await Promise.all(leases.map(release));
-      throw err;
-    }
-    let published = [];
-    try {
-      const run = publishes ? publishes.collect(task) : { result: Promise.resolve().then(task), published };
-      published = run.published;
-      return await run.result;
-    } finally {
-      await settle(published, sorted);
-      await Promise.all(leases.map(release));
-    }
+    const budget = acquireTimeoutMs === undefined ? settings.acquireTimeoutMs : acquireTimeoutMs;
+    const deadline = (arrivedAt === undefined ? performance.now() : arrivedAt) + budget;
+    let markSettled;
+    const settled = new Promise((resolve) => { markSettled = resolve; });
+    const result = (async () => {
+      /** @type {Lease[]} */
+      const leases = [];
+      try {
+        for (const key of sorted) leases.push(await acquire(key, deadline));
+      } catch (err) {
+        await Promise.all(leases.map((lease) => release(lease)));
+        markSettled();
+        throw err;
+      }
+      const fence = fenceFor(leases);
+      const run = publishes
+        ? publishes.collect(task, { fence })
+        : { result: Promise.resolve().then(task), published: [] };
+      run.result.then(noop, noop)
+        .then(async () => {
+          keepFence(sorted, fence);
+          const lastEventId = await settle(run.published, sorted);
+          await Promise.all(leases.map((lease) => release(lease, lastEventId)));
+        })
+        .then(markSettled, markSettled);
+      return run.result;
+    })();
+    return { result, settled };
   }
 
   /**
@@ -380,7 +550,7 @@ function createAccountLeases({ publishes = null, collection = () => AccountLease
     leases.forEach(stopRenewing);
     let timer;
     closing = Promise.race([
-      Promise.all(leases.map(release)),
+      Promise.all(leases.map((lease) => release(lease))),
       new Promise((resolve) => { timer = setTimeout(resolve, settings.closeTimeoutMs); }),
     ]).then(() => { clearTimeout(timer); });
     return closing;
@@ -395,4 +565,6 @@ function createAccountLeases({ publishes = null, collection = () => AccountLease
   };
 }
 
-module.exports = { createAccountLeases, DEFAULTS, BACKOFF_MIN_MS, BACKOFF_MAX_MS, accountIdOf };
+module.exports = {
+  createAccountLeases, DEFAULTS, BACKOFF_MIN_MS, BACKOFF_MAX_MS, WATERMARK_WINDOW_MS, accountIdOf,
+};

@@ -19,13 +19,14 @@ console.warn = () => {};
   const context = createServerContext({ accountLeases: { leaseMs: 300, renewMs: 50 } });
   let started;
   const taskStarted = new Promise((resolve) => { started = resolve; });
-  context.accountLeases.hold(['github_id:1'], () => { started(); return new Promise(() => {}); });
+  context.accountLeases.hold(['github_id:1'], () => { started(); return new Promise(() => {}); }).result.catch(() => {});
   await taskStarted;
   await new Promise((resolve) => setTimeout(resolve, 200)); // a few renewals
   const t0 = Date.now();
   await context.close();
   const closeMs = Date.now() - t0;
-  const leasesLeft = await AccountLease.collection.countDocuments({});
+  // Held leases (a released one stays stored, free: owner null, as the account's watermark).
+  const leasesLeft = await AccountLease.collection.countDocuments({ owner: { $type: 'string' } });
   await mongoose.disconnect();
   await mongod.stop();
   const timersLeft = process.getActiveResourcesInfo().filter((kind) => kind === 'Timeout').length;

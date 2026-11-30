@@ -314,7 +314,8 @@ Given('a crashed instance left the lease of my account, expired {int} seconds ag
 // would never call it expired; a string or a number sorts before, so those expire anyway.
 Given(/^a hand-edited lease of my account whose expiry is (?:a BSON (Timestamp)|the string "([^"]*)")$/, async function (timestamp, text) {
   const expiresAt = timestamp ? new Timestamp({ t: 4102444800, i: 1 }) : text;
-  await AccountLease.collection.insertOne({ _id: myLeaseKey(this), owner: OTHER_OWNER, expiresAt });
+  // Replaces the released lease of the registration (kept as its watermark), if any.
+  await AccountLease.collection.replaceOne({ _id: myLeaseKey(this) }, { owner: OTHER_OWNER, expiresAt }, { upsert: true });
 });
 
 Then("the lease of my account should expire at most {int} ms after MongoDB's now", async function (ms) {
@@ -339,15 +340,23 @@ Then('the lease of my account should still belong to the other instance', async 
   expect(lease.owner).to.equal(OTHER_OWNER);
 });
 
+// No lease is HELD: none has an owner and an expiry ahead of MongoDB's now. A released lease stays
+// stored, free (owner null, expired), as the watermark of the account's last event (QA-MI3-1),
+// until the TTL index removes it.
+/** @returns {Promise<number>} leases held right now */
+async function heldLeaseCount() {
+  return AccountLease.collection.countDocuments({ owner: { $type: 'string' }, expiresAt: { $gt: await mongoNow() } });
+}
+
 Then('no account lease should be stored', async function () {
-  // Releases run right after the answer's task; give a late delete a moment.
-  const deadline = Date.now() + 1000;
-  let count = await AccountLease.collection.countDocuments({});
+  // Releases run in the background after the answer (QA-MI3-4); give them a moment.
+  const deadline = Date.now() + 2500;
+  let count = await heldLeaseCount();
   while (count !== 0 && Date.now() < deadline) {
     await sleep(25);
-    count = await AccountLease.collection.countDocuments({});
+    count = await heldLeaseCount();
   }
-  expect(count, 'stored account leases').to.equal(0);
+  expect(count, 'account leases held').to.equal(0);
 });
 
 Then('instance {string} should hold the lease of my account', async function (name) {
@@ -380,12 +389,27 @@ Then('the lease of my account should keep its owner for {int} ms, never expiring
   expect(last.expiresAt.getTime(), 'the lease was renewed').to.be.above(first.expiresAt.getTime());
 });
 
+// Besides the key, owner and expiry: the watermark of the account's last event (an instance id,
+// a bus document id and MongoDB's time) and a waiting acquirer's registration (an owner token and
+// MongoDB's time). No login, request data or session.
 Then('every stored lease should hold only its key, an owner token and its expiry', async function () {
   const leases = await AccountLease.collection.find({}).toArray();
   expect(leases.length, 'stored leases').to.be.above(0);
   for (const lease of leases) {
-    expect(Object.keys(lease).sort()).to.deep.equal(['_id', 'expiresAt', 'owner']);
+    expect(['_id', 'expiresAt', 'owner']).to.satisfy((required) => required.every((k) => k in lease));
+    for (const field of Object.keys(lease)) {
+      expect(['_id', 'expiresAt', 'owner', 'lastEvent', 'waiter', 'waiterAt'], `field ${field}`).to.include(field);
+    }
     expect(lease._id).to.match(/^github_id:\d+$/);
+    if (lease.owner !== null) expect(lease.owner).to.match(/^[0-9a-f]{32}$/);
+    if ('waiter' in lease) expect(lease.waiter).to.match(/^[0-9a-f]{32}$/);
+    if ('waiterAt' in lease) expect(lease.waiterAt).to.be.instanceOf(Date);
+    if ('lastEvent' in lease) {
+      expect(Object.keys(lease.lastEvent).sort()).to.deep.equal(['at', 'id', 'origin']);
+      expect(lease.lastEvent.origin).to.match(/^[0-9a-f]{24}$/);
+      expect(lease.lastEvent.id).to.be.instanceOf(mongoose.mongo.ObjectId);
+      expect(lease.lastEvent.at).to.be.instanceOf(Date);
+    }
   }
 });
 
@@ -450,7 +474,7 @@ Then('instance {string} should refuse new account leases', async function (name)
   const { accountLeases } = instanceNamed(this, name).context;
   expect(accountLeases.status().closed).to.equal(true);
   let ran = false;
-  const outcome = await accountLeases.hold([accountKey(1)], async () => { ran = true; }).then(() => null, (err) => err);
+  const outcome = await accountLeases.hold([accountKey(1)], async () => { ran = true; }).result.then(() => null, (err) => err);
   expect(ran, 'the task should not run').to.equal(false);
   expect(isProfileBusy(outcome), `refused with ProfileBusyError: ${outcome}`).to.equal(true);
 });

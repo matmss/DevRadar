@@ -57,10 +57,18 @@
 //
 // Publishing: publish() is synchronous and never throws. Events go out in one FIFO per instance
 // (batched with an ordered insertMany, one batch at a time), so they reach the bus in the order
-// this instance announced them, and announce() is called inside the per-account write queue in
+// this instance announced them, and announce() is called inside the per-account write lock in
 // database order: per-account order holds on every instance. A failed insert logs one warning
 // line (no payload, no keys) and drops that batch: the write already happened and the local
-// sockets got the push; remote clients catch up on their next search.
+// sockets got the push; remote clients catch up on their next search. publish() settles with the
+// bus document's `_id` once written (null if dropped): the account lease (utils/accountLeases.js,
+// PR3) stores the last one as its watermark.
+//
+// Pushed marks (PR3): after an event document from another instance has been handled (pushed to
+// this instance's sockets, or skipped), its key is remembered for DEDUPE_SECONDS (at most
+// DEDUPE_MAX keys). whenPushed(id, ms) resolves once the document with that `_id` has been handled
+// here: the next lease holder of an account waits on it before pushing its own events to its
+// local sockets, so they never overtake the previous holder's.
 //
 // Collection: created capped (CAPPED_SIZE_BYTES, CAPPED_MAX_DOCS) when missing. An insert cannot
 // stop MongoDB from creating a missing collection, so a drop just before a publish leaves an
@@ -171,7 +179,9 @@ function rateLimitedWarning(message, intervalMs) {
 /**
  * @typedef {{
  *   origin: string,
- *   publish: (event: string, position: { latitude: number, longitude: number }, techs: string[], payloadJson: string) => Promise<void>,
+ *   publish: (event: string, position: { latitude: number, longitude: number }, techs: string[], payloadJson: string) => Promise<import('mongodb').ObjectId | null>,
+ *   isPushed: (id: unknown) => boolean,
+ *   whenPushed: (id: unknown, timeoutMs: number) => Promise<'pushed' | 'timeout' | 'off'>,
  *   start: () => void,
  *   stop: () => Promise<void>,
  *   ready: () => Promise<void>,
@@ -213,6 +223,10 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
   let ensuring = null;
   /** @type {Map<string, import('mongodb').Timestamp>} key -> resume mark of recently delivered documents */
   const delivered = new Map();
+  /** @type {Map<string, number>} key -> monotonic seconds when it was handled (pushed or skipped) */
+  const pushed = new Map();
+  /** @type {Map<string, Set<(outcome: string) => void>>} whenPushed waiters by key */
+  const pushWaiters = new Map();
   const warnSkipped = rateLimitedWarning(
     'Live event bus: skipped an event document this instance cannot read or push',
     WARN_INTERVAL_MS
@@ -322,10 +336,11 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
    * @param {{ latitude: number, longitude: number }} position
    * @param {string[]} techs
    * @param {string} payloadJson - JSON.stringify of what the local sockets got
-   * @returns {Promise<void>} settles (never rejects) once its batch was written or dropped
+   * @returns {Promise<import('mongodb').ObjectId | null>} settles (never rejects) once its batch
+   *   was written (with the document's `_id`) or dropped (null)
    */
   function publish(event, position, techs, payloadJson) {
-    if (stopped || disabled) return Promise.resolve();
+    if (stopped || disabled) return Promise.resolve(null);
     const doc = {
       _id: new ObjectId(),
       ts: emptyTimestamp(), // second field: filled in by mongod (see the header)
@@ -339,7 +354,7 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
     const settled = new Promise((done) => pending.push({ doc, done }));
     if (pending.length > MAX_PENDING) {
       const dropped = pending.splice(0, pending.length - MAX_PENDING);
-      dropped.forEach(({ done }) => done());
+      dropped.forEach(({ done }) => done(null));
       console.warn(`Live event bus: dropped ${dropped.length} unpublished event(s), MongoDB is not keeping up`);
     }
     if (!flushing) flushing = flush();
@@ -354,17 +369,21 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
     try {
       while (pending.length > 0) {
         const batch = pending.splice(0, MAX_BATCH);
+        let written = false;
         try {
           const target = coll || await ensureCollection();
           // No target: stopped before MongoDB connected, or disabled (logged once).
-          if (target) await target.insertMany(batch.map(({ doc }) => doc), { ordered: true });
+          if (target) {
+            await target.insertMany(batch.map(({ doc }) => doc), { ordered: true });
+            written = true;
+          }
         } catch (err) {
           console.warn(
             `Live event bus: could not publish ${batch.length} event(s); other instances miss them `
             + `until their clients search again (${errorLabel(err)})`
           );
         }
-        batch.forEach(({ done }) => done());
+        batch.forEach(({ doc, done }) => done(written ? doc._id : null));
       }
     } finally {
       // Reached synchronously after the last pending check: a publish after this starts a new flush.
@@ -409,6 +428,64 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
    */
   function wellFormed(doc) {
     return Boolean(doc) && typeof doc.event === 'string' && typeof doc.payload === 'string';
+  }
+
+  // --- Pushed marks (account lease watermarks, PR3) ------------------------------------------
+
+  /** @param {unknown} id @returns {string | null} the dedupe key of a bus document with this `_id` */
+  function idKey(id) {
+    return documentKey({ _id: id });
+  }
+
+  /** @param {string | null} key - a document this instance has just handled */
+  function markPushed(key) {
+    if (key === null) return;
+    const now = monotonicSeconds();
+    pushed.delete(key);
+    pushed.set(key, now);
+    for (const [oldKey, at] of pushed) {
+      if (pushed.size <= DEDUPE_MAX && at >= now - DEDUPE_SECONDS) break;
+      pushed.delete(oldKey);
+    }
+    const waiters = pushWaiters.get(key);
+    if (waiters) [...waiters].forEach((settle) => settle('pushed'));
+  }
+
+  /**
+   * @param {unknown} id - a bus document's `_id`
+   * @returns {boolean} true if this instance handled that document within DEDUPE_SECONDS
+   */
+  function isPushed(id) {
+    const key = idKey(id);
+    return key !== null && pushed.has(key);
+  }
+
+  /**
+   * Waits until this instance has handled the bus document `id` (another instance's event).
+   * @param {unknown} id
+   * @param {number} timeoutMs
+   * @returns {Promise<'pushed' | 'timeout' | 'off'>} `off`: not tailing (not started, disabled or
+   *   stopped), nothing to wait for
+   */
+  function whenPushed(id, timeoutMs) {
+    const key = idKey(id);
+    if (key === null || state !== 'tailing' || stopped) return Promise.resolve('off');
+    if (pushed.has(key)) return Promise.resolve('pushed');
+    return new Promise((resolve) => {
+      let waiters = pushWaiters.get(key);
+      if (!waiters) {
+        waiters = new Set();
+        pushWaiters.set(key, waiters);
+      }
+      const timer = setTimeout(() => settle('timeout'), timeoutMs);
+      function settle(outcome) {
+        clearTimeout(timer);
+        waiters.delete(settle);
+        if (waiters.size === 0 && pushWaiters.get(key) === waiters) pushWaiters.delete(key);
+        resolve(outcome);
+      }
+      waiters.add(settle);
+    });
   }
 
   async function tail() {
@@ -524,6 +601,7 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
         for await (const doc of cursor) {
           if (stopped) break;
           await handle(target, doc);
+          markPushed(documentKey(doc));
         }
         if (stopped) break;
         // A tailable cursor ends without an error when it found the collection empty (dropped
@@ -589,7 +667,8 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
       new Promise((resolve) => { timer = setTimeout(resolve, STOP_TIMEOUT_MS); }),
     ]).then(() => {
       clearTimeout(timer);
-      pending.splice(0).forEach(({ done }) => done());
+      pending.splice(0).forEach(({ done }) => done(null));
+      for (const waiters of pushWaiters.values()) [...waiters].forEach((settle) => settle('off'));
       markReady();
     });
     return stopping;
@@ -598,6 +677,8 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
   return {
     origin,
     publish,
+    isPushed,
+    whenPushed,
     start,
     stop,
     /** @returns {Promise<void>} once tailing has its start point (or the bus is disabled/stopped) */

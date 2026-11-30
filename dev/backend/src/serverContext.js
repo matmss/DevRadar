@@ -27,9 +27,12 @@
 //   accountLeases    shared since PR3: a lease per account key in MongoDB (`account_leases`,
 //                    utils/accountLeases.js), taken by the task at the head of the local queue, so
 //                    one account's writes are serialized across every instance (not in arrival
-//                    order across instances). It releases only once the bus publishes the task
-//                    made have settled (`publishes`, utils/publishTracker.js), so one account's
-//                    events follow its database order on every instance.
+//                    order across instances; a live waiter gets the next turn). It releases only
+//                    once the bus publishes the task made have settled (`publishes`,
+//                    utils/publishTracker.js; the answer does not wait), and leaves a watermark
+//                    (the last event's bus id) that the next holder's local pushes wait for
+//                    (`bus` whenPushed), so one account's events follow its database order on
+//                    every instance, bounded (dev/docs/00-architecture.md "Account leases").
 //   ownership        devOwnership's queued/announcing operations, bound to `writesByAccount` and
 //                    `events`.
 const { createRealtime } = require('./websocket');
@@ -72,8 +75,9 @@ const { createDevController } = require('./controllers/DevController');
  *   accountLeases?: Partial<typeof import('./utils/accountLeases').DEFAULTS>,
  * }} ServerContextOptions
  *   `eventBus.collectionName`: the bus collection (default `dev_events`); for tests.
- *   `accountLeases`: the lease times in ms (leaseMs, renewMs, acquireTimeoutMs, maxHoldMs,
- *   publishWaitMs, closeTimeoutMs; defaults in utils/accountLeases.js); for tests.
+ *   `accountLeases`: the lease times in ms (leaseMs, renewMs, acquireTimeoutMs,
+ *   signInAcquireTimeoutMs, maxHoldMs, publishWaitMs, watermarkWaitMs, handoffMs, closeTimeoutMs;
+ *   defaults in utils/accountLeases.js); for tests.
  */
 
 /**
@@ -87,10 +91,15 @@ function createServerContext({ eventBus = {}, accountLeases: leaseTimes = {} } =
   // `events` is looked up when an event arrives, so `context.events.receive` stays replaceable.
   const bus = createDevEventBus({ ...eventBus, onEvent: (doc) => events.receive(doc) });
   const publishes = createPublishTracker();
-  const events = createDevEvents(realtime, bus, { onPublish: publishes.track });
-  const accountLeases = createAccountLeases({ ...leaseTimes, publishes });
+  const events = createDevEvents(realtime, bus, { onPublish: publishes.track, deliveryFence: publishes.fence });
+  const accountLeases = createAccountLeases({ ...leaseTimes, publishes, bus });
   const writesByAccount = createKeyedQueue({ hold: accountLeases.hold });
-  const ownership = createDevOwnership({ writesByAccount, events });
+  const { acquireTimeoutMs, signInAcquireTimeoutMs } = accountLeases.settings;
+  const ownership = createDevOwnership({
+    writesByAccount,
+    events,
+    signInAcquireTimeoutMs: Math.min(acquireTimeoutMs, signInAcquireTimeoutMs),
+  });
   const signInStores = createSignInStores();
   const rateLimits = createRateLimiters();
 

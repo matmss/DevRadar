@@ -206,7 +206,7 @@ Feature: One account's writes are serialized across backend instances (multi-ins
     And client "watcher-c" should have received "new-dev, dev-updated, dev-deleted" in that order
 
   @regression @P2
-  Scenario: A slow bus holds an account's lease for the bounded publish wait only
+  Scenario: A slow bus holds an account's lease (not its answer) for the bounded publish wait only
     Given backend instances "A" and "B" share the database, waiting at most 200 ms for live events
     And account "gaearon" is signed in
     And account "gaearon" registers on instance "A"
@@ -216,8 +216,9 @@ Feature: One account's writes are serialized across backend instances (multi-ins
     And the next bus write of instance "A" takes 3000 ms
     When account "gaearon" updates its profile on instance "A"
     Then the response status should be 200
-    And it should have been answered within 1500 ms
-    And the server should have logged 1 line containing "were not on the bus after 200 ms; releasing its lease anyway"
+    And it should have been answered within 500 ms
+    And the server should log a line containing "were not on the bus after 200 ms; releasing its lease anyway" within 2 seconds
+    And the server should have logged 1 line containing "were not on the bus after 200 ms"
     And no account lease should be stored
 
   @regression @P2

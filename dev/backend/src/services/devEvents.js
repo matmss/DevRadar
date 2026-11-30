@@ -16,6 +16,10 @@
 // an account lease (utils/accountLeases.js) that is released only once the bus publishes made
 // under it settled (`onPublish` hands each one to the context's publish tracker,
 // utils/publishTracker.js), so the next write of the account, on any instance, publishes after.
+// And the next holder's OWN sockets: the previous holder's event reaches them through this
+// instance's bus tailer, which may lag, so a write whose account still has such an event in flight
+// gets a fence (`deliveryFence`, from the lease's watermark) and its local pushes wait for it
+// (QA-MI3-1). Without a fence (the usual case) the local push happens at once, as in PR2.
 //
 // A failed bus write is logged (one line, no payload) and never fails the request: the database
 // write is done and the local sockets got the push; remote clients catch up on their next search.
@@ -74,12 +78,14 @@ function busEventOf(doc) {
  *   server instance's hub
  * @param {Pick<import('./devEventBus').DevEventBus, 'publish'> | null} [bus] - the instance's view
  *   of the cross-instance bus; none: local pushes only
- * @param {{ onPublish?: ((published: Promise<void>) => void) | null }} [options] - `onPublish`
- *   gets the promise of every bus publish (settles once written or dropped; serverContext.js: the
- *   publish tracker the account lock waits on)
+ * @param {{ onPublish?: ((published: Promise<unknown>) => void) | null,
+ *   deliveryFence?: (() => Promise<void> | null) | null }} [options] - `onPublish` gets the
+ *   promise of every bus publish (settles once written or dropped); `deliveryFence` returns what
+ *   this instance's local pushes of the running write must wait for, or null (serverContext.js:
+ *   both from the publish tracker the account lock uses)
  * @returns {DevEvents}
  */
-function createDevEvents(realtime, bus = null, { onPublish = null } = {}) {
+function createDevEvents(realtime, bus = null, { onPublish = null, deliveryFence = null } = {}) {
   /**
    * Pushes to this instance's sockets that match.
    * @param {string} event
@@ -101,7 +107,16 @@ function createDevEvents(realtime, bus = null, { onPublish = null } = {}) {
    * @param {object} payload
    */
   function announce(event, position, techs, payload) {
-    deliver(event, position, techs, payload);
+    const fence = deliveryFence ? deliveryFence() : null;
+    if (fence) {
+      // Bounded by the lease (accountLeases.js watermarkWaitMs). Pushed in announce order: promise
+      // reactions on one fence run in registration order.
+      fence.then(() => deliver(event, position, techs, payload)).catch((err) => {
+        console.warn(`Live events: could not push a deferred ${event} event (${err && err.name})`);
+      });
+    } else {
+      deliver(event, position, techs, payload);
+    }
     if (!bus) return;
     // A malformed legacy position matches no socket here, nor anywhere else.
     if (!Number.isFinite(position.latitude) || !Number.isFinite(position.longitude)) return;
