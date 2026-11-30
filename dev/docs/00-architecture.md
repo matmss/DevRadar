@@ -119,9 +119,20 @@ Three layers, one shared backend:
       any other value. A delivered document moves the resume point to its `ts`, but never past the
       server's "now" as estimated from the last marker plus the monotonic time since (rounded
       down). So a document dated in the future cannot make later re-opens skip real events.
+      A document dated more than **2 s** past that "now" is skipped, never delivered (QA-MI2-7):
+      mongod can't have dated it so. That covers hand-written `ts` values and every document
+      written before mongod restarted with its clock stepped back; those sit before the start
+      marker but match `ts > marker`, so without this a new instance would replay them (up to the
+      whole collection) and a re-open would re-deliver them after they left the dedupe memory.
+      Before skipping, the estimate is refreshed with a new marker (at most once a second),
+      inserted after the document was read, so a drifted estimate never hides a real event.
+      Residual: when the new clock catches up with such a document, it can be delivered once
+      (within 2 s of "now", or within a re-open's 5 s overlap).
     - **Re-open** after a dead cursor or an error (network, killed): from the resume point minus
       **5 s**, skipping documents already delivered (remembered by `_id` for 10 s and at most 20000
-      entries). mongod assigns `ts` before the insert takes its place in the collection, so
+      entries; when the size cap evicts entries, a re-open never starts at or before the newest
+      evicted mark, so a burst of more than 20000 events in 5 s is not delivered again,
+      QA-MI2-8). mongod assigns `ts` before the insert takes its place in the collection, so
       concurrent inserts sit out of `ts` order: QA measured about 85% of the documents out of
       order, by up to 1 s, under 8 concurrent writers. **Residual risk:** an event whose insert
       commits more than 5 s after it got its `ts`, while this instance re-opens in between, is
@@ -403,10 +414,13 @@ existed) is found (Q5, US-8).
     backend's **own origin** (QA-MI2-1): React Native's native WebSocket always sends the origin
     of the URL it dials (Android `WebSocketModule` `getDefaultOrigin`, iOS SocketRocket), and the
     WebSocket-only app (multi-instance PR2) meets this check. Own origin = an `Origin` that is a
-    bare `http(s)://host[:port]` whose host and port equal the request's `Host` header, or, when
-    `TRUST_PROXY` is set, the first `X-Forwarded-Host` entry. The scheme only picks the default
-    port (80/443): a proxy may end TLS, and the API serves no pages, so no browser page has that
-    origin, and a page can't set `Host` or `X-Forwarded-Host` on a WebSocket. Express's CORS is
+    bare `http(s)://host[:port]` whose host and port equal the host Express would report
+    (`req.host`): the `Host` header, or the first `X-Forwarded-Host` entry when the app's
+    `trust proxy fn` (`TRUST_PROXY`) trusts the connecting peer, so a client that bypasses the
+    trusted proxy can't use the header. The scheme only picks the default port (80/443): a
+    proxy may end TLS, so an `http://` Origin also matches a request made over TLS to the same
+    host (by design). The API serves no pages, so no browser page has that origin, and a page
+    can't set `Host` or `X-Forwarded-Host` on a WebSocket. Express's CORS is
     unchanged (the app's HTTP requests send no `Origin`).
 - **Profile ownership** (Q5, Q10, US-8; `services/devOwnership.js`). One helper,
   `resolveOwnDev`, decides which dev is the signed-in user's, for `POST /devs` and every

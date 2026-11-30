@@ -1,4 +1,6 @@
-const { allowedOrigins, isOriginAllowed, isOwnOrigin, socketCorsOptions } = require('../../../dev/backend/src/config/cors');
+const {
+  allowedOrigins, isOriginAllowed, isOwnOrigin, socketCorsOptions, createSocketCorsOptions,
+} = require('../../../dev/backend/src/config/cors');
 
 describe('CORS config', () => {
   const original = process.env.CORS_ORIGINS;
@@ -78,13 +80,34 @@ describe('the backend\'s own origin (Socket.io allowRequest)', () => {
     expect(isOwnOrigin(req(origin, host))).toBe(false);
   });
 
-  it('uses the first X-Forwarded-Host only behind a trusted proxy', () => {
-    const behindProxy = req('https://api.devradar.example', 'backend:3333', 'api.devradar.example, other.example');
-    delete process.env.TRUST_PROXY;
-    expect(isOwnOrigin(behindProxy)).toBe(false);
-    process.env.TRUST_PROXY = '1';
-    expect(isOwnOrigin(behindProxy)).toBe(true);
-    expect(isOwnOrigin(req('https://api.devradar.example', 'backend:3333', 'evil.example, api.devradar.example'))).toBe(false);
+  it('uses the first X-Forwarded-Host only when the trust function trusts the peer, as Express req.host does', () => {
+    const behindProxy = {
+      ...req('https://api.devradar.example', 'backend:3333', 'api.devradar.example, other.example'),
+      socket: { remoteAddress: '10.0.0.5' },
+    };
+    expect(isOwnOrigin(behindProxy)).toBe(false); // default: no proxy trusted
+    expect(isOwnOrigin(behindProxy, () => false)).toBe(false);
+    const seen = [];
+    expect(isOwnOrigin(behindProxy, (address, hop) => { seen.push([address, hop]); return address === '10.0.0.5'; })).toBe(true);
+    expect(seen).toEqual([['10.0.0.5', 0]]);
+    // From an untrusted peer the header is ignored, and Host decides.
+    const direct = { ...behindProxy, socket: { remoteAddress: '203.0.113.9' } };
+    expect(isOwnOrigin(direct, (address) => address === '10.0.0.5')).toBe(false);
+    // Trusted: X-Forwarded-Host replaces Host (Express req.host), its first entry only.
+    expect(isOwnOrigin(req('https://backend:3333', 'backend:3333', 'api.devradar.example'), () => true)).toBe(false);
+    expect(isOwnOrigin(req('https://api.devradar.example', 'backend:3333', 'evil.example, api.devradar.example'), () => true)).toBe(false);
+  });
+
+  it('documents that the scheme only picks the default port (an http Origin matches a TLS host)', () => {
+    expect(isOwnOrigin(req('http://api.devradar.example', 'api.devradar.example'))).toBe(true);
+    expect(isOwnOrigin(req('http://api.devradar.example:443', 'api.devradar.example:443'))).toBe(true);
+  });
+
+  it('createSocketCorsOptions binds the trust function; the default ignores X-Forwarded-Host', async () => {
+    const proxied = req('https://api.devradar.example', 'backend:3333', 'api.devradar.example');
+    const check = (options) => new Promise((resolve) => options.allowRequest(proxied, (err, ok) => resolve(ok)));
+    expect(await check(socketCorsOptions)).toBe(false);
+    expect(await check(createSocketCorsOptions(() => true))).toBe(true);
   });
 
   it('allowRequest accepts allowed and own origins and no Origin, and refuses foreign ones', async () => {

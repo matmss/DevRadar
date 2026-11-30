@@ -62,7 +62,8 @@ function createServer({ beforeRoutes, eventBus } = {}) {
   const context = createServerContext({ eventBus });
   const app = createApp({ beforeRoutes, context });
   const server = http.Server(app);
-  context.realtime.attach(server);
+  // The Socket.io own-origin check trusts X-Forwarded-Host exactly when Express does (TRUST_PROXY).
+  context.realtime.attach(server, { trustProxy: app.get('trust proxy fn') });
   server.on('listening', () => context.start());
   server.on('close', () => { context.close(); });
   return { app, server, context };

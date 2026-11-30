@@ -206,8 +206,10 @@ Routes (`dev/backend/src/routes.js`):
   local-only. `createServer()` starts tailing on `listening` and `context.close()` (called on server
   `close`) stops it, bounded at 2 s even with MongoDB down. Each bus document is handled on its own
   (a bad one is skipped and counted, logged at most once a minute); a document's own `ts` never
-  moves the resume point past the server's "now" (estimated from the last marker); re-opens overlap
-  5 s (dedupe 10 s / 20000 ids); an uncapped `dev_events` holding only bus documents (an insert
+  moves the resume point past the server's "now" (estimated from the last marker), and one dated
+  more than 2 s past it (hand-written, or written before a mongod clock step back) is skipped, never
+  delivered; re-opens overlap 5 s (dedupe 10 s / 20000 ids, never re-starting at or before an id the
+  cap evicted); an uncapped `dev_events` holding only bus documents (an insert
   after a drop) is re-created capped, any other is left alone. Multi-instance deployments need **websocket-only clients** (mobile sets
   `transports: ['websocket']`; the server still accepts polling for old builds on one instance;
   its `allowRequest` accepts the app's own-origin WebSocket, see BUG-006 below).
@@ -337,6 +339,8 @@ rather than a single cross-language framework:
   no `Origin`, like the native app's HTTP requests, are unaffected), so add any new web client origin there.
   The native app's WebSocket sends the backend's own origin (React Native sets it to the URL it
   dials, QA-MI2-1): the Socket.io `allowRequest` also accepts an `Origin` whose host:port equals the
-  request's `Host` (or the first `X-Forwarded-Host` with `TRUST_PROXY` set; scheme ignored);
+  host Express reports as `req.host` (`Host`, or the first `X-Forwarded-Host` when the app's
+  `trust proxy fn` trusts the peer; the scheme only picks the default port, so an `http://` Origin
+  matches a TLS request to the same host);
   Express's CORS doesn't. Full detail and status in
   `qa/docs/05-bug-tracker.md`.

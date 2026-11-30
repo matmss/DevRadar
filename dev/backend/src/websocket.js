@@ -46,7 +46,7 @@
 const socketio = require('socket.io');
 const parseStringAsArray = require('./utils/parseStringAsArray');
 const { isNearby } = require('./utils/nearby');
-const { socketCorsOptions } = require('./config/cors');
+const { socketCorsOptions, createSocketCorsOptions } = require('./config/cors');
 const { verifySessionToken, TOKEN_ERROR } = require('./utils/sessionToken');
 
 const SUBSCRIPTION_INVALID = 'subscription_invalid';
@@ -133,7 +133,7 @@ function authenticateHandshake(socket, next) {
 /**
  * @typedef {{ id: string, coordinates: { latitude: number, longitude: number }, techs: string[] }} Connection
  * @typedef {{
- *   attach: (server: import('http').Server) => import('socket.io').Server,
+ *   attach: (server: import('http').Server, options?: { trustProxy?: (address: string | undefined, hop: number) => boolean }) => import('socket.io').Server,
  *   findConnections: (coordinates: { latitude: number, longitude: number }, techs: string[]) => Connection[],
  *   sendMessage: (to: Connection[], message: string, data: unknown) => void,
  *   connectionCount: () => number,
@@ -155,11 +155,17 @@ function createRealtime() {
     /**
      * Attaches Socket.io to `server` (once per hub).
      * @param {import('http').Server} server
+     * @param {{ trustProxy?: (address: string | undefined, hop: number) => boolean }} [options] -
+     *   `trustProxy`: the app's `trust proxy fn`, so the own-origin check reads X-Forwarded-Host
+     *   exactly when Express would (config/cors.js); default: never
      * @returns {import('socket.io').Server}
      */
-    attach(server) {
+    attach(server, { trustProxy } = {}) {
       if (io) throw new Error('This realtime hub is already attached to a server');
-      io = socketio(server, SOCKET_OPTIONS);
+      // A per-instance copy (the trust function is the instance's app's), see SOCKET_OPTIONS.
+      io = socketio(server, trustProxy
+        ? { ...SOCKET_OPTIONS, allowRequest: createSocketCorsOptions(trustProxy).allowRequest }
+        : SOCKET_OPTIONS);
 
       io.use(authenticateHandshake);
 

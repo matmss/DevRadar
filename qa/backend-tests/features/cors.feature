@@ -62,6 +62,12 @@ Feature: Cross-origin access is limited to the DevRadar clients (BUG-006)
     Then that WebSocket connection should be accepted
 
   @integration @regression @edge @P2
+  Scenario: X-Forwarded-Host from a peer the trust proxy setting does not trust is ignored
+    Given the backend runs with TRUST_PROXY "10.0.0.0/8"
+    When a signed-in client connects via WebSocket with origin "https://api.devradar.example" and X-Forwarded-Host "api.devradar.example"
+    Then that WebSocket connection should be refused
+
+  @integration @regression @edge @P2
   Scenario: Without a trusted proxy, an Origin matching only X-Forwarded-Host is rejected
     When a signed-in client connects via WebSocket with origin "https://api.devradar.example" and X-Forwarded-Host "api.devradar.example"
     Then that WebSocket connection should be refused

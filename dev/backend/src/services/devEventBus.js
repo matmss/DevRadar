@@ -33,8 +33,20 @@
 //   place in the collection, so concurrent inserts sit out of `ts` order (QA measured up to 1 s
 //   under 8 writers). Residual risk: an event whose insert commits more than OVERLAP_SECONDS after
 //   it got its `ts`, while this instance re-opens in between, is missed.
+// - A document dated more than AHEAD_SECONDS past that "now" is skipped, never delivered
+//   (QA-MI2-7): mongod cannot have dated it so, so it was written with its own ts, or before
+//   mongod restarted with its clock stepped back. Such documents sit before the start marker in
+//   the collection but match `ts > marker`; without this, an instance started after the step back
+//   would replay all of them, and a re-open would deliver them again once they left the dedupe
+//   memory. Before skipping, the estimate is refreshed with a new marker (at most once per
+//   CLOCK_REFRESH_MS), so a drifted estimate never hides a real event. Residual: when the new
+//   clock catches up with such a document, it can be delivered once (within AHEAD_SECONDS of
+//   "now", or in a re-open's overlap).
 // - A marker older than the resume point means the server's clock went back (mongod restarted
 //   with an earlier clock): the resume point restarts at that marker (logged).
+// - The dedupe memory evicts its oldest entries beyond DEDUPE_MAX; a re-open then never starts at
+//   or before the newest evicted mark (QA-MI2-8), so evicted documents are not delivered again
+//   (and their re-delivery cannot evict the next ones, a cascade over the whole window).
 // - Fell behind ("capped position lost": the collection wrapped past the reader): the events in
 //   between are gone; it logs and continues from a new marker (the latest point).
 // - Each document is handled on its own: one that cannot be read, delivered or keyed (QA-MI2-2) is
@@ -75,6 +87,11 @@ const BACKOFF_MAX_MS = 5000;
 const OVERLAP_SECONDS = 5;
 const DEDUPE_SECONDS = 2 * OVERLAP_SECONDS;
 const DEDUPE_MAX = 20000;
+// A document dated more than this past the server's "now" (as estimated from the last marker)
+// cannot have been written by mongod for us: it is skipped, never delivered (QA-MI2-7).
+const AHEAD_SECONDS = 2;
+// At most one marker per this long to re-check the server's "now" for a document that looks ahead.
+const CLOCK_REFRESH_MS = 1000;
 const MAX_BATCH = 100;
 // Publishes waiting while MongoDB is slow or down; beyond this the oldest are dropped (logged).
 const MAX_PENDING = 1000;
@@ -192,10 +209,15 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
   const wakers = new Set();
   /** @type {Promise<import('mongodb').Collection | null> | null} the ensureCollection in flight */
   let ensuring = null;
-  /** @type {Map<string, number>} key -> resume seconds of recently delivered documents */
+  /** @type {Map<string, import('mongodb').Timestamp>} key -> resume mark of recently delivered documents */
   const delivered = new Map();
   const warnSkipped = rateLimitedWarning(
     'Live event bus: skipped an event document this instance cannot read or push',
+    WARN_INTERVAL_MS
+  );
+  const warnAhead = rateLimitedWarning(
+    'Live event bus: skipped an event document dated ahead of the server clock '
+    + '(written before MongoDB restarted with an earlier clock, or by hand)',
     WARN_INTERVAL_MS
   );
 
@@ -392,8 +414,13 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
     let floor = null;
     /** @type {number | null} resume point, seconds of server time (never ahead of serverNow()) */
     let resumeAt = null;
+    /**
+     * @type {Timestamp | null} the newest mark pushed out of the dedupe memory by its size cap:
+     *   a re-open never starts at or before it, or it would deliver those again (QA-MI2-8)
+     */
+    let evictedUpTo = null;
     /** the last marker's server seconds and the monotonic time it was read at */
-    let clock = { t: 0, at: 0 };
+    let clock = { t: 0, at: 0, readAt: -Infinity };
     let backoff = BACKOFF_MIN_MS;
 
     // The server's current second as far as this instance can tell, never ahead of it (rounded
@@ -401,22 +428,55 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
     // overlap; and a later marker is never older than a resume point taken from this).
     const serverNow = () => clock.t + Math.floor(monotonicSeconds() - clock.at);
 
-    function remember(key, t) {
-      if (key !== null) delivered.set(key, t);
-      if (resumeAt === null || t > resumeAt) resumeAt = t;
-      for (const [oldKey, oldT] of delivered) {
-        if (delivered.size <= DEDUPE_MAX && oldT >= resumeAt - DEDUPE_SECONDS) break;
+    /** @param {Timestamp} marker - a marker's ts, just read back */
+    function setClock(marker) {
+      clock = { t: marker.t, at: monotonicSeconds(), readAt: performance.now() };
+    }
+
+    /**
+     * Whether `doc` is dated more than AHEAD_SECONDS past the server's "now": then mongod did not
+     * date it for this instance (a hand-written ts, or a document written before mongod restarted
+     * with its clock stepped back). Before saying so, the estimate is refreshed with a new marker
+     * (at most once per CLOCK_REFRESH_MS): inserted after `doc` was read, so a long-running
+     * estimate that drifted never hides a real event.
+     * @param {import('mongodb').Collection} target
+     * @param {object} doc
+     * @returns {Promise<boolean>}
+     */
+    async function datedAhead(target, doc) {
+      if (doc.ts.t <= serverNow() + AHEAD_SECONDS) return false;
+      if (performance.now() - clock.readAt >= CLOCK_REFRESH_MS) setClock(await insertMarker(target));
+      return doc.ts.t > serverNow() + AHEAD_SECONDS;
+    }
+
+    function remember(key, doc) {
+      const now = serverNow();
+      // Never ahead of the server's "now": a document's own ts cannot move the resume point past it.
+      const mark = doc.ts.t <= now ? doc.ts : new Timestamp({ t: now, i: 0 });
+      if (key !== null) delivered.set(key, mark);
+      if (resumeAt === null || mark.t > resumeAt) resumeAt = mark.t;
+      for (const [oldKey, oldMark] of delivered) {
+        const full = delivered.size > DEDUPE_MAX;
+        if (!full && oldMark.t >= resumeAt - DEDUPE_SECONDS) break;
+        if (full && (!evictedUpTo || oldMark.greaterThan(evictedUpTo))) evictedUpTo = oldMark;
         delivered.delete(oldKey);
       }
     }
 
-    /** Handles one document; never throws. */
-    async function handle(doc) {
+    /**
+     * Handles one document; never throws.
+     * @param {import('mongodb').Collection} target
+     * @param {object} doc
+     */
+    async function handle(target, doc) {
       try {
         const key = documentKey(doc);
         if (key !== null && delivered.has(key)) return;
-        const t = Math.min(doc.ts.t, serverNow());
-        remember(key, t);
+        if (await datedAhead(target, doc)) {
+          warnAhead();
+          return;
+        }
+        remember(key, doc);
         if (!wellFormed(doc)) {
           warnSkipped();
           return;
@@ -433,7 +493,7 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
         const target = await ensureCollection();
         if (!target) break; // stopped, or disabled (logged)
         const marker = await insertMarker(target);
-        clock = { t: marker.t, at: monotonicSeconds() };
+        setClock(marker);
         if (stopped) break;
         if (floor && resumeAt !== null && marker.t < resumeAt) {
           console.warn('Live event bus: the server clock went back (MongoDB restarted?); continuing from the latest event');
@@ -442,6 +502,7 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
         if (!floor) {
           floor = marker;
           resumeAt = null;
+          evictedUpTo = null;
           delivered.clear();
           state = 'tailing';
           markReady();
@@ -451,6 +512,7 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
           const overlap = new Timestamp({ t: Math.max(resumeAt - OVERLAP_SECONDS, 0), i: 0 });
           if (overlap.greaterThan(from)) from = overlap;
         }
+        if (evictedUpTo && evictedUpTo.greaterThan(from)) from = evictedUpTo;
         openedAt = performance.now();
         cursor = target.find(
           { ts: { $gt: from }, kind: KIND.EVENT, origin: { $ne: origin } },
@@ -459,7 +521,7 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
         cursorsOpened += 1;
         for await (const doc of cursor) {
           if (stopped) break;
-          await handle(doc);
+          await handle(target, doc);
         }
         if (stopped) break;
         // A tailable cursor ends without an error when it found the collection empty (dropped
@@ -569,4 +631,5 @@ module.exports = {
   OVERLAP_SECONDS,
   DEDUPE_SECONDS,
   DEDUPE_MAX,
+  AHEAD_SECONDS,
 };
