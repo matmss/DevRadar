@@ -1,42 +1,77 @@
 /**
- * Test-data seeding helper for mobile E2E scenarios.
- *
- * The mobile app itself has no seeding mechanism — it only talks to whatever backend
- * MOBILE_API_URL / MOBILE_SOCKET_URL point at (see BUG-001: these are currently hardcoded
- * in dev/mobile/src/services/api.js and socket.js rather than env-configurable; fixing that is
- * a prerequisite for pointing E2E runs at a disposable CI backend instance). Once fixed,
- * this helper calls that backend's real POST /devs endpoint directly — no mocking — so
- * mobile E2E runs are true integration tests against the real API contract.
+ * Test data for the Detox steps, over HTTP to the E2E backend (e2e-backend.js, started by
+ * global-setup.js in Jest's main process; the steps run elsewhere, so they never share its
+ * module state). Developers are seeded through the harness's `/__test__` routes, or registered
+ * through the real POST /devs with a session token for another test user, which pushes `new-dev`
+ * to the app's socket like any registration.
  */
 const axios = require('axios');
 
-const API_URL = process.env.MOBILE_TEST_API_URL || 'http://localhost:3333';
+const { HOST_API_URL, E2E_USER_LOGIN, DEVICE_LOCATION } = require('./e2e-config');
 
-// The backend validates github_username against the real GitHub API (no mocking here -
-// see the file header), so a synthetic name like "e2e-fixture-<ts>" 404s. GitHub's API
-// is case-insensitive (login always normalizes back to "octocat"), but Mongo's
-// `Dev.findOne({ github_username })` in DevController.store matches the raw string
-// exactly - so a random case variant of a real, stable account resolves successfully
-// on GitHub while still reading as a fresh, distinct fixture on every call.
-function randomCaseVariant(username) {
-  return username
-    .split('')
-    .map((c) => (Math.random() < 0.5 ? c.toUpperCase() : c.toLowerCase()))
-    .join('');
+const http = axios.create({ baseURL: HOST_API_URL, timeout: 15000 });
+
+// About 1.5 km north-east of the device: inside the 10 km search radius.
+const NEARBY = { latitude: DEVICE_LOCATION.latitude + 0.01, longitude: DEVICE_LOCATION.longitude + 0.01 };
+
+/** Deletes every developer. */
+async function resetBackend() {
+  await http.post('/__test__/reset');
 }
 
-async function registerDeveloperViaApi({ techs, nearbyOf, githubUsername = randomCaseVariant('octocat') }) {
-  const [longitude, latitude] = nearbyOf;
-  return axios.post(`${API_URL}/devs`, {
-    github_username: githubUsername,
+/**
+ * A session token for `login` (POST /__test__/session), signed with this run's secret.
+ * @param {string} [login]
+ * @returns {Promise<string>}
+ */
+async function sessionTokenFor(login = E2E_USER_LOGIN) {
+  const { data } = await http.post('/__test__/session', { login });
+  return data.token;
+}
+
+/**
+ * A developer owned by the GitHub account of `login`, stored directly.
+ * @param {{ login: string, techs: string[], latitude?: number, longitude?: number }} dev
+ */
+async function seedDeveloper({ login, techs, latitude = NEARBY.latitude, longitude = NEARBY.longitude }) {
+  const { data } = await http.post('/__test__/session', { login });
+  await http.post('/__test__/seed-dev', {
+    github_username: login,
+    github_id: data.github_id,
+    name: `E2E ${login}`,
     techs: techs.join(','),
     latitude,
     longitude,
   });
 }
 
-// Alias kept for readability at call sites that are describing a precondition ("Given
-// developers ... exist") rather than an action ("When a developer registers").
-const seedDeveloper = registerDeveloperViaApi;
+/**
+ * Registers `login` through the real POST /devs (signed in as that user).
+ * @param {{ login: string, techs: string[], latitude?: number, longitude?: number }} dev
+ * @returns {Promise<object>} the created developer
+ */
+async function registerDeveloperViaApi({ login, techs, latitude = NEARBY.latitude, longitude = NEARBY.longitude }) {
+  const token = await sessionTokenFor(login);
+  const { data } = await http.post(
+    '/devs',
+    { techs: techs.join(','), latitude, longitude },
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  return data;
+}
 
-module.exports = { registerDeveloperViaApi, seedDeveloper };
+/**
+ * GET /search around the device, as the app's user: what the app's search should show.
+ * @param {string[]} techs
+ * @returns {Promise<object[]>}
+ */
+async function searchNearby(techs) {
+  const token = await sessionTokenFor();
+  const { data } = await http.get('/search', {
+    params: { ...DEVICE_LOCATION, techs: techs.join(',') },
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return data.devs;
+}
+
+module.exports = { NEARBY, resetBackend, sessionTokenFor, seedDeveloper, registerDeveloperViaApi, searchNearby };

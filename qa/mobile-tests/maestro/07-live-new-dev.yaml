@@ -1,0 +1,42 @@
+appId: com.matmss.mobile
+---
+# Covers: map-search.feature 'A live "new-dev" event adds a marker without re-searching'
+# (@integration). Searches "ReactJS" signed in (nobody yet), which subscribes the map's socket to
+# that region; then another test user registers through the real POST /devs nearby, and the
+# backend pushes new-dev to the app: a marker appears without tapping search again.
+- runScript:
+    file: scripts/backend.js
+    env:
+      BACKEND_URL: ${MAESTRO_E2E_BACKEND_URL}
+      ACTION: reset
+- runFlow: subflows/launch-signed-in.yaml
+- extendedWaitUntil:
+    visible:
+      id: "search-input"
+    timeout: 30000
+- tapOn:
+    id: "search-input"
+- inputText: "ReactJS"
+- hideKeyboard
+- tapOn:
+    id: "search-button"
+- assertNotVisible:
+    id: "search-error"
+- assertNotVisible:
+    id: "marker-.*"
+# Let the socket handshake finish before the registration.
+- waitForAnimationToEnd:
+    timeout: 3000
+- runScript:
+    file: scripts/backend.js
+    env:
+      BACKEND_URL: ${MAESTRO_E2E_BACKEND_URL}
+      ACTION: register
+      LOGIN: e2e-live-dev
+      TECHS: ReactJS
+      LATITUDE: "-23.5405"
+      LONGITUDE: "-46.6233"
+- extendedWaitUntil:
+    visible:
+      id: "marker-${output.registeredDevId}"
+    timeout: 15000

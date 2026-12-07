@@ -1,0 +1,33 @@
+appId: com.matmss.mobile
+---
+# Covers: the E2E sign-in path only signs in with a token the backend accepts (@regression).
+# 1. A launch argument that is no token is ignored: the sign-in screen, no message.
+# 2. A well-formed token the backend refuses (signed with another secret) goes through the normal
+#    checks: GET /auth/me answers 401, the app forgets it and says the session is no longer valid.
+- launchApp:
+    clearState: true
+    arguments:
+      e2eSessionToken: "not-a-session-token"
+- runFlow:
+    when:
+      visible: "Wait"
+    commands:
+      - tapOn: "Wait"
+- extendedWaitUntil:
+    visible: "Entrar com GitHub"
+    timeout: 120000
+- assertNotVisible:
+    id: "sign-in-notice"
+- assertNotVisible:
+    id: "map-view"
+- launchApp:
+    clearState: true
+    arguments:
+      # header {"alg":"HS256","typ":"JWT"}, a payload for another subject, a signature no backend made
+      e2eSessionToken: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIiwibG9naW4iOiJub2JvZHkiLCJpc3MiOiJkZXZyYWRhciJ9.c2lnbmF0dXJlLW5vYm9keS1tYWRl"
+- extendedWaitUntil:
+    visible: "Sua sessão não é mais válida, entre novamente"
+    timeout: 60000
+- assertVisible: "Entrar com GitHub"
+- assertNotVisible:
+    id: "map-view"

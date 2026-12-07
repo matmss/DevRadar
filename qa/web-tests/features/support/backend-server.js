@@ -60,12 +60,13 @@ const LOOPBACK = '127.0.0.1';
  * request time). Set before the app is built. The GitHub credentials are dummies: GitHub is
  * faked. CORS_ORIGINS is the Vite dev server, so it is also the allowed sign-in redirect origin.
  * @param {number} port - the harness backend port
+ * @param {{ jwtSecret: string }} options
  */
-function applyTestAuthEnv(port) {
+function applyTestAuthEnv(port, { jwtSecret }) {
   process.env.GITHUB_CLIENT_ID = 'web-test-client-id';
   process.env.GITHUB_CLIENT_SECRET = 'web-test-client-secret';
   process.env.GITHUB_CALLBACK_URL = `http://${LOOPBACK}:${port}/auth/github/callback`;
-  process.env.JWT_SECRET = TEST_JWT_SECRET;
+  process.env.JWT_SECRET = jwtSecret;
   process.env.CORS_ORIGINS = 'http://127.0.0.1:3000';
   // Every scenario signs in (3 sign-in requests) and reloads (GET /auth/me), from one IP.
   process.env.AUTH_RATE_LIMIT_MAX = '100000';
@@ -113,7 +114,11 @@ function stubGithubApi() {
     });
 }
 
-function testRoutes() {
+/**
+ * @param {(router: import('express').Router) => void} [addRoutes] - more `/__test__` routes from
+ *   another harness (the mobile E2E one), added after these
+ */
+function testRoutes(addRoutes) {
   const router = express.Router();
 
   router.post('/reset', async (req, res) => {
@@ -154,10 +159,18 @@ function testRoutes() {
     res.sendStatus(204);
   });
 
+  if (addRoutes) addRoutes(router);
   return router;
 }
 
-async function startBackend(port) {
+/**
+ * Starts the harness backend on 127.0.0.1:`port`. The web suite calls it with the port only.
+ * @param {number} port
+ * @param {{ jwtSecret?: string, testRoutes?: (router: import('express').Router) => void }} [options]
+ *   - `jwtSecret`: the backend's JWT_SECRET (default TEST_JWT_SECRET, which the web steps sign with)
+ *   - `testRoutes`: adds harness-only `/__test__` routes (qa/mobile-tests/e2e/support/e2e-backend.js)
+ */
+async function startBackend(port, { jwtSecret = TEST_JWT_SECRET, testRoutes: addTestRoutes } = {}) {
   mongod = await MongoMemoryServer.create();
   await mongoose.connect(mongod.getUri());
   // Unique case-insensitive github_username index, and the TTL indexes of the shared sign-in and
@@ -166,13 +179,13 @@ async function startBackend(port) {
   // as their in-memory predecessors were not: the limits are raised far out of reach below, and
   // states and codes are single use and expire.
   await Promise.all([Dev.init(), AuthOneTime.init(), RateLimit.init()]);
-  applyTestAuthEnv(port);
+  applyTestAuthEnv(port, { jwtSecret });
   stubGithubApi();
 
   // Listening also starts the context's live push bus tailer (dev_events, multi-instance PR2;
   // a single instance here, so it only ever skips its own events). Closed in stopBackend.
   ({ server, context } = createServer({
-    beforeRoutes: (app) => app.use('/__test__', testRoutes()),
+    beforeRoutes: (app) => app.use('/__test__', testRoutes(addTestRoutes)),
   }));
 
   // On 127.0.0.1 explicitly, the address every client here dials (see LOOPBACK above).

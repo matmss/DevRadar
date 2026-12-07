@@ -52,6 +52,50 @@ describe('app scheme', () => {
   });
 });
 
+// E2E test builds only (src/services/e2eLaunchSession.js): EXPO_PUBLIC_E2E=1 makes the app accept a
+// session token from its launch arguments. Expo inlines EXPO_PUBLIC_* at build time from the
+// environment and from dev/mobile/.env* files, so nothing a normal or release build reads may set
+// it: only the E2E harness sets it, in the environment of the build it starts (qa/mobile-tests).
+describe('E2E launch token flag', () => {
+  const FLAG = /EXPO_PUBLIC_E2E/;
+
+  it('is set by no env file, app config or npm script of the app', () => {
+    const envFiles = fs.readdirSync(MOBILE_DIR).filter((name) => name.startsWith('.env'));
+    expect(envFiles).toContain('.env.example');
+    envFiles.forEach((name) => {
+      expect({ file: name, sets: /^\s*(export\s+)?EXPO_PUBLIC_E2E\s*=/m.test(read(path.join(MOBILE_DIR, name))) })
+        .toEqual({ file: name, sets: false });
+    });
+    expect(read(path.join(MOBILE_DIR, 'app.json'))).not.toMatch(FLAG);
+    ['app.config.js', 'app.config.ts', 'eas.json'].forEach((name) => {
+      expect(fs.existsSync(path.join(MOBILE_DIR, name))).toBe(false);
+    });
+    const { scripts } = JSON.parse(read(path.join(MOBILE_DIR, 'package.json')));
+    Object.values(scripts).forEach((script) => expect(script).not.toMatch(FLAG));
+    expect(read(path.join(MOBILE_DIR, 'android/gradle.properties'))).not.toMatch(FLAG);
+  });
+
+  it('is off by default in the Android build: the launch argument is read only when the build runs with EXPO_PUBLIC_E2E=1', () => {
+    const gradle = read(path.join(MOBILE_DIR, 'android/app/build.gradle'));
+    const fields = gradle.split('\n').filter((line) => line.includes('E2E_LAUNCH_ARGS'));
+    expect(fields).toEqual([
+      expect.stringContaining(`buildConfigField "boolean", "E2E_LAUNCH_ARGS", (providers.environmentVariable('EXPO_PUBLIC_E2E').getOrElse('') == '1') ? 'true' : 'false'`),
+    ]);
+    // Set in defaultConfig only, so no build type (release included) turns it on.
+    expect(gradle.match(/buildConfigField[^\n]*E2E/g)).toHaveLength(1);
+
+    const launchArgs = read(path.join(MOBILE_DIR, 'android/app/src/main/java/com/matmss/mobile/E2ELaunchArgs.kt'));
+    const body = launchArgs.slice(launchArgs.indexOf('fun launchOptions'));
+    const guard = body.indexOf('if (!BuildConfig.E2E_LAUNCH_ARGS || intent == null) return null');
+    expect(guard).toBeGreaterThan(-1);
+    expect(guard).toBeLessThan(body.indexOf('getStringExtra'));
+    expect(launchArgs).not.toMatch(/Log\.|println/);
+
+    const activity = read(path.join(MOBILE_DIR, 'android/app/src/main/java/com/matmss/mobile/MainActivity.kt'));
+    expect(activity).toContain('override fun getLaunchOptions(): Bundle? = E2ELaunchArgs.launchOptions(this@MainActivity.intent)');
+  });
+});
+
 describe('API URL', () => {
   it('falls back to the local backend', () => {
     expect(API_URL).toBe(process.env.EXPO_PUBLIC_API_URL || 'http://localhost:3333');

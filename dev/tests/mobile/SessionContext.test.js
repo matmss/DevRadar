@@ -3,6 +3,13 @@
 // (secure store, HTTP adapter, socket.io-client, system auth session).
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
+import { Platform, Settings } from 'react-native';
+
+// react-native's iOS Settings (read by an E2E build for its launch token) needs its native module.
+jest.mock('react-native/Libraries/Settings/NativeSettingsManager', () => ({
+  __esModule: true,
+  default: { getConstants: () => ({ settings: {} }), setValues: jest.fn(), deleteValues: jest.fn() },
+}));
 
 jest.mock('expo-secure-store', () => {
   const store = new Map();
@@ -73,10 +80,11 @@ function Probe() {
   return null;
 }
 
-async function launch() {
+/** @param {Record<string, unknown>} [launchProps] - the root component's initial props */
+async function launch(launchProps) {
   let renderer;
   await act(async () => {
-    renderer = TestRenderer.create(<SessionProvider><Probe /></SessionProvider>);
+    renderer = TestRenderer.create(<SessionProvider launchProps={launchProps}><Probe /></SessionProvider>);
   });
   return renderer;
 }
@@ -322,5 +330,146 @@ describe('SessionProvider', () => {
     expect(SecureStore.__store.has(TOKEN_KEY)).toBe(false);
     expect(fakeSocket.disconnect).toHaveBeenCalled();
     expect(fakeSocket.auth).toEqual({});
+  });
+});
+
+// E2E test builds only (src/services/e2eLaunchSession.js): a session token passed at launch is
+// stored through saveToken and the app starts signed in. Without EXPO_PUBLIC_E2E=1 (any release
+// build) the same launch is signed out and nothing is stored or requested.
+describe('SessionProvider with an E2E launch token', () => {
+  const LAUNCH_TOKEN = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMDAwMDAxIn0.ZTJlLWxhdW5jaA';
+  const originalFlag = process.env.EXPO_PUBLIC_E2E;
+  const originalOS = Platform.OS;
+  let renderer;
+  let logs;
+
+  beforeEach(() => {
+    SecureStore.__store.clear();
+    jest.clearAllMocks();
+    routes = {};
+    installBackend();
+    Platform.OS = 'android';
+    logs = ['log', 'info', 'warn', 'error', 'debug'].map((level) => jest.spyOn(console, level).mockImplementation(() => {}));
+  });
+  afterEach(async () => {
+    if (renderer) await act(async () => renderer.unmount());
+    renderer = null;
+    if (originalFlag === undefined) delete process.env.EXPO_PUBLIC_E2E;
+    else process.env.EXPO_PUBLIC_E2E = originalFlag;
+    Platform.OS = originalOS;
+    logs.forEach((spy) => spy.mockRestore());
+  });
+
+  /** Every console call so far, as text. */
+  function logged() {
+    return logs.flatMap((spy) => spy.mock.calls).map((args) => args.map(String).join(' ')).join('\n');
+  }
+
+  describe('without EXPO_PUBLIC_E2E=1', () => {
+    beforeEach(() => {
+      delete process.env.EXPO_PUBLIC_E2E;
+    });
+
+    it('ignores the launch token: signed out, nothing stored, no request', async () => {
+      routes['GET /auth/me'] = () => [200, USER];
+      renderer = await launch({ e2eSessionToken: LAUNCH_TOKEN });
+      expect(session.state).toEqual({ status: 'signedOut', user: null, notice: null });
+      expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
+      expect(SecureStore.__store.has(TOKEN_KEY)).toBe(false);
+      expect(getToken()).toBeNull();
+    });
+
+    it('keeps a stored session as it is', async () => {
+      SecureStore.__store.set(TOKEN_KEY, 'stored-token');
+      routes['GET /auth/me'] = (config) => [config.headers.Authorization === 'Bearer stored-token' ? 200 : 401, USER];
+      renderer = await launch({ e2eSessionToken: LAUNCH_TOKEN });
+      expect(session.state.status).toBe('signedIn');
+      expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
+      expect(SecureStore.__store.get(TOKEN_KEY)).toBe('stored-token');
+    });
+
+    it('ignores it on iOS too (never reads the launch arguments)', async () => {
+      Platform.OS = 'ios';
+      const settingsGet = jest.spyOn(Settings, 'get').mockReturnValue(LAUNCH_TOKEN);
+      try {
+        renderer = await launch();
+        expect(session.state.status).toBe('signedOut');
+        expect(settingsGet).not.toHaveBeenCalled();
+        expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
+      } finally {
+        settingsGet.mockRestore();
+      }
+    });
+  });
+
+  describe('with EXPO_PUBLIC_E2E=1', () => {
+    beforeEach(() => {
+      process.env.EXPO_PUBLIC_E2E = '1';
+    });
+
+    it('stores the launch token in secure storage and lands signed in', async () => {
+      routes['GET /auth/me'] = (config) => [config.headers.Authorization === `Bearer ${LAUNCH_TOKEN}` ? 200 : 401, USER];
+      renderer = await launch({ e2eSessionToken: LAUNCH_TOKEN });
+      expect(session.state).toEqual({ status: 'signedIn', user: USER, notice: null });
+      expect(SecureStore.setItemAsync).toHaveBeenCalledWith(TOKEN_KEY, LAUNCH_TOKEN, { keychainAccessible: 'WHEN_UNLOCKED_THIS_DEVICE_ONLY' });
+      expect(getToken()).toBe(LAUNCH_TOKEN);
+      expect(logged()).not.toContain(LAUNCH_TOKEN);
+    });
+
+    it('replaces a stored session', async () => {
+      SecureStore.__store.set(TOKEN_KEY, 'stored-token');
+      routes['GET /auth/me'] = (config) => [config.headers.Authorization === `Bearer ${LAUNCH_TOKEN}` ? 200 : 401, USER];
+      renderer = await launch({ e2eSessionToken: LAUNCH_TOKEN });
+      expect(session.state.status).toBe('signedIn');
+      expect(SecureStore.__store.get(TOKEN_KEY)).toBe(LAUNCH_TOKEN);
+    });
+
+    it('takes it from the launch arguments on iOS', async () => {
+      Platform.OS = 'ios';
+      const settingsGet = jest.spyOn(Settings, 'get').mockReturnValue(LAUNCH_TOKEN);
+      try {
+        routes['GET /auth/me'] = () => [200, USER];
+        renderer = await launch();
+        expect(session.state.status).toBe('signedIn');
+        expect(SecureStore.__store.get(TOKEN_KEY)).toBe(LAUNCH_TOKEN);
+      } finally {
+        settingsGet.mockRestore();
+      }
+    });
+
+    it('goes through the normal checks: a token the backend refuses ends on the sign-in screen and is forgotten', async () => {
+      routes['GET /auth/me'] = () => [401, { error: 'Invalid session token', code: 'token_invalid', details: [] }];
+      renderer = await launch({ e2eSessionToken: LAUNCH_TOKEN });
+      await flush();
+      expect(session.state).toEqual({ status: 'signedOut', user: null, notice: 'Sua sessão não é mais válida, entre novamente' });
+      expect(SecureStore.__store.has(TOKEN_KEY)).toBe(false);
+      expect(logged()).not.toContain(LAUNCH_TOKEN);
+    });
+
+    it('uses the launch token once: "Tentar novamente" after "Sair" does not sign back in', async () => {
+      routes['GET /auth/me'] = () => [0];
+      renderer = await launch({ e2eSessionToken: LAUNCH_TOKEN });
+      expect(session.state.status).toBe('unavailable');
+
+      await act(async () => session.signOut());
+      routes['GET /auth/me'] = () => [200, USER];
+      await act(async () => session.retry());
+      expect(session.state.status).toBe('signedOut');
+      expect(SecureStore.setItemAsync).toHaveBeenCalledTimes(1);
+    });
+
+    it('starts signed out when secure storage refuses the token, without logging it', async () => {
+      SecureStore.setItemAsync.mockImplementationOnce(async () => { throw new Error('Keystore unavailable'); });
+      renderer = await launch({ e2eSessionToken: LAUNCH_TOKEN });
+      expect(session.state.status).toBe('signedOut');
+      expect(logged()).toContain('Could not store the E2E launch session: Keystore unavailable');
+      expect(logged()).not.toContain(LAUNCH_TOKEN);
+    });
+
+    it('ignores a value that is no token', async () => {
+      renderer = await launch({ e2eSessionToken: 'not a token' });
+      expect(session.state.status).toBe('signedOut');
+      expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
+    });
   });
 });

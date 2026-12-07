@@ -1,0 +1,30 @@
+appId: com.matmss.mobile
+---
+# Reusable subflow (not run on its own: `maestro test maestro/` only runs the top-level files).
+# Launches a fresh install of the E2E build signed in as the E2E test user: the session token
+# minted by scripts/maestro.js (MAESTRO_E2E_SESSION_TOKEN) goes to the app as a launch argument,
+# which only a build made with EXPO_PUBLIC_E2E=1 reads (dev/mobile/src/services/e2eLaunchSession.js).
+# The device is put at the test location first (Sao Paulo, e2e/support/e2e-config.js).
+# Env: LOCATION_PERMISSION allow (default) | deny.
+- setLocation:
+    latitude: -23.5505
+    longitude: -46.6333
+- launchApp:
+    clearState: true
+    permissions:
+      location: ${LOCATION_PERMISSION || 'allow'}
+    arguments:
+      e2eSessionToken: ${MAESTRO_E2E_SESSION_TOKEN}
+# On a loaded host, Android's own ANR dialog ("<process> isn't responding") can show over the app
+# during boot (BUG-009, infra timing); "Wait" lets the system recover instead of failing the run.
+- runFlow:
+    when:
+      visible: "Wait"
+    commands:
+      - tapOn: "Wait"
+# Signed in, on the map screen ("Sair" in the header). A debug build waits for Metro's bundle
+# first. With LOCATION_PERMISSION deny the map asks for the permission, and while that system
+# dialog is up the app's own window is not in the accessibility tree: the calling flow answers it.
+- extendedWaitUntil:
+    visible: "(Sair|Don.t allow|Allow only while using the app|While using the app)"
+    timeout: 120000

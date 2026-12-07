@@ -1,38 +1,34 @@
 appId: com.matmss.mobile
 ---
-# Covers: map-search.feature "Location permission denied" (@edge)
-# Since auth slice 4 the map (which asks for location) is only shown signed in, so this flow
-# signs in first through subflows/sign-in-with-github.yaml (real GitHub; see that file).
-- launchApp:
-    clearState: true
-# On this host, boot-time resource contention occasionally trips Android's own ANR
-# dialog ("<process> isn't responding") on top of the app (BUG-009, infra timing, not
-# an app defect) - "Wait" lets the system recover instead of failing the run outright.
+# Covers: map-search.feature "Location permission denied" (@edge). Launches signed in with the
+# location permission revoked; the map asks, the flow answers "Don't allow", and the app explains
+# instead of crashing or showing a blank map.
+- runFlow:
+    file: subflows/launch-signed-in.yaml
+    env:
+      LOCATION_PERMISSION: deny
+# The system dialog, if Android shows one (text selectors are regexes; the apostrophe varies).
 - runFlow:
     when:
-      visible: "Wait"
+      visible: "Don.t allow"
     commands:
-      - tapOn: "Wait"
-- runFlow: subflows/sign-in-with-github.yaml
-# A `when: visible:` check here races the dialog's appearance and can skip the tap if
-# it fires too early - wait for it explicitly instead (see 01-launch-and-map.yaml).
-- extendedWaitUntil:
-    visible: "Don’t allow"
-    timeout: 15000
-- tapOn: "Don’t allow"
+      - tapOn: "Don.t allow"
 - runFlow:
     when:
       visible: "Wait"
     commands:
       - tapOn: "Wait"
 - extendedWaitUntil:
-    visible: "DevRadar"
-    timeout: 20000
+    visible:
+      id: "location-error"
+    timeout: 30000
+- assertVisible: "DevRadar"
+- assertVisible: "Sair"
 - assertNotVisible: "has stopped" # generic Android crash-dialog text; adjust per OS under test
-# The map screen explains why there is no map, with a retry (dev/mobile/src/pages/Main.js).
-# A first "Don't allow" on Android leaves canAskAgain true, so this is the "Permita" message. A
+# A first "Don't allow" on Android leaves canAskAgain true: the "Permita" message with a retry. A
 # permanent denial (iOS after the first one, Android "Don't ask again") shows "A localização está
-# bloqueada..." with "Abrir configurações" (id open-settings) instead; manual, see TC-021.
-- assertVisible: "Permita o acesso à localização.*"
+# bloqueada..." with "Abrir configurações" (id open-settings) as well; manual, see TC-021.
 - assertVisible:
     id: "location-retry-button"
+- assertNotVisible:
+    id: "map-view"

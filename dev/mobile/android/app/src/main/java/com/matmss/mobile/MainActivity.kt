@@ -37,7 +37,11 @@ class MainActivity : ReactActivity() {
               this,
               mainComponentName,
               fabricEnabled
-          ){})
+          ){
+            // E2E test builds only: hands the session token launch argument to the root
+            // component's props (null in any APK built without EXPO_PUBLIC_E2E=1). See E2ELaunchArgs.
+            override fun getLaunchOptions(): Bundle? = E2ELaunchArgs.launchOptions(this@MainActivity.intent)
+          })
   }
 
   /**

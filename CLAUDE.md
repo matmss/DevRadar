@@ -60,7 +60,20 @@ npm start                # expo start
 npm test                 # Jest unit tests in dev/tests/mobile/ (run on every PR, pr.yml `mobile-unit`)
 npm run android / ios / web
 ```
-`dev/mobile/android` was generated via `expo prebuild` (Expo SDK 57) and is checked in.
+`dev/mobile/android` was generated via `expo prebuild` (Expo SDK 57) and is checked in, plus hand
+edits a prebuild drops: the Detox wiring (`app/build.gradle`, `build.gradle`,
+`app/src/androidTest/.../DetoxTest.java`) and the E2E launch argument (`MainActivity.kt`,
+`E2ELaunchArgs.kt`, the `E2E_LAUNCH_ARGS` buildConfigField); `dev/tests/mobile/config.test.js`
+checks the latter.
+
+**Mobile E2E sign-in (test builds only).** A build made with `EXPO_PUBLIC_E2E=1` (in the
+environment of Gradle/Xcode and Metro, never in a `dev/mobile/.env*` file) takes a session token
+from the launch argument `e2eSessionToken` (Detox `launchArgs`, Maestro `launchApp: arguments`) and
+stores it with `saveToken` before restoring the session (`src/services/e2eLaunchSession.js`;
+Android via `MainActivity` initial props, iOS via `Settings`/NSUserDefaults). Without the flag the
+hook is inert (Expo inlines the variable; the Android side reads no extra). The token is never
+logged. How to run: `qa/mobile-tests/README.md` (`npm run metro:e2e`, `npm run build:android`,
+`npm run test:android` / `npm run maestro`).
 
 ### QA (`qa/` — separate npm workspace, install here too)
 ```bash
@@ -372,7 +385,10 @@ rather than a single cross-language framework:
   BUG-009 the Detox run currently times out on `device.launchApp` (suspected host resource
   contention, not a real app defect) — treat Detox failures as environment-suspect until
   re-verified on an uncontended machine. `maestro/*.yaml` are black-box fallback flows that
-  work without a Detox toolchain and match by visible text/testID.
+  work without a Detox toolchain and match by visible text/testID. Both start the app signed in
+  (E2E build, above) against `e2e/support/e2e-backend.js`: the web harness's
+  `backend-server.js` + `auth-fixtures.js` reused on `127.0.0.1:3335` (app: `10.0.2.2:3335` on the
+  Android emulator) with a per-run JWT secret and a harness-only `POST /__test__/session`.
 - Backend/web `.feature` files carry `@smoke` / `@regression` / `@edge` / `@P1`/`@P2` tags
   (see `qa/docs/04-qa-process.md` for the full convention) — use `--tags`/`--grep` to filter,
   as shown above.

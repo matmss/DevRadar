@@ -1,0 +1,98 @@
+// src/services/e2eLaunchSession.js: the session token an E2E run passes at launch is read only in a
+// build made with EXPO_PUBLIC_E2E=1. Babel inlines the variable into production bundles; under Jest
+// it is read from process.env at call time, so each test sets it.
+import { Platform, Settings } from 'react-native';
+
+// react-native's iOS Settings needs its native module, which Jest has not.
+jest.mock('react-native/Libraries/Settings/NativeSettingsManager', () => ({
+  __esModule: true,
+  default: { getConstants: () => ({ settings: {} }), setValues: jest.fn(), deleteValues: jest.fn() },
+}));
+
+const { readE2ELaunchToken, E2E_TOKEN_ARG } = require('../../../mobile/src/services/e2eLaunchSession');
+
+// A compact JWS shape (the backend's real tokens are HS256 JWTs).
+const TOKEN = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI4MTA0MzgifQ.c2lnbmF0dXJl';
+
+describe('readE2ELaunchToken', () => {
+  const originalFlag = process.env.EXPO_PUBLIC_E2E;
+  const originalOS = Platform.OS;
+  let settingsGet;
+
+  beforeEach(() => {
+    settingsGet = jest.spyOn(Settings, 'get').mockReturnValue(TOKEN);
+  });
+  afterEach(() => {
+    if (originalFlag === undefined) delete process.env.EXPO_PUBLIC_E2E;
+    else process.env.EXPO_PUBLIC_E2E = originalFlag;
+    Platform.OS = originalOS;
+    settingsGet.mockRestore();
+  });
+
+  it('reads the "e2eSessionToken" launch argument', () => {
+    expect(E2E_TOKEN_ARG).toBe('e2eSessionToken');
+  });
+
+  describe('without EXPO_PUBLIC_E2E=1 (every release build)', () => {
+    // Anything but exactly "1" is off: unset, empty, "0", "true", " 1".
+    it.each([[undefined], [''], ['0'], ['true'], [' 1'], ['1 ']])('is inert with EXPO_PUBLIC_E2E=%p', (flag) => {
+      if (flag === undefined) delete process.env.EXPO_PUBLIC_E2E;
+      else process.env.EXPO_PUBLIC_E2E = flag;
+
+      Platform.OS = 'android';
+      const props = { [E2E_TOKEN_ARG]: TOKEN };
+      const reads = jest.fn(() => TOKEN);
+      Object.defineProperty(props, 'e2eSessionToken', { get: reads, enumerable: true });
+      expect(readE2ELaunchToken(props)).toBeNull();
+      expect(reads).not.toHaveBeenCalled();
+
+      Platform.OS = 'ios';
+      expect(readE2ELaunchToken({})).toBeNull();
+      expect(settingsGet).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('with EXPO_PUBLIC_E2E=1 (an E2E test build)', () => {
+    beforeEach(() => {
+      process.env.EXPO_PUBLIC_E2E = '1';
+    });
+
+    it('takes the token from the root component props on Android', () => {
+      Platform.OS = 'android';
+      expect(readE2ELaunchToken({ [E2E_TOKEN_ARG]: TOKEN })).toBe(TOKEN);
+      expect(settingsGet).not.toHaveBeenCalled();
+    });
+
+    it('takes the token from the launch arguments (NSUserDefaults) on iOS, never from props', () => {
+      Platform.OS = 'ios';
+      settingsGet.mockReturnValue(TOKEN);
+      expect(readE2ELaunchToken({ [E2E_TOKEN_ARG]: 'eyJ.from.props' })).toBe(TOKEN);
+      expect(settingsGet).toHaveBeenCalledWith(E2E_TOKEN_ARG);
+    });
+
+    it('is null when no token was passed', () => {
+      Platform.OS = 'android';
+      expect(readE2ELaunchToken(undefined)).toBeNull();
+      expect(readE2ELaunchToken(null)).toBeNull();
+      expect(readE2ELaunchToken({})).toBeNull();
+      Platform.OS = 'ios';
+      settingsGet.mockReturnValue(null);
+      expect(readE2ELaunchToken({})).toBeNull();
+    });
+
+    it.each([
+      ['a number', 42],
+      ['an object', { token: TOKEN }],
+      ['an empty string', ''],
+      ['two segments', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI4MTA0MzgifQ'],
+      ['four segments', `${TOKEN}.x`],
+      ['whitespace around it', ` ${TOKEN}`],
+      ['a line break', `${TOKEN}\n`],
+      ['non-base64url characters', 'eyJ+.eyJ/.sig='],
+      ['more than 2048 characters', `${TOKEN}${'a'.repeat(2048)}`],
+    ])('ignores %s', (label, value) => {
+      Platform.OS = 'android';
+      expect(readE2ELaunchToken({ [E2E_TOKEN_ARG]: value })).toBeNull();
+    });
+  });
+});

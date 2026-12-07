@@ -9,7 +9,9 @@
     "test:ios": "detox test --configuration ios.sim.debug",
     "test:android": "detox test --configuration android.emu.debug",
     "test:ci": "detox test --configuration android.emu.debug --headless --record-logs all --artifacts-location ../reports/mobile",
-    "maestro": "maestro test maestro/",
+    "metro:e2e": "node scripts/metro-e2e.js android",
+    "metro:e2e:ios": "node scripts/metro-e2e.js ios",
+    "maestro": "node scripts/maestro.js",
     "unit": "../../dev/mobile/node_modules/.bin/jest --config unit/jest.config.js"
   },
   "devDependencies": {

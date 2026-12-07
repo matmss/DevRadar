@@ -1,20 +1,28 @@
 Feature: Search and view developers on the map
 
-  # Since auth slice 4 (dev/docs/03-auth-spec.md, US-7) the map is only shown with a session:
-  # a fresh install shows the "Entrar com GitHub" screen, and GET /search, POST /devs and the
-  # socket need a session token. These scenarios therefore need a signed-in app first; the
-  # Detox steps do not sign in yet (Detox is blocked by BUG-009). The Maestro flows sign in
-  # through maestro/subflows/sign-in-with-github.yaml.
+  # The map is only shown with a session (auth slice 4, US-7). These scenarios start the app
+  # already signed in: an E2E build (EXPO_PUBLIC_E2E=1) takes a session token minted for the E2E
+  # backend from its launch arguments (dev/mobile/src/services/e2eLaunchSession.js). The E2E
+  # backend is the real backend with an ephemeral MongoDB (e2e/support/e2e-backend.js). The device
+  # is at -23.5505, -46.6333; "nearby" developers are seeded about 1.5 km away.
+
+  @smoke @P1
+  Scenario: Without a session token the app shows the sign-in screen
+    Given the app is launched without a session token
+    Then the sign-in screen should show "Entrar com GitHub"
+    And the map should not be shown
 
   @smoke @P2
   Scenario: App centers the map on the current device location
     Given location permission is granted
-    When the app launches
+    When the app launches signed in
     Then the map should be centered on the device's current coordinates
+    And the signed-in user's GitHub login should be shown
 
   @smoke @P1
   Scenario: Searching by tech shows matching nearby developers as markers
     Given developers matching "ReactJS" exist within 10km
+    And the app is signed in on the map
     When I enter "ReactJS" in the search field and tap search
     Then markers for the matching developers should appear on the map
 
@@ -40,5 +48,6 @@ Feature: Search and view developers on the map
   @edge @P2
   Scenario: Location permission denied
     Given location permission is denied
-    When the app launches
+    When the app launches signed in
     Then the app should not crash
+    And the app should explain that location is needed, with a retry

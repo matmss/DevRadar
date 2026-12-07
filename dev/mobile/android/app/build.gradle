@@ -98,6 +98,10 @@ android {
         testBuildType System.getProperty('testBuildType', 'debug')
 
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
+        // E2E test builds only (qa/mobile-tests): true only when the build runs with
+        // EXPO_PUBLIC_E2E=1, then MainActivity hands the "e2eSessionToken" launch argument to the
+        // app (E2ELaunchArgs.kt). False in every other build, release builds included.
+        buildConfigField "boolean", "E2E_LAUNCH_ARGS", (providers.environmentVariable('EXPO_PUBLIC_E2E').getOrElse('') == '1') ? 'true' : 'false'
     }
     signingConfigs {
         debug {
