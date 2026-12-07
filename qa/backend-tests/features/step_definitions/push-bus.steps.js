@@ -55,6 +55,8 @@ function busCollectionOf(world, name) {
 After(function () {
   for (const [collection, method] of this.busStubs || []) delete collection[method];
   this.busStubs = [];
+  for (const wake of this.busDelayWakers || []) wake();
+  this.busDelayWakers = [];
   if (this.releaseHeldBusEvent) this.releaseHeldBusEvent();
 });
 
@@ -210,12 +212,20 @@ Then('the last event client {string} received should list the techs {string}', f
 
 // --- Bus writes -------------------------------------------------------------------------------
 
+// The delay ends early when the scenario ends (After): otherwise a delay longer than the rest of
+// the scenario writes this scenario's event to the shared bus during the NEXT scenario, whose
+// instances then deliver it (seen as a stray dev-updated in mi-pr3-review.feature QA-MI3-8 run
+// after QA-MI3-7). Woken in After, the write lands before the next scenario's start markers.
 Given('the next bus write of instance {string} takes {int} ms', function (name, ms) {
+  const world = this;
   let delayed = false;
   stubBusMethod(this, name, 'insertMany', async function slow(real, ...args) {
     if (!delayed) {
       delayed = true;
-      await sleep(ms);
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, ms);
+        world.busDelayWakers = [...(world.busDelayWakers || []), () => { clearTimeout(timer); resolve(); }];
+      });
     }
     return real(...args);
   });

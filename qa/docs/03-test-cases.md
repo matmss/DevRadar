@@ -298,9 +298,29 @@ Legend: **P** = Priority (P1 highest), **Type** = Functional / Regression / Inte
   - One-time code (inverted by PR1): a code issued by A is redeemed on B (200, session token for the user), and then 400 `code_invalid` on A.
   - Rate limits (inverted by PR1): with a sign-in limit of 2, two starts on A then one on B is 429 `rate_limited`.
   - Sockets (inverted by PR2): a watcher on each instance; each instance lists exactly its own socket, before and after a registration on A, which pushes `new-dev` to A's watcher and, through the push bus, to B's (TC-040).
-  - Write queues: A's `DELETE /devs/me` held at the database leaves 1 account queued on A and 0 on B; the same account's `DELETE` on B answers 204 meanwhile; released, A's answers 404 `dev_not_found` and A's queue is empty.
+  - Write lock (inverted by PR3): A's `DELETE /devs/me` held at the database leaves 1 account queued on A and 0 on B, and A holds the account's lease; the same account's `DELETE` on B is still waiting after 500 ms (queued on B, no lease); released, A's answers 204, then B's 404 `dev_not_found`; both queues are empty and no lease is stored (TC-041).
   - Later phases invert these on purpose: PR1 (state, codes, rate limits in MongoDB) inverted the first three, PR2 (cross-instance push) the push to B's watcher, PR3 (per-account lease lock) makes B's delete wait for A's.
 - **Automated:** `qa/backend-tests/features/multi-instance.feature` (`@multi-instance @regression`, 5 scenarios).
+
+## TC-041 — One account's writes are serialized across instances (multi-instance PR3)
+- **Requirement:** US-4 write ordering (QA-AUTH5 hardening 1: one account's database writes and their live events in one order), US-8 / Q10 displacements, FR-4 live pushes. Design in `dev/docs/00-architecture.md` "Account leases".
+- **Type:** Integration / Regression | **P1** (P2/P3 for lifecycle and hand-edited data)
+- **Preconditions:** As TC-038; scenarios that need short lease times build "A" and "B" with `startTestInstance(world, { accountLeases: { leaseMs, renewMs, acquireTimeoutMs } })` (or `publishWaitMs`). Leases (`account_leases`) are emptied before every scenario.
+- **Steps / expected result:**
+  - Different accounts: while gaearon's delete is held on A, alice's update and delete on B answer 200 / 204 within 1 s.
+  - Busy: a lease held elsewhere for 60 s, a wait of 300 ms: `PUT` on A, `DELETE` and `POST` on B answer 503 `profile_busy` with `Retry-After: 1`; the lease still has the other owner; neither instance lists a lease. Sign-in meanwhile still answers 200 with a token (one "Could not refresh the developer login at sign-in" line).
+  - MongoDB error on acquire: 500 `internal_error`, no `Retry-After`, tried once, the log names `account_leases acquire failed` and neither the key nor the account id; no lease left; the next update answers 200. Sign-in with a failing acquire still answers 200 (one log line).
+  - Takeover: a lease expired 1 s ago (crashed holder), a lease valid for 30 s after "31 seconds pass" (expiry by MongoDB's clock, aged by `ageSharedState`), and a hand-edited lease whose `expiresAt` is a BSON Timestamp or a string are taken over (200; no lease left).
+  - Renew: lease 600 ms renewed every 100 ms; a delete held on A for 1.5 s keeps one owner and an expiry ahead of MongoDB's now, renewed; B's delete keeps waiting, then answers 404 after A's 204.
+  - Lost lease: another owner takes over A's lease while A's delete is held: one warning "lost the lease of github_id", A's delete still answers 204, the lease still belongs to the other owner, no log line holds the dev's data or a token.
+  - Displacement across instances: B holds alice-old's update at the database; alice's registration on A (whose login alice-old's dev shows, older read) is still waiting after 500 ms, then both answer 200, alice shows "alice" and alice-old's dev is displaced (`_stale_`).
+  - Login swap on two instances at once (each needs both accounts' leases; the first two leases taken wait 300 ms for each other): both updates answer 200 within 4 s, no lease left (with leases taken "own key first" they deadlock until 503).
+  - Event order: with A's bus write delayed 500 ms, a `PUT` on A then a `DELETE` on B reach a watcher on a third instance C as `new-dev, dev-updated, dev-deleted`. With a 3 s bus write and a publish wait of 200 ms the update answers within 500 ms, then one "were not on the bus after 200 ms" line is logged and the lease is released.
+  - Close: closing A while it holds a lease leaves no lease (none listed, none stored), A refuses new leases (`ProfileBusyError`), B's delete answers 204. `unit/accountLeasesClose.test.js`: after `context.close()` no lease and no timer is left and the process exits on its own.
+  - Stored shape: `_id` (`github_id:<id>`), `owner` (32 hex characters, null once released) and `expiresAt` (at most 15 s after MongoDB's now even with the instance clock 1 h ahead), plus optionally `lastEvent` `{ origin, id, at }` (the watermark) and `waiter`/`waiterAt`; nothing else; TTL index on `expiresAt`. "No account lease should be stored" means none is held (a released lease stays, free, as the watermark).
+  - QA review (QA-MI3-1..6, `mi-pr3-review.feature`): a watcher on B gets `new-dev, dev-updated, dev-deleted` when A's update reaches B's tailer late and B deletes meanwhile (watermark fence); 4 updates queued behind a busy lease (500 ms budget) all answer 503 within 1.2 s, and a sign-in queued behind 2 of them answers 200 within 1.2 s (budget from arrival); a lease dated 1 h past a lease length (mongod clock step back) or hand-edited to 2999 blocks for one lease length at most (clamp); with a 3 s bus write an update answers within 500 ms (answer before release); B's update arriving during a stream of A's updates every 120 ms (150 ms writes) answers 200 within 1.5 s (waiter reservation); a sign-in with the lease held elsewhere answers within 2 s (1 s refresh budget). Re-check at 687e6d5 (QA-MI3-7..9): with a 3 s bus write, 2 concurrent updates of one account on one instance both answer 200 within 800 ms (lease carried over); with B's tailer held 2.5 s (past the 2 s watermark wait), B's watcher never gets `dev-updated` after `dev-deleted` (the late event is superseded); a free lease whose waiter registration is dated 1 h ahead of MongoDB's clock or hand-edited to 2999 is taken (200).
+  - Unit (`unit/accountLeases.test.js`, an in-memory collection; `unit/keyedQueue.test.js`): option checks, bounded wait with backoff, release by owner, sorted multi-key order and release of the first key on a timeout of the second, E11000 is contention, a driver error is a `SharedStateError` without key, release/renew/max-hold/lost/publish-wait log lines (account id only), publishes awaited also when the task fails, `close()` bounded and idempotent; the queue runs every task under `hold` with sorted keys and a failing `hold` rejects only its caller.
+- **Automated:** `qa/backend-tests/features/account-lease.feature` (`@multi-instance`, 17 scenarios), QA's `mi-pr3-review.feature` (`@mi-pr3-review`, 12 scenarios), the inverted queue scenario of `multi-instance.feature`, `unit/accountLeases.test.js` (watermark fence, budget from arrival, answer before release, carry-over, superseded accounts), `unit/accountLeasesClose.test.js`, `unit/keyedQueue.test.js`.
 
 ## TC-040 — Live pushes reach the sockets of every instance (multi-instance PR2)
 - **Requirement:** FR-4.2, FR-4.3 (live pushes to nearby, tech-matching subscribers), US-4 write ordering, Q4 (dev-updated follows the new position and techs). Bus design in `dev/docs/00-architecture.md` "Live push bus".
@@ -396,14 +416,14 @@ Legend: **P** = Priority (P1 highest), **Type** = Functional / Regression / Inte
 |---|---|
 | FR-1 | TC-001, TC-002, TC-003, TC-004, TC-011, TC-012, TC-013, TC-031, TC-032, TC-037 |
 | US-3 (auth) | TC-001, TC-002, TC-011, TC-012, TC-025 |
-| US-4 (auth) | TC-031, TC-032, TC-033, TC-037, TC-038, TC-039, TC-040 |
+| US-4 (auth) | TC-031, TC-032, TC-033, TC-037, TC-038, TC-039, TC-040, TC-041 |
 | US-6 (auth) | TC-015, TC-016, TC-023, TC-024, TC-025, TC-026, TC-029, TC-033 |
 | US-5 (auth) | TC-027, TC-028 |
 | US-7 (auth) | TC-019, TC-030, TC-034 |
-| US-8, Q10 (auth) | TC-002, TC-031, TC-032, TC-034, TC-035, TC-036 |
+| US-8, Q10 (auth) | TC-002, TC-031, TC-032, TC-034, TC-035, TC-036, TC-041 |
 | FR-2 | TC-007, TC-027 |
 | FR-3 | TC-008, TC-009, TC-010, TC-027 |
-| FR-4 | TC-004, TC-005, TC-006, TC-019, TC-028, TC-031, TC-032, TC-038, TC-040 |
+| FR-4 | TC-004, TC-005, TC-006, TC-019, TC-028, TC-031, TC-032, TC-038, TC-040, TC-041 |
 | FR-5 | TC-014, TC-015, TC-016, TC-029, TC-033, TC-037 |
 | FR-6 | TC-017, TC-018, TC-019, TC-020, TC-021, TC-030, TC-037 |
 | FR-7 | TC-012, TC-034, TC-035, TC-036 |

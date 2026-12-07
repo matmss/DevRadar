@@ -80,6 +80,92 @@ describe('createKeyedQueue', () => {
     expect(queue.size()).toBe(0);
   });
 
+  // Multi-instance PR3: `hold` (the account leases) runs each task once the queue holds its keys.
+  it('runs every task under `hold`, with its keys sorted, only once the queue holds them', async () => {
+    const holds = [];
+    const queue = createKeyedQueue({
+      hold: (keys, task, options) => {
+        holds.push(keys);
+        expect(typeof options.arrivedAt).toBe('number');
+        const result = Promise.resolve().then(task);
+        return { result, settled: result.then(() => {}, () => {}) };
+      },
+    });
+    const log = [];
+    const first = queue.run('b', async () => { await sleep(20); log.push('first'); });
+    const both = queue.runAll(['b', 'a', 'b'], async () => { log.push('both'); return 'done'; });
+    await expect(both).resolves.toBe('done');
+    await first;
+    expect(log).toEqual(['first', 'both']);
+    expect(holds).toEqual([['b'], ['a', 'b']]);
+  });
+
+  it('a failing `hold` rejects its own caller only; the next task for the key still runs', async () => {
+    let refuse = true;
+    const queue = createKeyedQueue({
+      hold: (keys, task) => {
+        const result = refuse ? Promise.reject(new Error('lease busy')) : Promise.resolve().then(task);
+        refuse = false;
+        return { result, settled: result.then(() => {}, () => {}) };
+      },
+    });
+    let ran = false;
+    const refused = queue.run('gaearon', async () => { ran = true; });
+    const next = queue.run('gaearon', async () => 'ran');
+    await expect(refused).rejects.toThrow('lease busy');
+    expect(ran).toBe(false);
+    await expect(next).resolves.toBe('ran');
+    await sleep(0);
+    expect(queue.size()).toBe(0);
+  });
+
+  // QA-MI3-4: the caller is answered when its task settles; the key goes to the next task only
+  // when `settled` (the lease released).
+  it('answers the caller at once but keeps the key until the hold has settled', async () => {
+    let finish;
+    const queue = createKeyedQueue({
+      hold: (keys, task) => {
+        const result = Promise.resolve().then(task);
+        return { result, settled: new Promise((resolve) => { finish = resolve; }) };
+      },
+    });
+    const log = [];
+    await expect(queue.run('gaearon', async () => 'first')).resolves.toBe('first');
+    const second = queue.run('gaearon', async () => { log.push('second'); });
+    await sleep(10);
+    expect(log).toEqual([]);
+    expect(queue.size()).toBe(1);
+    const firstFinish = finish;
+    firstFinish();
+    await sleep(0);
+    expect(log).toEqual(['second']);
+    finish();
+    await second;
+  });
+
+  it('passes the arrival time of the call to hold, also for a task that waited in the queue', async () => {
+    const arrivals = [];
+    const queue = createKeyedQueue({
+      hold: (keys, task, options) => {
+        arrivals.push(options.arrivedAt);
+        const result = Promise.resolve().then(task);
+        return { result, settled: result.then(() => {}, () => {}) };
+      },
+    });
+    const { performance } = require('perf_hooks');
+    const before = performance.now();
+    const first = queue.run('k', () => sleep(40));
+    const second = queue.run('k', async () => {});
+    await Promise.all([first, second]);
+    expect(arrivals).toHaveLength(2);
+    expect(arrivals[1] - before).toBeLessThan(20); // when it was called, not when it ran
+    const given = await new Promise((resolve) => {
+      createKeyedQueue({ hold: (keys, task, options) => { resolve(options); return { result: Promise.resolve(), settled: Promise.resolve() }; } })
+        .runAll(['a', 'b'], async () => {}, { arrivedAt: 42, acquireTimeoutMs: 7 });
+    });
+    expect(given).toEqual({ arrivedAt: 42, acquireTimeoutMs: 7 });
+  });
+
   it('keeps a key while a task queued after the first is still pending', async () => {
     const queue = createKeyedQueue();
     const first = queue.run('gaearon', () => sleep(5));

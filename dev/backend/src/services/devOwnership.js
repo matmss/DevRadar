@@ -44,20 +44,28 @@
 // Nothing is migrated at deploy time: legacy devs are only touched by their owner's write or a
 // displacement.
 //
-// Concurrency: every write runs in the per-account queue of each account whose dev it touches
-// (utils/keyedQueue.js, keyed by github_id), together with its socket announcement, so the live
-// events follow the database order. The queue and the announcer are the server instance's
-// (serverContext.js, handed in through createDevOwnership). The announcer's events reach every
-// instance through the push bus in this order (multi-instance PR2); the queue is per server
-// instance, a shared (cross-instance) lock arrives in PR3. Taking a login (inLoginOrder) may touch the holder's dev, so
-// it looks the holder up first and holds both accounts' keys, taken in sorted order: no two
-// tasks can wait for each other, so swaps cannot deadlock. Under the keys it re-checks the
-// holder and starts over (at most three times) if it changed. Legacy devs have no account key;
-// their claim and their displacement are conditional updates that exclude each other.
-// A write that runs out of attempts (resolveOwnDev's claim loop or inLoginOrder) throws
+// Concurrency: every write runs under the per-account lock of each account whose dev it touches
+// (keyed by github_id), together with its socket announcement, so the live events follow the
+// database order. The lock is the server instance's `writesByAccount` (serverContext.js, handed in
+// through createDevOwnership): a local FIFO queue (utils/keyedQueue.js) and, under it, a lease per
+// account in MongoDB (utils/accountLeases.js, multi-instance PR3), so one account's writes are
+// serialized across every instance too (in arrival order within an instance, not across
+// instances). The lease is released only after the bus publishes made under it settled, so the
+// announcer's events reach every instance (push bus, PR2) in the account's database order. Taking
+// a login (inLoginOrder) may touch the holder's dev, so it looks the holder up first and holds
+// both accounts' keys, taken in sorted order (the local keys, then the leases in the same order):
+// no two tasks, on one instance or on several, can wait for each other, so swaps cannot deadlock.
+// Under the keys it re-checks the holder and starts over (at most three times) if it changed.
+// Legacy devs have no account key; their claim and their displacement are conditional updates
+// that exclude each other. The operator CLI (scripts/legacy-devs.js) takes no lock: its writes are
+// conditional single-document updates too, so they exclude the API's the same way.
+// A write that runs out of attempts (resolveOwnDev's claim loop or inLoginOrder), or whose account
+// lease stays held elsewhere for the bounded wait (accountLeases.js, 5 s from the request's
+// arrival; 1 s for the best-effort sign-in refresh), throws
 // ProfileBusyError, which the error handler answers 503 profile_busy (Retry-After: 1): the
 // caller's own profile is unchanged and a retry can succeed. Displacements of older holders done
-// in earlier rounds stay, and were pushed.
+// in earlier rounds stay, and were pushed. A MongoDB error taking a lease is a SharedStateError
+// (500 internal_error, fail closed).
 //
 // Stored values (QA-PB-1): every conditional write matches the dev by the values STORED in it
 // (read with the driver and kept in storedDocs), never by what Mongoose made of them. Mongoose
@@ -67,6 +75,7 @@
 // the driver instead (writeStored). A miss on a document that has not changed since it was read
 // and that the filter does not match is not contention: it is a plain error (500, naming the
 // stored _id), never "busy, try again".
+const { performance } = require('perf_hooks');
 const mongoose = require('mongoose');
 const Dev = require('../models/Dev');
 const { hydrateStored } = require('../models/utils/hydrateStored');
@@ -559,7 +568,8 @@ function deleteOwnDev(dev, user) {
   return deleteStored(ownedBy(dev, user));
 }
 
-// The server instance's write queue (serverContext.js `writesByAccount`, utils/keyedQueue.js).
+// The server instance's write lock (serverContext.js `writesByAccount`): utils/keyedQueue.js, whose
+// `hold` takes the account leases (utils/accountLeases.js).
 /** @typedef {ReturnType<typeof import('../utils/keyedQueue').createKeyedQueue>} WriteQueue */
 
 /** @param {number} githubId @returns {string} */
@@ -612,19 +622,25 @@ function sameStoredId(a, b) {
 /**
  * Runs `task(holder)` for a write that may take the account's login: holding the account's key
  * and, if another account's dev shows the login (`holder`), that account's key too, taken in
- * sorted order (keyedQueue.runAll). Under the keys the holder is looked up again; if it changed,
- * or the task returns RETRY, everything starts over (at most MAX_ATTEMPTS times); a task that
- * returns DISPLACED starts over without using up an attempt (at most MAX_ROUNDS rounds in all).
+ * sorted order (keyedQueue.runAll; then their leases, in the same order). Under the keys the
+ * holder is looked up again; if it changed, or the task returns RETRY, everything starts over (at
+ * most MAX_ATTEMPTS times); a task that returns DISPLACED starts over without using up an attempt
+ * (at most MAX_ROUNDS rounds in all).
  * @template T
  * @param {WriteQueue} writesByAccount
  * @param {AccountIdentity} user
  * @param {(holder: object | null) => Promise<T | typeof RETRY | typeof DISPLACED>} task -
  *   `holder`: the dev showing the user's login now (any owner, possibly the user's own, or
  *   legacy), or null
+ * @param {{ acquireTimeoutMs?: number }} [options] - a lease wait budget instead of the default
+ *   (the sign-in refresh: a short one, QA-MI3-6). Every round shares one budget, counted from this
+ *   call (QA-MI3-2).
  * @returns {Promise<T>}
- * @throws {ProfileBusyError} after MAX_ATTEMPTS lost races or MAX_ROUNDS rounds
+ * @throws {ProfileBusyError} after MAX_ATTEMPTS lost races or MAX_ROUNDS rounds, or when a lease
+ *   stays held elsewhere (not a round: it ends the call)
  */
-async function inLoginOrder(writesByAccount, user, task) {
+async function inLoginOrder(writesByAccount, user, task, options = {}) {
+  const arrivedAt = performance.now();
   let attempts = 0;
   for (let round = 0; round < MAX_ROUNDS && attempts < MAX_ATTEMPTS; round += 1) {
     const expected = await findDevByLogin(user.github_username);
@@ -636,7 +652,7 @@ async function inLoginOrder(writesByAccount, user, task) {
       const holder = await findDevByLogin(user.github_username);
       if (!sameHolder(holder, expected)) return RETRY;
       return task(holder);
-    });
+    }, { ...options, arrivedAt });
     if (outcome === RETRY) attempts += 1;
     else if (outcome !== DISPLACED) return outcome;
   }
@@ -711,12 +727,15 @@ async function displaceStaleHolder(events, user, holder, own) {
  * `login_read_at`): displace any other dev that still shows this login with an older state, then
  * refresh the account's own dev to it. Legacy devs are not claimed here (only on their owner's
  * first write), and only displaced if the account owns a dev or they are guarded against it.
- * Best effort: a failure is logged and never fails the sign-in.
- * @param {{ writesByAccount: WriteQueue, events: import('./devEvents').DevEvents }} instance
+ * Best effort: a failure is logged and never fails the sign-in (also a busy account lease,
+ * ProfileBusyError, or a MongoDB error taking it, SharedStateError: the sign-in still succeeds).
+ * @param {{ writesByAccount: WriteQueue, events: import('./devEvents').DevEvents,
+ *   signInAcquireTimeoutMs?: number }} instance - `signInAcquireTimeoutMs`: how long it may wait
+ *   for an account lease held elsewhere (short: it is best effort, QA-MI3-6)
  * @param {AccountIdentity & { login_read_at: number }} user
  * @returns {Promise<void>}
  */
-async function refreshLoginAtSignIn({ writesByAccount, events }, user) {
+async function refreshLoginAtSignIn({ writesByAccount, events, signInAcquireTimeoutMs }, user) {
   try {
     await inLoginOrder(writesByAccount, user, async (holder) => {
       const own = await findDevByAccount(user);
@@ -729,7 +748,7 @@ async function refreshLoginAtSignIn({ writesByAccount, events }, user) {
         if (result.renamed) events.announceStored(EVENT.DEV_UPDATED, result.dev);
       }
       return undefined;
-    });
+    }, { acquireTimeoutMs: signInAcquireTimeoutMs });
   } catch (err) {
     console.error('Could not refresh the developer login at sign-in:', err.message);
   }
@@ -739,16 +758,17 @@ async function refreshLoginAtSignIn({ writesByAccount, events }, user) {
  * The ownership operations that queue writes or announce them, bound to one server instance's
  * write queue and announcer (serverContext.js). Everything else in this module is stateless and
  * exported as is.
- * @param {{ writesByAccount: WriteQueue, events: import('./devEvents').DevEvents }} instance
+ * @param {{ writesByAccount: WriteQueue, events: import('./devEvents').DevEvents,
+ *   signInAcquireTimeoutMs?: number }} instance
  */
-function createDevOwnership({ writesByAccount, events }) {
+function createDevOwnership({ writesByAccount, events, signInAcquireTimeoutMs }) {
   return {
     /** @type {<T>(user: AccountIdentity, task: () => Promise<T>) => Promise<T>} */
     inAccountOrder: (user, task) => inAccountOrder(writesByAccount, user, task),
     /** @type {<T>(user: AccountIdentity, task: (holder: object | null) => Promise<T | typeof RETRY | typeof DISPLACED>) => Promise<T>} */
     inLoginOrder: (user, task) => inLoginOrder(writesByAccount, user, task),
     displaceStaleHolder: (user, holder, own) => displaceStaleHolder(events, user, holder, own),
-    refreshLoginAtSignIn: (user) => refreshLoginAtSignIn({ writesByAccount, events }, user),
+    refreshLoginAtSignIn: (user) => refreshLoginAtSignIn({ writesByAccount, events, signInAcquireTimeoutMs }, user),
     /** @returns {number} accounts with a write queued or running on this instance (for tests) */
     pendingWrites: () => writesByAccount.size(),
   };

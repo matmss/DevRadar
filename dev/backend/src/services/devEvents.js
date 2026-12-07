@@ -10,10 +10,18 @@
 // match key (position and techs) and the payload as the JSON text Socket.io sends, so a remote
 // socket receives exactly what a local one does.
 //
-// Ordering: announce() is called inside the per-account write queue, in database order, and the
+// Ordering: announce() is called inside the per-account write lock, in database order, and the
 // bus keeps one FIFO per instance, so one account's events reach every instance in the order its
-// writes happened on the instance that made them. Writes of one account on two different instances
-// are only ordered once PR3's shared lock exists (the queue is still per instance).
+// writes happened on the instance that made them. Across instances (multi-instance PR3) the lock is
+// an account lease (utils/accountLeases.js) that is released only once the bus publishes made
+// under it settled (`onPublish` hands each one to the context's publish tracker,
+// utils/publishTracker.js), so the next write of the account, on any instance, publishes after.
+// And the next holder's OWN sockets: the previous holder's event reaches them through this
+// instance's bus tailer, which may lag, so a write whose account still has such an event in flight
+// gets a fence (`deliveryFence`, from the lease's watermark) and its local pushes wait for it
+// (QA-MI3-1). Without a fence (the usual case) the local push happens at once, as in PR2. If the
+// fence gives up (bounded), the account is marked superseded and receive() drops the older events
+// that arrive late for this instance's sockets (QA-MI3-8).
 //
 // A failed bus write is logged (one line, no payload) and never fails the request: the database
 // write is done and the local sockets got the push; remote clients catch up on their next search.
@@ -72,9 +80,16 @@ function busEventOf(doc) {
  *   server instance's hub
  * @param {Pick<import('./devEventBus').DevEventBus, 'publish'> | null} [bus] - the instance's view
  *   of the cross-instance bus; none: local pushes only
+ * @param {{ onPublish?: ((published: Promise<unknown>) => void) | null,
+ *   deliveryFence?: (() => Promise<void> | null) | null }} [options] - `onPublish` gets the
+ *   promise of every bus publish (settles once written or dropped); `deliveryFence` returns what
+ *   this instance's local pushes of the running write must wait for, or null (serverContext.js:
+ *   both from the publish tracker the account lock uses); `superseded(githubId, doc)` tells
+ *   whether an event from the bus is older than a local push already made for that account
+ *   (utils/accountLeases.js isSuperseded, QA-MI3-8)
  * @returns {DevEvents}
  */
-function createDevEvents(realtime, bus = null) {
+function createDevEvents(realtime, bus = null, { onPublish = null, deliveryFence = null, superseded = null } = {}) {
   /**
    * Pushes to this instance's sockets that match.
    * @param {string} event
@@ -96,7 +111,16 @@ function createDevEvents(realtime, bus = null) {
    * @param {object} payload
    */
   function announce(event, position, techs, payload) {
-    deliver(event, position, techs, payload);
+    const fence = deliveryFence ? deliveryFence() : null;
+    if (fence) {
+      // Bounded by the lease (accountLeases.js watermarkWaitMs). Pushed in announce order: promise
+      // reactions on one fence run in registration order.
+      fence.then(() => deliver(event, position, techs, payload)).catch((err) => {
+        console.warn(`Live events: could not push a deferred ${event} event (${err && err.name})`);
+      });
+    } else {
+      deliver(event, position, techs, payload);
+    }
     if (!bus) return;
     // A malformed legacy position matches no socket here, nor anywhere else.
     if (!Number.isFinite(position.latitude) || !Number.isFinite(position.longitude)) return;
@@ -110,7 +134,8 @@ function createDevEvents(realtime, bus = null) {
       return;
     }
     if (typeof json !== 'string') return;
-    bus.publish(event, position, techs, json);
+    const published = bus.publish(event, position, techs, json);
+    if (onPublish) onPublish(published);
   }
 
   /**
@@ -134,6 +159,10 @@ function createDevEvents(realtime, bus = null) {
   function receive(doc) {
     const received = busEventOf(doc);
     if (!received) return false;
+    // Older than what this instance already pushed for the account (its next write ran here while
+    // the tailer lagged): pushing it now would show a stale or deleted dev. Handled, not pushed.
+    const { payload } = received;
+    if (superseded && payload && typeof payload === 'object' && superseded(payload.github_id, doc)) return true;
     deliver(received.event, received.position, received.techs, received.payload);
     return true;
   }

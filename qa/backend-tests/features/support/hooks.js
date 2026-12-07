@@ -12,6 +12,7 @@ const { watchGithubUsersApi } = require('./github-mock');
 const Dev = require('../../../../dev/backend/src/models/Dev');
 const AuthOneTime = require('../../../../dev/backend/src/models/AuthOneTime');
 const RateLimit = require('../../../../dev/backend/src/models/RateLimit');
+const AccountLease = require('../../../../dev/backend/src/models/AccountLease');
 
 let mongod;
 
@@ -20,9 +21,9 @@ BeforeAll({ timeout: 60000 }, async function () {
   const uri = mongod.getUri();
   await mongoose.connect(uri);
   // Build the Dev indexes (unique case-insensitive github_username) and the TTL indexes of the
-  // shared sign-in and rate-limit collections before any scenario, as index.js does at startup.
-  // Scenarios empty collections with deleteMany, so indexes persist.
-  await Promise.all([Dev.init(), AuthOneTime.init(), RateLimit.init()]);
+  // shared sign-in, rate-limit and account-lease collections before any scenario, as index.js does
+  // at startup. Scenarios empty collections with deleteMany, so indexes persist.
+  await Promise.all([Dev.init(), AuthOneTime.init(), RateLimit.init(), AccountLease.init()]);
 });
 
 AfterAll({ timeout: 30000 }, async function () {
@@ -48,11 +49,14 @@ Before(async function () {
 
   // Empty the DB between scenarios (Background steps like
   // "Given the developer database is empty" rely on this already being true). Every model's
-  // collection, so also auth_one_time and rate_limits (their models are loaded with the app).
+  // collection, so also auth_one_time, rate_limits and account_leases (their models are loaded
+  // with the app). account_leases is emptied explicitly too: a lease left by a step that timed
+  // out mid-write in the previous scenario would make this one's first write wait for it.
   const collections = mongoose.connection.collections;
   for (const key of Object.keys(collections)) {
     await collections[key].deleteMany({});
   }
+  await AccountLease.collection.deleteMany({});
   // Belt and braces for the shared stores (the same documents; also what other harnesses call).
   await Promise.all([this.context.rateLimits.reset(), this.context.signInStores.clear()]);
   // The live push bus (`dev_events`, a capped collection, multi-instance PR2) is NOT emptied: it
@@ -117,9 +121,10 @@ After(async function () {
   for (const { server } of this.extraInstances || []) {
     if (server.listening) await closeServer(server);
   }
-  // Stops every instance's bus tailer and waits for its queued bus writes (also for an instance
-  // whose server never listened, or did not close within CLOSE_TIMEOUT_MS), so no cursor or late
-  // write outlives the scenario. Idempotent: closing a server already called it.
+  // Stops every instance's bus tailer and waits for its queued bus writes, and stops its lease
+  // renewals and releases its account leases (also for an instance whose server never listened, or
+  // did not close within CLOSE_TIMEOUT_MS), so no cursor, timer or late write outlives the
+  // scenario. Idempotent: closing a server already called it.
   const contexts = [this.context, ...(this.extraInstances || []).map(({ context }) => context)];
   await Promise.all(contexts.filter(Boolean).map((context) => context.close()));
   this.extraInstances = [];

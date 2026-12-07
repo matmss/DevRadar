@@ -218,9 +218,16 @@ Then('client {string} should have received {string} before {string}', async func
 });
 
 // Writes are queued per GitHub account since auth slice 6 (the step name predates it).
-Then('no write should be queued for any login', function () {
+// Since multi-instance PR3 a write keeps its account's key until its lease is released, just after
+// its answer (QA-MI3-4), so this waits up to 1 s for the queue to drain.
+Then('no write should be queued for any login', async function () {
   // The scenario's server instance's write queue (dev/backend/src/serverContext.js).
-  expect(this.context.ownership.pendingWrites()).to.equal(0);
+  const { ownership } = this.context;
+  const deadline = Date.now() + 1000;
+  while (ownership.pendingWrites() !== 0 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  expect(ownership.pendingWrites()).to.equal(0);
 });
 
 Then('the delete should be answered {int}', function (status) {
