@@ -48,7 +48,9 @@ jest.mock('expo-crypto', () => ({
   CryptoDigestAlgorithm: { SHA256: 'SHA-256' },
   CryptoEncoding: { BASE64: 'base64' },
   getRandomBytes: (count) => new Uint8Array(count),
-  digestStringAsync: async () => 'AAAA',
+  // A real SHA-256, so distinct tokens get distinct digests (DEV's iOS take-once marker).
+  digestStringAsync: async (algorithm, data, options) =>
+    require('crypto').createHash('sha256').update(data, 'utf8').digest(options && options.encoding === 'base64' ? 'base64' : 'hex'),
 }));
 jest.mock('socket.io-client', () => {
   const fakeSocket = { auth: undefined, io: { opts: {} }, on: () => {}, off: () => {}, connect: () => {}, disconnect: () => {} };
@@ -59,6 +61,8 @@ jest.setTimeout(30000); // every JS context loads react-native and the app modul
 
 const TOKEN_KEY = 'devradar.session_token';
 const LAUNCH_TOKEN = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMDAwMDAxIn0.cWEtZTJlLWxhdW5jaA';
+// The next run's token for the same user (Detox mints one per launch).
+const NEXT_LAUNCH_TOKEN = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMDAwMDAxIiwiaWF0IjoyfQ.cWEtbmV4dC1sYXVuY2g';
 const LAUNCH_USER = { github_id: 1000001, github_username: 'e2e-mobile-user', name: null, avatar_url: null };
 
 /**
@@ -92,7 +96,7 @@ async function startJsContext(os) {
 
   api.defaults.adapter = async (config) => {
     if (`${config.method.toUpperCase()} ${config.url}` !== 'GET /auth/me') throw new Error(`unexpected ${config.url}`);
-    if (config.headers.Authorization !== `Bearer ${LAUNCH_TOKEN}`) {
+    if (![`Bearer ${LAUNCH_TOKEN}`, `Bearer ${NEXT_LAUNCH_TOKEN}`].includes(config.headers.Authorization)) {
       const response = { status: 401, data: { error: 'Invalid session token', code: 'token_invalid', details: [] }, headers: {}, config };
       throw Object.assign(new Error('status 401'), { config, response });
     }
@@ -165,5 +169,46 @@ describe('QA-E2E-3: a JS reload in the same process does not take the launch tok
     expect(reloaded.session().state.status).toBe('signedOut');
     expect(nativeState.secureStore.has(TOKEN_KEY)).toBe(false);
     await reloaded.unmount();
+  });
+});
+
+// Re-check of DEV's QA-E2E-3 fix (a SHA-256 digest of the taken token kept in the app's defaults,
+// `e2eSessionTokenTaken`): the marker must never hold the token, and must not block the next run.
+describe('QA-E2E-3 re-check: the iOS take-once marker', () => {
+  it('stores a digest, never the token, in the persistent defaults', async () => {
+    nativeState.argumentDomain = { e2eSessionToken: LAUNCH_TOKEN };
+    const app = await startJsContext('ios');
+    expect(app.session().state.status).toBe('signedIn');
+    await app.unmount();
+
+    const persisted = JSON.stringify(nativeState.persistentDomain);
+    expect(persisted).not.toContain(LAUNCH_TOKEN);
+    LAUNCH_TOKEN.split('.').forEach((segment) => expect(persisted).not.toContain(segment));
+  });
+
+  it('a new process launched with a newly minted token is signed in with it (the old marker does not block it)', async () => {
+    nativeState.argumentDomain = { e2eSessionToken: LAUNCH_TOKEN };
+    const first = await startJsContext('ios');
+    expect(first.session().state.status).toBe('signedIn');
+    await first.signOut();
+    await first.unmount();
+
+    // New process: a new argument domain; the persistent domain (the marker) survives.
+    nativeState.argumentDomain = { e2eSessionToken: NEXT_LAUNCH_TOKEN };
+    const next = await startJsContext('ios');
+    expect(next.session().state.status).toBe('signedIn');
+    expect(nativeState.secureStore.get(TOKEN_KEY)).toBe(NEXT_LAUNCH_TOKEN);
+    await next.unmount();
+  });
+
+  it('a non-E2E build never writes the marker or clears a stored session', async () => {
+    process.env.EXPO_PUBLIC_E2E = '';
+    nativeState.argumentDomain = { e2eSessionToken: 'not-a-token' };
+    nativeState.secureStore.set(TOKEN_KEY, LAUNCH_TOKEN);
+    const app = await startJsContext('ios');
+    expect(app.session().state.status).toBe('signedIn');
+    expect(nativeState.persistentDomain).toEqual({});
+    expect(nativeState.secureStore.get(TOKEN_KEY)).toBe(LAUNCH_TOKEN);
+    await app.unmount();
   });
 });
