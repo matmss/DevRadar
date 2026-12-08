@@ -52,6 +52,97 @@ describe('app scheme', () => {
   });
 });
 
+// E2E test builds only (src/services/e2eLaunchSession.js): EXPO_PUBLIC_E2E=1 makes the app accept a
+// session token from its launch arguments. Expo inlines EXPO_PUBLIC_* at build time from the
+// environment and from dev/mobile/.env* files, so nothing a normal or release build reads may set
+// it: only the E2E harness sets it, in the environment of the build it starts (qa/mobile-tests).
+describe('E2E launch token flag', () => {
+  const FLAG = /EXPO_PUBLIC_E2E/;
+
+  it('is set by no env file, app config or npm script of the app', () => {
+    const envFiles = fs.readdirSync(MOBILE_DIR).filter((name) => name.startsWith('.env'));
+    expect(envFiles).toContain('.env.example');
+    envFiles.forEach((name) => {
+      expect({ file: name, sets: /^\s*(export\s+)?EXPO_PUBLIC_E2E\s*=/m.test(read(path.join(MOBILE_DIR, name))) })
+        .toEqual({ file: name, sets: false });
+    });
+    expect(read(path.join(MOBILE_DIR, 'app.json'))).not.toMatch(FLAG);
+    ['app.config.js', 'app.config.ts', 'eas.json'].forEach((name) => {
+      expect(fs.existsSync(path.join(MOBILE_DIR, name))).toBe(false);
+    });
+    const { scripts } = JSON.parse(read(path.join(MOBILE_DIR, 'package.json')));
+    Object.values(scripts).forEach((script) => expect(script).not.toMatch(FLAG));
+    expect(read(path.join(MOBILE_DIR, 'android/gradle.properties'))).not.toMatch(FLAG);
+  });
+
+  it('is off by default in the Android build, and always off in a release build (QA-E2E-1)', () => {
+    const gradle = read(path.join(MOBILE_DIR, 'android/app/build.gradle'));
+    const FROM_ENV = `buildConfigField "boolean", "E2E_LAUNCH_ARGS", (providers.environmentVariable('EXPO_PUBLIC_E2E').getOrElse('') == '1') ? 'true' : 'false'`;
+    const PINNED = 'buildConfigField "boolean", "E2E_LAUNCH_ARGS", "false"';
+    const fields = gradle.split('\n').filter((line) => /buildConfigField[^\n]*E2E/.test(line)).map((line) => line.trim());
+    // Exactly two: defaultConfig reads the build's environment (debug inherits it), the release build
+    // type pins it to false, so a stray EXPO_PUBLIC_E2E=1 cannot reach a release APK.
+    expect(fields).toEqual([FROM_ENV, PINNED]);
+    const buildTypes = gradle.indexOf('buildTypes {');
+    const release = gradle.indexOf('release {', buildTypes);
+    expect(gradle.indexOf('defaultConfig {')).toBeLessThan(gradle.indexOf(FROM_ENV));
+    expect(gradle.indexOf(FROM_ENV)).toBeLessThan(buildTypes);
+    expect(release).toBeGreaterThan(buildTypes);
+    expect(gradle.indexOf(PINNED)).toBeGreaterThan(release);
+    // ... inside the release block: no other block opens or closes between "release {" and the field.
+    expect(gradle.slice(release + 'release {'.length, gradle.indexOf(PINNED))).not.toMatch(/[{}]/);
+
+    const launchArgs = read(path.join(MOBILE_DIR, 'android/app/src/main/java/com/matmss/mobile/E2ELaunchArgs.kt'));
+    // Both entry points check the flag first: nothing is read from the intent, nothing handed out.
+    const capture = launchArgs.slice(launchArgs.indexOf('fun capture'));
+    expect(capture.indexOf('if (!BuildConfig.E2E_LAUNCH_ARGS) return')).toBeGreaterThan(-1);
+    expect(capture.indexOf('if (!BuildConfig.E2E_LAUNCH_ARGS) return')).toBeLessThan(capture.indexOf('getStringExtra'));
+    const take = launchArgs.slice(launchArgs.indexOf('fun take'));
+    expect(take.indexOf('if (!BuildConfig.E2E_LAUNCH_ARGS) return null')).toBeGreaterThan(-1);
+    expect(take.indexOf('if (!BuildConfig.E2E_LAUNCH_ARGS) return null')).toBeLessThan(take.indexOf('pendingToken'));
+    // A relaunch from Recents re-delivers the first launch's extras: checked before any is read (QA-E2E-2).
+    expect(capture.indexOf('FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY')).toBeGreaterThan(-1);
+    expect(capture.indexOf('FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY')).toBeLessThan(capture.indexOf('getStringExtra'));
+    // take() hands the token over once: it clears it.
+    expect(take.slice(0, take.indexOf('\n  }'))).toMatch(/pendingToken = null/);
+    // Nothing that could print the token.
+    expect(launchArgs).not.toMatch(/Log\.|println|printStackTrace|System\.(out|err)|Timber|Logger|FLog/);
+
+    const activity = read(path.join(MOBILE_DIR, 'android/app/src/main/java/com/matmss/mobile/MainActivity.kt'));
+    // Captured on a fresh launch only, never on re-creation (QA-E2E-2), and from nowhere else
+    // (not onNewIntent, not another component).
+    expect(activity).toContain('if (savedInstanceState == null) E2ELaunchArgs.capture(intent)');
+    const androidSrc = path.join(MOBILE_DIR, 'android/app/src');
+    const sources = fs.readdirSync(androidSrc, { recursive: true })
+      .filter((name) => /\.(kt|java)$/.test(name))
+      .map((name) => read(path.join(androidSrc, name)));
+    expect(sources.join('\n').match(/E2ELaunchArgs\.capture\(/g)).toHaveLength(1);
+    // Never as root component props: React Native logs those in debug builds.
+    expect(activity).not.toMatch(/getLaunchOptions|composeLaunchOptions/);
+
+    // The module is registered only in an E2E build.
+    const application = read(path.join(MOBILE_DIR, 'android/app/src/main/java/com/matmss/mobile/MainApplication.kt'));
+    expect(application.match(/E2ELaunchArgsPackage/g)).toHaveLength(1);
+    expect(application).toContain('if (BuildConfig.E2E_LAUNCH_ARGS) add(E2ELaunchArgsPackage())');
+  });
+});
+
+describe('Google Maps API key (BUG-016)', () => {
+  it('comes from the build environment, never from a committed file', () => {
+    const manifest = read(path.join(MOBILE_DIR, 'android/app/src/main/AndroidManifest.xml'));
+    expect(manifest).toContain(
+      '<meta-data android:name="com.google.android.geo.API_KEY" android:value="${googleMapsApiKey}"/>'
+    );
+    const gradle = read(path.join(MOBILE_DIR, 'android/app/build.gradle'));
+    expect(gradle).toContain(
+      "manifestPlaceholders = [googleMapsApiKey: providers.environmentVariable('GOOGLE_MAPS_API_KEY').getOrElse('')]"
+    );
+    // A Google API key starts with "AIza"; none may be committed in the app.
+    const appJson = read(path.join(MOBILE_DIR, 'app.json'));
+    for (const text of [manifest, gradle, appJson]) expect(text).not.toMatch(/AIza[0-9A-Za-z_-]{20,}/);
+  });
+});
+
 describe('API URL', () => {
   it('falls back to the local backend', () => {
     expect(API_URL).toBe(process.env.EXPO_PUBLIC_API_URL || 'http://localhost:3333');

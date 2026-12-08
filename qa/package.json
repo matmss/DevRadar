@@ -13,7 +13,7 @@
     "test:all": "bash run-all-tests.sh",
     "test:backend": "npm run test:ci --workspace=backend-tests",
     "test:web": "npm run test:ci --workspace=web-tests",
-    "test:mobile": "echo 'Mobile E2E requires a simulator/emulator or Maestro CLI — run manually or via the nightly CI job, see docs/06-framework-selection.md §5' && npm run maestro --workspace=mobile-tests",
+    "test:mobile": "echo 'Mobile E2E needs the Maestro CLI, a booted emulator/simulator with the E2E build installed and npm run metro:e2e running (mobile-tests/README.md); see docs/06-framework-selection.md §5' && npm run maestro --workspace=mobile-tests",
     "test:backend:smoke": "npm run test:smoke --workspace=backend-tests",
     "test:web:smoke": "npm run test:smoke --workspace=web-tests",
     "test:smoke": "npm run test:backend:smoke && npm run test:web:smoke",

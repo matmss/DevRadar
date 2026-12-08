@@ -6,6 +6,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { setUnauthorizedHandler } from './services/api';
 import { signInWithGithub, fetchCurrentUser } from './services/auth';
 import { SIGN_IN_RESULT } from './services/authErrors';
+import { takeE2ELaunchToken } from './services/e2eLaunchSession';
 import { clearToken, getToken, loadToken, saveToken } from './services/session';
 import { disconnect as disconnectSocket, subscribeToAuthErrors } from './services/socket';
 import { initialSessionState, sessionReducer } from './services/sessionState';
@@ -19,6 +20,35 @@ function hasStatus(err, status) {
 
 export function SessionProvider({ children }) {
   const [state, dispatch] = useReducer(sessionReducer, initialSessionState);
+
+  // The launch argument is looked at once, by the first restore: "Tentar novamente" must not put a
+  // launch token back.
+  const launchTokenChecked = useRef(false);
+
+  // E2E test builds only (services/e2eLaunchSession.js): a session token passed at launch replaces
+  // the stored one, through the normal saveToken path. Inert in any other build
+  // (takeE2ELaunchToken answers "none" without reading anything).
+  // @returns {Promise<boolean>} false when a launch argument was passed but not adopted (not a
+  //   session token, or secure storage refused it): the stored session is then removed and the app
+  //   starts signed out, never as whoever was stored before (QA-E2E-4).
+  const adoptE2ELaunchToken = useCallback(async () => {
+    if (launchTokenChecked.current) return true;
+    launchTokenChecked.current = true;
+    const launch = await takeE2ELaunchToken();
+    if (!launch.present) return true;
+    if (launch.token) {
+      try {
+        await saveToken(launch.token);
+        return true;
+      } catch (err) {
+        console.warn('Could not store the E2E launch session:', err.message);
+      }
+    } else {
+      console.warn('Ignored an E2E launch argument that is not a session token.');
+    }
+    await clearToken();
+    return false;
+  }, []);
 
   // A 401 or a refused socket handshake for `sentToken`. Ends the session only if one is active
   // and that is still its token: a late 401 for an older session must not end a newer one, and a
@@ -35,6 +65,10 @@ export function SessionProvider({ children }) {
   // Restores the stored session: GET /auth/me checks it and returns who is signed in.
   const restore = useCallback(async () => {
     dispatch({ type: 'restoring' });
+    if (!(await adoptE2ELaunchToken())) {
+      dispatch({ type: 'signedOut' });
+      return;
+    }
     const token = await loadToken();
     if (!token) {
       dispatch({ type: 'signedOut' });
@@ -50,7 +84,7 @@ export function SessionProvider({ children }) {
       if (hasStatus(err, 401) || getToken() !== token) return;
       dispatch({ type: 'unavailable', status: err.response ? err.response.status : undefined });
     }
-  }, []);
+  }, [adoptE2ELaunchToken]);
 
   // One sign-in at a time: a second tap on "Entrar com GitHub" before the screen re-renders with
   // the disabled button would open a second auth session with another PKCE verifier.

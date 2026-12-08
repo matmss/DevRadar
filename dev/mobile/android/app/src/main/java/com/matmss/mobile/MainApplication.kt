@@ -23,6 +23,8 @@ class MainApplication : Application(), ReactApplication {
         PackageList(this).packages.apply {
           // Packages that cannot be autolinked yet can be added manually here, for example:
           // add(MyReactNativePackage())
+          // E2E test builds only (EXPO_PUBLIC_E2E=1): the launch-argument session token, E2ELaunchArgs.kt.
+          if (BuildConfig.E2E_LAUNCH_ARGS) add(E2ELaunchArgsPackage())
         }
     )
   }

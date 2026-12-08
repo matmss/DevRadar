@@ -1,32 +1,40 @@
 appId: com.matmss.mobile
 ---
-# Covers: map-search.feature "Searching by tech shows matching nearby developers as markers" (@smoke)
-# Since auth slice 4 GET /search and the socket need a session: this flow signs in first through
-# subflows/sign-in-with-github.yaml (real GitHub; see that file for the env vars and backend).
-# Precondition: a matching developer registered near the device's location. POST /devs needs a
-# session token too, e.g. register through the web app, or with a token from a sign-in:
-#   curl -X POST $API_URL/devs -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-#     -d '{"techs":"ReactJS","latitude":...,"longitude":...}'
-- launchApp:
-    clearState: true
-- runFlow:
-    when:
-      visible: "Wait"
-    commands:
-      - tapOn: "Wait"
-- runFlow: subflows/sign-in-with-github.yaml
-- runFlow:
-    when:
-      visible: "While using the app"
-    commands:
-      - tapOn: "While using the app"
+# Covers: map-search.feature "Searching by tech shows matching nearby developers as markers" (@smoke).
+# Seeds a ReactJS developer and a Go developer about 1.5 km from the device (scripts/backend.js),
+# launches signed in (subflows/launch-signed-in.yaml) and searches "ReactJS" with the session token.
+- runScript:
+    file: scripts/backend.js
+    env:
+      BACKEND_URL: ${MAESTRO_E2E_BACKEND_URL}
+      ACTION: reset
+- runScript:
+    file: scripts/backend.js
+    env:
+      BACKEND_URL: ${MAESTRO_E2E_BACKEND_URL}
+      ACTION: seed
+      LOGIN: e2e-react-dev
+      TECHS: ReactJS
+      LATITUDE: "-23.5405"
+      LONGITUDE: "-46.6233"
+- runScript:
+    file: scripts/backend.js
+    env:
+      BACKEND_URL: ${MAESTRO_E2E_BACKEND_URL}
+      ACTION: seed
+      LOGIN: e2e-go-dev
+      TECHS: Go
+      LATITUDE: "-23.5405"
+      LONGITUDE: "-46.6233"
+- runFlow: subflows/launch-signed-in.yaml
 - extendedWaitUntil:
     visible:
       id: "search-input"
-    timeout: 20000
+    timeout: 30000
 - tapOn:
     id: "search-input"
 - inputText: "ReactJS"
+- hideKeyboard
 - tapOn:
     id: "search-button"
 # The search sent the session token: an auth failure would have gone back to the sign-in screen,
@@ -35,3 +43,13 @@ appId: com.matmss.mobile
 - assertNotVisible:
     id: "search-error"
 - assertVisible: "Sair"
+# The marker: iOS only. On Android Google Maps draws markers itself (no view, no testID), and on
+# 2026-12-08 none showed with the E2E build's placeholder Maps key (BUG-016).
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - extendedWaitUntil:
+          visible:
+            id: "marker-.*"
+          timeout: 15000

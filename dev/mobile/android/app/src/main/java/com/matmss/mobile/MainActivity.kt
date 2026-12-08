@@ -16,6 +16,12 @@ class MainActivity : ReactActivity() {
     // coloring the background, status bar, and navigation bar.
     // This is required for expo-splash-screen.
     setTheme(R.style.AppTheme);
+    // E2E test builds only: keeps the session token launch argument for JS (does nothing in an APK
+    // built without EXPO_PUBLIC_E2E=1). See E2ELaunchArgs. Only on a fresh launch: a re-created
+    // activity (process death, configuration change) gets the ORIGINAL launch intent again, and
+    // must not sign a user who tapped "Sair" back in (QA-E2E-2). Never call capture anywhere else
+    // (not in onNewIntent either).
+    if (savedInstanceState == null) E2ELaunchArgs.capture(intent)
     super.onCreate(null)
   }
 

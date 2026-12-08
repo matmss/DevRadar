@@ -49,15 +49,17 @@ const INSPECTOR_LOGIN = 'qa-inspector';
  * file too and does not need it.
  * @param {string} login
  * @param {{ iat: number, exp: number }} times
+ * @param {string} [secret] - the backend's JWT_SECRET (default: the web harness's; the mobile E2E
+ *   harness, qa/mobile-tests/e2e/support/e2e-backend.js, generates one per run)
  * @returns {string}
  */
-function signHarnessToken(login, { iat, exp }) {
+function signHarnessToken(login, { iat, exp }, secret = TEST_JWT_SECRET) {
   // Same copy dev/backend verifies with.
   const jwt = require('../../../../dev/backend/node_modules/jsonwebtoken');
   const { id, name, avatar_url, bio } = githubUserFixture(login);
   return jwt.sign(
     { sub: String(id), login, login_read_at: iat * 1000, iss: 'devradar', iat, exp, profile: { name, avatar_url, bio } },
-    TEST_JWT_SECRET,
+    secret,
     { algorithm: 'HS256' }
   );
 }
@@ -66,11 +68,12 @@ function signHarnessToken(login, { iat, exp }) {
  * A valid session token for `login`, valid for `ttlSeconds` from now.
  * @param {string} login
  * @param {number} [ttlSeconds]
+ * @param {string} [secret] - see signHarnessToken
  * @returns {string}
  */
-function harnessSessionToken(login, ttlSeconds = 3600) {
+function harnessSessionToken(login, ttlSeconds = 3600, secret = TEST_JWT_SECRET) {
   const iat = Math.floor(Date.now() / 1000);
-  return signHarnessToken(login, { iat, exp: iat + ttlSeconds });
+  return signHarnessToken(login, { iat, exp: iat + ttlSeconds }, secret);
 }
 
 /**

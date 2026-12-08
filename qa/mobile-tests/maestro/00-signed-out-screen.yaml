@@ -1,22 +1,21 @@
 appId: com.matmss.mobile
 ---
-# Covers: US-7 "Signed out" (@smoke). A fresh install has no session, so the app shows the
-# "Entrar com GitHub" screen instead of the map. Needs no backend and no GitHub account.
+# Covers: US-7 "Signed out" (@smoke), and that the E2E sign-in path needs a token: a fresh install
+# launched WITHOUT a session token argument shows the real "Entrar com GitHub" screen, not the map,
+# even in an E2E build. Needs no backend and no GitHub account.
 - launchApp:
     clearState: true
-# On this host, boot-time resource contention occasionally trips Android's own ANR
-# dialog ("<process> isn't responding") on top of the app (BUG-009, infra timing, not
-# an app defect) - "Wait" lets the system recover instead of failing the run outright.
+# On a loaded host, Android's own ANR dialog ("<process> isn't responding") can show over the app
+# during boot (BUG-009, infra timing); "Wait" lets the system recover instead of failing the run.
 - runFlow:
     when:
       visible: "Wait"
     commands:
       - tapOn: "Wait"
-# clearState forces a fresh cold Metro bundle every run (BUG-009); extendedWaitUntil
-# tolerates that instead of asserting before the bundle finishes loading.
+# A debug build waits for Metro's bundle first (a cold bundle on a loaded host takes minutes).
 - extendedWaitUntil:
     visible: "Entrar com GitHub"
-    timeout: 20000
+    timeout: 120000
 - assertVisible: "DevRadar"
 - assertVisible:
     id: "sign-in-button"
