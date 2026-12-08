@@ -16,6 +16,9 @@ class MainActivity : ReactActivity() {
     // coloring the background, status bar, and navigation bar.
     // This is required for expo-splash-screen.
     setTheme(R.style.AppTheme);
+    // E2E test builds only: keeps the session token launch argument for JS (does nothing in an APK
+    // built without EXPO_PUBLIC_E2E=1). See E2ELaunchArgs.
+    E2ELaunchArgs.capture(intent)
     super.onCreate(null)
   }
 
@@ -37,11 +40,7 @@ class MainActivity : ReactActivity() {
               this,
               mainComponentName,
               fabricEnabled
-          ){
-            // E2E test builds only: hands the session token launch argument to the root
-            // component's props (null in any APK built without EXPO_PUBLIC_E2E=1). See E2ELaunchArgs.
-            override fun getLaunchOptions(): Bundle? = E2ELaunchArgs.launchOptions(this@MainActivity.intent)
-          })
+          ){})
   }
 
   /**

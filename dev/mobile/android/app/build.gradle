@@ -101,6 +101,11 @@ android {
         // E2E test builds only (qa/mobile-tests): true only when the build runs with
         // EXPO_PUBLIC_E2E=1, then MainActivity hands the "e2eSessionToken" launch argument to the
         // app (E2ELaunchArgs.kt). False in every other build, release builds included.
+        // Google Maps SDK key for react-native-maps (AndroidManifest.xml meta-data). Never committed:
+        // from the build's environment. Without one, the map screen crashes the app ("API key not
+        // found", BUG-016); with an invalid one (the E2E build's placeholder) the map renders without
+        // tiles but works.
+        manifestPlaceholders = [googleMapsApiKey: providers.environmentVariable('GOOGLE_MAPS_API_KEY').getOrElse('')]
         buildConfigField "boolean", "E2E_LAUNCH_ARGS", (providers.environmentVariable('EXPO_PUBLIC_E2E').getOrElse('') == '1') ? 'true' : 'false'
     }
     signingConfigs {

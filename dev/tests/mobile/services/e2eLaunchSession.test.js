@@ -1,7 +1,7 @@
 // src/services/e2eLaunchSession.js: the session token an E2E run passes at launch is read only in a
 // build made with EXPO_PUBLIC_E2E=1. Babel inlines the variable into production bundles; under Jest
 // it is read from process.env at call time, so each test sets it.
-import { Platform, Settings } from 'react-native';
+import { NativeModules, Platform, Settings } from 'react-native';
 
 // react-native's iOS Settings needs its native module, which Jest has not.
 jest.mock('react-native/Libraries/Settings/NativeSettingsManager', () => ({
@@ -18,15 +18,20 @@ describe('readE2ELaunchToken', () => {
   const originalFlag = process.env.EXPO_PUBLIC_E2E;
   const originalOS = Platform.OS;
   let settingsGet;
+  let takeSessionToken;
 
   beforeEach(() => {
     settingsGet = jest.spyOn(Settings, 'get').mockReturnValue(TOKEN);
+    // The Android in-app module (android/app/.../E2ELaunchArgs.kt), registered only in E2E builds.
+    takeSessionToken = jest.fn(async () => TOKEN);
+    NativeModules.DevRadarE2ELaunchArgs = { takeSessionToken };
   });
   afterEach(() => {
     if (originalFlag === undefined) delete process.env.EXPO_PUBLIC_E2E;
     else process.env.EXPO_PUBLIC_E2E = originalFlag;
     Platform.OS = originalOS;
     settingsGet.mockRestore();
+    delete NativeModules.DevRadarE2ELaunchArgs;
   });
 
   it('reads the "e2eSessionToken" launch argument', () => {
@@ -35,19 +40,16 @@ describe('readE2ELaunchToken', () => {
 
   describe('without EXPO_PUBLIC_E2E=1 (every release build)', () => {
     // Anything but exactly "1" is off: unset, empty, "0", "true", " 1".
-    it.each([[undefined], [''], ['0'], ['true'], [' 1'], ['1 ']])('is inert with EXPO_PUBLIC_E2E=%p', (flag) => {
+    it.each([[undefined], [''], ['0'], ['true'], [' 1'], ['1 ']])('is inert with EXPO_PUBLIC_E2E=%p', async (flag) => {
       if (flag === undefined) delete process.env.EXPO_PUBLIC_E2E;
       else process.env.EXPO_PUBLIC_E2E = flag;
 
       Platform.OS = 'android';
-      const props = { [E2E_TOKEN_ARG]: TOKEN };
-      const reads = jest.fn(() => TOKEN);
-      Object.defineProperty(props, 'e2eSessionToken', { get: reads, enumerable: true });
-      expect(readE2ELaunchToken(props)).toBeNull();
-      expect(reads).not.toHaveBeenCalled();
+      await expect(readE2ELaunchToken()).resolves.toBeNull();
+      expect(takeSessionToken).not.toHaveBeenCalled();
 
       Platform.OS = 'ios';
-      expect(readE2ELaunchToken({})).toBeNull();
+      await expect(readE2ELaunchToken()).resolves.toBeNull();
       expect(settingsGet).not.toHaveBeenCalled();
     });
   });
@@ -57,27 +59,35 @@ describe('readE2ELaunchToken', () => {
       process.env.EXPO_PUBLIC_E2E = '1';
     });
 
-    it('takes the token from the root component props on Android', () => {
+    it('takes the token from the in-app native module on Android', async () => {
       Platform.OS = 'android';
-      expect(readE2ELaunchToken({ [E2E_TOKEN_ARG]: TOKEN })).toBe(TOKEN);
+      await expect(readE2ELaunchToken()).resolves.toBe(TOKEN);
+      expect(takeSessionToken).toHaveBeenCalledTimes(1);
       expect(settingsGet).not.toHaveBeenCalled();
     });
 
-    it('takes the token from the launch arguments (NSUserDefaults) on iOS, never from props', () => {
+    it('takes the token from the launch arguments (NSUserDefaults) on iOS', async () => {
       Platform.OS = 'ios';
-      settingsGet.mockReturnValue(TOKEN);
-      expect(readE2ELaunchToken({ [E2E_TOKEN_ARG]: 'eyJ.from.props' })).toBe(TOKEN);
+      await expect(readE2ELaunchToken()).resolves.toBe(TOKEN);
       expect(settingsGet).toHaveBeenCalledWith(E2E_TOKEN_ARG);
+      expect(takeSessionToken).not.toHaveBeenCalled();
     });
 
-    it('is null when no token was passed', () => {
+    it('is null when no token was passed', async () => {
       Platform.OS = 'android';
-      expect(readE2ELaunchToken(undefined)).toBeNull();
-      expect(readE2ELaunchToken(null)).toBeNull();
-      expect(readE2ELaunchToken({})).toBeNull();
+      takeSessionToken.mockResolvedValue(null);
+      await expect(readE2ELaunchToken()).resolves.toBeNull();
       Platform.OS = 'ios';
       settingsGet.mockReturnValue(null);
-      expect(readE2ELaunchToken({})).toBeNull();
+      await expect(readE2ELaunchToken()).resolves.toBeNull();
+    });
+
+    it('is null on Android when the module is missing (an APK built without the flag) or fails', async () => {
+      Platform.OS = 'android';
+      delete NativeModules.DevRadarE2ELaunchArgs;
+      await expect(readE2ELaunchToken()).resolves.toBeNull();
+      NativeModules.DevRadarE2ELaunchArgs = { takeSessionToken: jest.fn(async () => { throw new Error('boom'); }) };
+      await expect(readE2ELaunchToken()).resolves.toBeNull();
     });
 
     it.each([
@@ -90,9 +100,13 @@ describe('readE2ELaunchToken', () => {
       ['a line break', `${TOKEN}\n`],
       ['non-base64url characters', 'eyJ+.eyJ/.sig='],
       ['more than 2048 characters', `${TOKEN}${'a'.repeat(2048)}`],
-    ])('ignores %s', (label, value) => {
+    ])('ignores %s', async (label, value) => {
       Platform.OS = 'android';
-      expect(readE2ELaunchToken({ [E2E_TOKEN_ARG]: value })).toBeNull();
+      takeSessionToken.mockResolvedValue(value);
+      await expect(readE2ELaunchToken()).resolves.toBeNull();
+      Platform.OS = 'ios';
+      settingsGet.mockReturnValue(value);
+      await expect(readE2ELaunchToken()).resolves.toBeNull();
     });
   });
 });

@@ -4,11 +4,9 @@ import { StatusBar } from 'react-native';
 import Routes from './src/routes'
 import { SessionProvider } from './src/SessionContext';
 
-// `props` are the root component's initial props from the native side: always empty, except in an
-// E2E test build (src/services/e2eLaunchSession.js).
-export default function App(props) {
+export default function App() {
   return (
-    <SessionProvider launchProps={props}>
+    <SessionProvider>
       <StatusBar barStyle="light-content" backgroundColor="#7D40E7" />
       <Routes />
     </SessionProvider>

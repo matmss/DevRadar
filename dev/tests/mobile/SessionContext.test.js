@@ -3,7 +3,7 @@
 // (secure store, HTTP adapter, socket.io-client, system auth session).
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
-import { Platform, Settings } from 'react-native';
+import { NativeModules, Platform, Settings } from 'react-native';
 
 // react-native's iOS Settings (read by an E2E build for its launch token) needs its native module.
 jest.mock('react-native/Libraries/Settings/NativeSettingsManager', () => ({
@@ -80,11 +80,28 @@ function Probe() {
   return null;
 }
 
-/** @param {Record<string, unknown>} [launchProps] - the root component's initial props */
-async function launch(launchProps) {
+/**
+ * Starts the app. With `launchArgs.e2eSessionToken`, the Android launch arguments hold that value:
+ * a fake of the in-app module DevRadarE2ELaunchArgs (android/app/.../E2ELaunchArgs.kt) hands it
+ * over once, as the native one does.
+ * @param {{ e2eSessionToken?: unknown }} [launchArgs]
+ */
+async function launch(launchArgs) {
+  if (launchArgs) {
+    let pending = launchArgs.e2eSessionToken;
+    NativeModules.DevRadarE2ELaunchArgs = {
+      takeSessionToken: jest.fn(async () => {
+        const token = pending === undefined ? null : pending;
+        pending = undefined;
+        return token;
+      }),
+    };
+  } else {
+    delete NativeModules.DevRadarE2ELaunchArgs;
+  }
   let renderer;
   await act(async () => {
-    renderer = TestRenderer.create(<SessionProvider launchProps={launchProps}><Probe /></SessionProvider>);
+    renderer = TestRenderer.create(<SessionProvider><Probe /></SessionProvider>);
   });
   return renderer;
 }
@@ -374,6 +391,7 @@ describe('SessionProvider with an E2E launch token', () => {
       routes['GET /auth/me'] = () => [200, USER];
       renderer = await launch({ e2eSessionToken: LAUNCH_TOKEN });
       expect(session.state).toEqual({ status: 'signedOut', user: null, notice: null });
+      expect(NativeModules.DevRadarE2ELaunchArgs.takeSessionToken).not.toHaveBeenCalled();
       expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
       expect(SecureStore.__store.has(TOKEN_KEY)).toBe(false);
       expect(getToken()).toBeNull();
@@ -456,6 +474,24 @@ describe('SessionProvider with an E2E launch token', () => {
       await act(async () => session.retry());
       expect(session.state.status).toBe('signedOut');
       expect(SecureStore.setItemAsync).toHaveBeenCalledTimes(1);
+      expect(NativeModules.DevRadarE2ELaunchArgs.takeSessionToken).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses the launch token once on iOS too, where the launch arguments stay readable', async () => {
+      Platform.OS = 'ios';
+      const settingsGet = jest.spyOn(Settings, 'get').mockReturnValue(LAUNCH_TOKEN);
+      try {
+        routes['GET /auth/me'] = () => [0];
+        renderer = await launch();
+        expect(session.state.status).toBe('unavailable');
+        await act(async () => session.signOut());
+        routes['GET /auth/me'] = () => [200, USER];
+        await act(async () => session.retry());
+        expect(session.state.status).toBe('signedOut');
+        expect(settingsGet).toHaveBeenCalledTimes(1);
+      } finally {
+        settingsGet.mockRestore();
+      }
     });
 
     it('starts signed out when secure storage refuses the token, without logging it', async () => {

@@ -5,17 +5,18 @@
 //
 // Only a bundle built with EXPO_PUBLIC_E2E=1 reads it. babel-preset-expo inlines EXPO_PUBLIC_*
 // variables into production bundles, so in every other build (release builds included) the first
-// line below is `if (undefined !== '1') return null` and the minifier drops the rest: no launch
-// argument is ever read. The token is never logged.
+// line of readE2ELaunchToken is `if (undefined !== '1') return null` and no launch argument is ever
+// read. The token is never logged.
 //
 // Where the argument comes from:
-//  - Android: MainActivity hands it to the root component (App) as an initial prop, from Maestro's
-//    string intent extra or Detox's "launchArgs" bundle, and only in an APK built with
-//    EXPO_PUBLIC_E2E=1 (android/app/.../E2ELaunchArgs.kt, BuildConfig.E2E_LAUNCH_ARGS).
+//  - Android: MainActivity keeps it from Maestro's string intent extra or Detox's "launchArgs"
+//    bundle, and the in-app module DevRadarE2ELaunchArgs hands it over once; both only in an APK
+//    built with EXPO_PUBLIC_E2E=1 (android/app/.../E2ELaunchArgs.kt, BuildConfig.E2E_LAUNCH_ARGS).
+//    Not a root component prop: React Native logs those in debug builds.
 //  - iOS: Detox `launchArgs` and Maestro `arguments` arrive as process arguments
 //    `-e2eSessionToken <token>`, which iOS puts in NSUserDefaults' argument domain, read by
 //    react-native's Settings (iOS only, no extra native module).
-import { Platform, Settings } from 'react-native';
+import { NativeModules, Platform, Settings } from 'react-native';
 
 export const E2E_TOKEN_ARG = 'e2eSessionToken';
 
@@ -24,17 +25,26 @@ export const E2E_TOKEN_ARG = 'e2eSessionToken';
 const TOKEN_SHAPE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 const MAX_TOKEN_LENGTH = 2048;
 
+/** @returns {Promise<unknown>} the raw launch argument, or null */
+async function launchArgument() {
+  if (Platform.OS === 'ios') return Settings.get(E2E_TOKEN_ARG);
+  const launchArgs = NativeModules.DevRadarE2ELaunchArgs;
+  if (!launchArgs || typeof launchArgs.takeSessionToken !== 'function') return null;
+  try {
+    return await launchArgs.takeSessionToken();
+  } catch (err) {
+    return null;
+  }
+}
+
 /**
  * The session token an E2E run passed at launch, or null (always null unless the bundle was built
  * with EXPO_PUBLIC_E2E=1).
- * @param {Record<string, unknown> | null | undefined} launchProps - the root component's props
- * @returns {string | null}
+ * @returns {Promise<string | null>}
  */
-export function readE2ELaunchToken(launchProps) {
+export async function readE2ELaunchToken() {
   if (process.env.EXPO_PUBLIC_E2E !== '1') return null;
-  const value = Platform.OS === 'ios'
-    ? Settings.get(E2E_TOKEN_ARG)
-    : launchProps && launchProps[E2E_TOKEN_ARG];
+  const value = await launchArgument();
   if (typeof value !== 'string' || value.length > MAX_TOKEN_LENGTH || !TOKEN_SHAPE.test(value)) return null;
   return value;
 }

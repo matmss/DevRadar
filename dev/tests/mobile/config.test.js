@@ -85,14 +85,40 @@ describe('E2E launch token flag', () => {
     expect(gradle.match(/buildConfigField[^\n]*E2E/g)).toHaveLength(1);
 
     const launchArgs = read(path.join(MOBILE_DIR, 'android/app/src/main/java/com/matmss/mobile/E2ELaunchArgs.kt'));
-    const body = launchArgs.slice(launchArgs.indexOf('fun launchOptions'));
-    const guard = body.indexOf('if (!BuildConfig.E2E_LAUNCH_ARGS || intent == null) return null');
-    expect(guard).toBeGreaterThan(-1);
-    expect(guard).toBeLessThan(body.indexOf('getStringExtra'));
-    expect(launchArgs).not.toMatch(/Log\.|println/);
+    // Both entry points check the flag first: nothing is read from the intent, nothing handed out.
+    const capture = launchArgs.slice(launchArgs.indexOf('fun capture'));
+    expect(capture.indexOf('if (!BuildConfig.E2E_LAUNCH_ARGS) return')).toBeGreaterThan(-1);
+    expect(capture.indexOf('if (!BuildConfig.E2E_LAUNCH_ARGS) return')).toBeLessThan(capture.indexOf('getStringExtra'));
+    const take = launchArgs.slice(launchArgs.indexOf('fun take'));
+    expect(take.indexOf('if (!BuildConfig.E2E_LAUNCH_ARGS) return null')).toBeGreaterThan(-1);
+    expect(take.indexOf('if (!BuildConfig.E2E_LAUNCH_ARGS) return null')).toBeLessThan(take.indexOf('pendingToken'));
+    expect(launchArgs).not.toMatch(/Log\.|println|printStackTrace/);
 
     const activity = read(path.join(MOBILE_DIR, 'android/app/src/main/java/com/matmss/mobile/MainActivity.kt'));
-    expect(activity).toContain('override fun getLaunchOptions(): Bundle? = E2ELaunchArgs.launchOptions(this@MainActivity.intent)');
+    expect(activity).toContain('E2ELaunchArgs.capture(intent)');
+    // Never as root component props: React Native logs those in debug builds.
+    expect(activity).not.toMatch(/getLaunchOptions|composeLaunchOptions/);
+
+    // The module is registered only in an E2E build.
+    const application = read(path.join(MOBILE_DIR, 'android/app/src/main/java/com/matmss/mobile/MainApplication.kt'));
+    expect(application.match(/E2ELaunchArgsPackage/g)).toHaveLength(1);
+    expect(application).toContain('if (BuildConfig.E2E_LAUNCH_ARGS) add(E2ELaunchArgsPackage())');
+  });
+});
+
+describe('Google Maps API key (BUG-016)', () => {
+  it('comes from the build environment, never from a committed file', () => {
+    const manifest = read(path.join(MOBILE_DIR, 'android/app/src/main/AndroidManifest.xml'));
+    expect(manifest).toContain(
+      '<meta-data android:name="com.google.android.geo.API_KEY" android:value="${googleMapsApiKey}"/>'
+    );
+    const gradle = read(path.join(MOBILE_DIR, 'android/app/build.gradle'));
+    expect(gradle).toContain(
+      "manifestPlaceholders = [googleMapsApiKey: providers.environmentVariable('GOOGLE_MAPS_API_KEY').getOrElse('')]"
+    );
+    // A Google API key starts with "AIza"; none may be committed in the app.
+    const appJson = read(path.join(MOBILE_DIR, 'app.json'));
+    for (const text of [manifest, gradle, appJson]) expect(text).not.toMatch(/AIza[0-9A-Za-z_-]{20,}/);
   });
 });
 

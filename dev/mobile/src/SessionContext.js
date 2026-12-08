@@ -18,24 +18,20 @@ function hasStatus(err, status) {
   return Boolean(err && err.response && err.response.status === status);
 }
 
-/**
- * @param {{ children: React.ReactNode, launchProps?: Record<string, unknown> }} props -
- *   `launchProps`: the root component's initial props (only an E2E test build reads them,
- *   services/e2eLaunchSession.js)
- */
-export function SessionProvider({ children, launchProps }) {
+export function SessionProvider({ children }) {
   const [state, dispatch] = useReducer(sessionReducer, initialSessionState);
 
-  // The launch props are looked at once, by the first restore: "Tentar novamente" must not put a
+  // The launch argument is looked at once, by the first restore: "Tentar novamente" must not put a
   // launch token back.
-  const pendingLaunchProps = useRef(launchProps);
+  const launchTokenChecked = useRef(false);
 
-  // E2E test builds only: a session token passed at launch replaces the stored one, through the
-  // normal saveToken path. Inert in any other build (readE2ELaunchToken returns null).
+  // E2E test builds only (services/e2eLaunchSession.js): a session token passed at launch replaces
+  // the stored one, through the normal saveToken path. Inert in any other build
+  // (readE2ELaunchToken returns null without reading anything).
   const adoptE2ELaunchToken = useCallback(async () => {
-    const props = pendingLaunchProps.current;
-    pendingLaunchProps.current = undefined;
-    const token = readE2ELaunchToken(props);
+    if (launchTokenChecked.current) return;
+    launchTokenChecked.current = true;
+    const token = await readE2ELaunchToken();
     if (!token) return;
     try {
       await saveToken(token);
