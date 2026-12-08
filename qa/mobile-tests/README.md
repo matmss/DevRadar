@@ -32,7 +32,19 @@ token for a test backend:
      puts in NSUserDefaults; react-native's `Settings` reads them. No extra native module.
    - **Without the flag the hook is inert:** Expo inlines `EXPO_PUBLIC_*` at build time, so the JS
      check is `undefined !== '1'` in any other bundle and no launch argument is ever read; the
-     Android side reads no extra either. `dev/tests/mobile/services/e2eLaunchSession.test.js` and
+     Android side reads no extra either.
+   - **Never in a release build, flag or not (QA-E2E-1):** the JS gate also needs `__DEV__`
+     (false in every production bundle, even a stale one Gradle did not rebuild), and the Android
+     release build type pins `BuildConfig.E2E_LAUNCH_ARGS` to false. The E2E runs use debug builds.
+   - **Taken once:** on Android only on a fresh launch (`MainActivity` skips a re-created activity
+     and a relaunch from Recents, both of which re-deliver the first intent, QA-E2E-2) and handed
+     over once per process. On iOS the argument stays readable for the whole process, so a taken
+     token's SHA-256 digest goes into the app's defaults (`e2eSessionTokenTaken`) and the same token
+     is never taken again on that install, not even after a JS reload (QA-E2E-3). Launch with a
+     newly minted token (Detox steps do) or clear the app's data (Maestro flows use `clearState`).
+   - **Not adopted means signed out (QA-E2E-4):** a launch argument that is not a session token,
+     or one secure storage refuses, removes the stored session and starts on the sign-in screen,
+     never as whoever was signed in before. `dev/tests/mobile/services/e2eLaunchSession.test.js` and
      `SessionContext.test.js` prove it; `config.test.js` checks that no env file, app config, npm
      script or `gradle.properties` of the app sets the flag. **Never put `EXPO_PUBLIC_E2E` in a
      `dev/mobile/.env*` file:** Expo would inline it into every build made on that machine; set
@@ -45,10 +57,15 @@ token for a test backend:
    other test users, so steps and flows can register developers through the real `POST /devs`
    (which pushes `new-dev` to the app). The app reaches it as `http://10.0.2.2:3335` (Android
    emulator) or `http://127.0.0.1:3335` (iOS simulator).
-3. Tokens are never printed by the harness or logged by the app. Detox's and Maestro's own debug
-   logs can contain launch arguments (Detox: base64-encoded in the `am instrument` command;
-   Maestro: `launchApp` in its command log): those tokens are only valid for the run's ephemeral
-   backend and secret, for 4 hours.
+3. Tokens are never printed by the harness or logged by the app, but **the test tools keep them
+   readable**: Detox in its console (`SPAWN_CMD` lines with `--loglevel debug` or trace),
+   `detox.log` and `detox.trace.json` (artifacts), in plain text, and base64-encoded (not
+   encrypted) in the `am instrument` command line while it runs; Maestro in `~/.maestro/tests/<run>/` and its
+   `maestro.log` (the `launchApp` command with its arguments). This is acceptable because every
+   such token is signed with a secret generated for that run and held only in memory by the E2E
+   backend, which is ephemeral (its own in-memory MongoDB, 127.0.0.1 only): once the run ends no
+   server accepts it, and even during the run it opens nothing but that test backend (4-hour
+   expiry as well). Still, do not attach those logs to public issues.
 
 ## Setup
 
@@ -94,11 +111,25 @@ npm run maestro                                    # all top-level flows in maes
 npm run maestro -- maestro/02-search-by-tech.yaml  # one flow
 ```
 
+### Emulator settings
+
 What the Detox steps do to the emulator (`e2e/map-search.steps.js`), so a run does not depend on
 its state: hide error/ANR dialogs (a "System UI isn't responding" dialog over the app made Detox
 fail with `RootViewWithoutFocusException`), and set the device location through mock `gps` and
 `network` test providers (`cmd location`, after allowing mock locations for the shell): the
 emulator's `geo fix` only feeds GPS, and the app's balanced-accuracy request got no fix at all.
+
+These are device-wide and the AVD is booted writable, so the steps record the original values
+before the first change and restore them after the feature (QA-E2E-5). A run killed before that
+(Ctrl+C, a crash) leaves them set; undo them by hand:
+
+```bash
+adb shell settings delete global hide_error_dialogs      # or put back the value you had
+adb shell settings delete secure anr_show_background
+adb shell cmd location providers remove-test-provider gps
+adb shell cmd location providers remove-test-provider network
+adb shell appops set com.android.shell android:mock_location default
+```
 
 **Markers on Android (BUG-017):** Google Maps draws markers and callouts itself, so their testIDs
 are no views Detox or Maestro can find, and no marker showed with the placeholder key (BUG-016).

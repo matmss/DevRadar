@@ -19,10 +19,11 @@ import com.facebook.react.uimanager.ViewManager
  * DevRadarE2ELaunchArgs module and stores it through the normal session path. It is NOT passed as
  * a root component prop: React Native logs those in debug builds ("Running "main" with {...}").
  *
- * Inert unless the APK was built with EXPO_PUBLIC_E2E=1 (BuildConfig.E2E_LAUNCH_ARGS, set in
- * app/build.gradle; false by default, so in every release build): then no extra is read, and
- * MainApplication does not even register the module. The JS side has its own build-time check of
- * the same variable. The token is never logged.
+ * Inert unless a non-release APK was built with EXPO_PUBLIC_E2E=1 (BuildConfig.E2E_LAUNCH_ARGS,
+ * app/build.gradle; pinned false in the release build type): otherwise no extra is read, and
+ * MainApplication does not even register the module. The JS side checks the same variable and
+ * __DEV__. Captured only on a fresh launch (MainActivity: no saved state; here: not relaunched from
+ * Recents, which re-delivers the original intent), taken once. The token is never logged.
  */
 object E2ELaunchArgs {
   const val TOKEN_ARG = "e2eSessionToken"
@@ -33,6 +34,11 @@ object E2ELaunchArgs {
   /** Keeps the launch token of `intent` for JS (E2E builds only); a launch without one clears it. */
   fun capture(intent: Intent?) {
     if (!BuildConfig.E2E_LAUNCH_ARGS) return
+    // A relaunch from Recents (e.g. after the process died) carries the first launch's extras.
+    if (intent != null && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+      pendingToken = null
+      return
+    }
     // A malformed extras parcel throws on read; an E2E launch without a usable token is just
     // signed out.
     pendingToken = runCatching {

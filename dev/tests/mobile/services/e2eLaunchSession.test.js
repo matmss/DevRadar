@@ -9,7 +9,7 @@ jest.mock('react-native/Libraries/Settings/NativeSettingsManager', () => ({
   default: { getConstants: () => ({ settings: {} }), setValues: jest.fn(), deleteValues: jest.fn() },
 }));
 
-const { readE2ELaunchToken, E2E_TOKEN_ARG } = require('../../../mobile/src/services/e2eLaunchSession');
+const { readE2ELaunchToken, takeE2ELaunchToken, E2E_TOKEN_ARG } = require('../../../mobile/src/services/e2eLaunchSession');
 
 // A compact JWS shape (the backend's real tokens are HS256 JWTs).
 const TOKEN = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI4MTA0MzgifQ.c2lnbmF0dXJl';
@@ -50,6 +50,24 @@ describe('readE2ELaunchToken', () => {
 
       Platform.OS = 'ios';
       await expect(readE2ELaunchToken()).resolves.toBeNull();
+      expect(settingsGet).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('in a release bundle (__DEV__ false), even with EXPO_PUBLIC_E2E=1 (QA-E2E-1)', () => {
+    const originalDev = global.__DEV__;
+    afterEach(() => {
+      global.__DEV__ = originalDev;
+    });
+
+    it('is inert on both platforms', async () => {
+      process.env.EXPO_PUBLIC_E2E = '1';
+      global.__DEV__ = false;
+      Platform.OS = 'android';
+      await expect(takeE2ELaunchToken()).resolves.toEqual({ present: false });
+      expect(takeSessionToken).not.toHaveBeenCalled();
+      Platform.OS = 'ios';
+      await expect(takeE2ELaunchToken()).resolves.toEqual({ present: false });
       expect(settingsGet).not.toHaveBeenCalled();
     });
   });
@@ -107,6 +125,22 @@ describe('readE2ELaunchToken', () => {
       Platform.OS = 'ios';
       settingsGet.mockReturnValue(value);
       await expect(readE2ELaunchToken()).resolves.toBeNull();
+    });
+
+    it('tells "nothing passed" from "something passed that is no token" (QA-E2E-4)', async () => {
+      Platform.OS = 'android';
+      takeSessionToken.mockResolvedValue(null);
+      await expect(takeE2ELaunchToken()).resolves.toEqual({ present: false });
+      takeSessionToken.mockResolvedValue('not a token');
+      await expect(takeE2ELaunchToken()).resolves.toEqual({ present: true, token: null });
+      takeSessionToken.mockResolvedValue(TOKEN);
+      await expect(takeE2ELaunchToken()).resolves.toEqual({ present: true, token: TOKEN });
+
+      Platform.OS = 'ios';
+      settingsGet.mockReturnValue(undefined);
+      await expect(takeE2ELaunchToken()).resolves.toEqual({ present: false });
+      settingsGet.mockReturnValue(42);
+      await expect(takeE2ELaunchToken()).resolves.toEqual({ present: true, token: null });
     });
   });
 });

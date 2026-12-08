@@ -23,6 +23,62 @@ function adb(...args) {
   execFileSync('adb', ['-s', device.id, ...args], { stdio: 'ignore' });
 }
 
+/** adb, answering its output (trimmed). */
+function adbOutput(...args) {
+  return execFileSync('adb', ['-s', device.id, ...args]).toString().trim();
+}
+
+/**
+ * Device-wide test settings the steps change (dialogs hidden, mock location for the shell, gps and
+ * network test providers). The AVD is the developer's own (booted writable), so they are recorded
+ * before the first change and restored after the feature (QA-E2E-5). A run killed before its
+ * afterAll leaves them set: README.md "Emulator settings" has the commands to undo them.
+ */
+let emulatorOriginals = null;
+
+function recordEmulatorSettings() {
+  if (emulatorOriginals || device.getPlatform() !== 'android') return;
+  emulatorOriginals = {
+    hideErrorDialogs: adbOutput('shell', 'settings', 'get', 'global', 'hide_error_dialogs'),
+    anrShowBackground: adbOutput('shell', 'settings', 'get', 'secure', 'anr_show_background'),
+    // e.g. "MOCK_LOCATION: allow; time=..." or "No operations."
+    mockLocation: adbOutput('shell', 'appops', 'get', 'com.android.shell', 'android:mock_location'),
+    testProviders: false,
+  };
+}
+
+function restoreEmulatorSettings() {
+  if (!emulatorOriginals) return;
+  const original = emulatorOriginals;
+  emulatorOriginals = null;
+  const attempt = (what, fn) => {
+    try {
+      fn();
+    } catch (err) {
+      console.warn(`Could not restore the emulator's ${what}: ${err.message}`);
+    }
+  };
+  attempt('error dialogs setting', () => {
+    if (original.hideErrorDialogs === 'null') adb('shell', 'settings', 'delete', 'global', 'hide_error_dialogs');
+    else adb('shell', 'settings', 'put', 'global', 'hide_error_dialogs', original.hideErrorDialogs);
+  });
+  attempt('ANR dialogs setting', () => {
+    if (original.anrShowBackground === 'null') adb('shell', 'settings', 'delete', 'secure', 'anr_show_background');
+    else adb('shell', 'settings', 'put', 'secure', 'anr_show_background', original.anrShowBackground);
+  });
+  // The test providers first: removing them needs the shell's mock location permission.
+  if (original.testProviders) {
+    for (const provider of ['gps', 'network']) {
+      attempt(`${provider} test provider`, () => adb('shell', 'cmd', 'location', 'providers', 'remove-test-provider', provider));
+    }
+  }
+  attempt('mock location permission', () => {
+    if (!/:\s*allow\b/.test(original.mockLocation)) {
+      adb('shell', 'appops', 'set', 'com.android.shell', 'android:mock_location', 'default');
+    }
+  });
+}
+
 /**
  * The location permission the next launch starts with. On Android it is set with `pm` before the
  * launch (Detox's `permissions` launch option is iOS only); denied is also "user fixed", so the app
@@ -50,6 +106,7 @@ function locationPermission(granted) {
  */
 function suppressSystemDialogs() {
   if (device.getPlatform() !== 'android') return;
+  recordEmulatorSettings();
   adb('shell', 'settings', 'put', 'global', 'hide_error_dialogs', '1');
   adb('shell', 'settings', 'put', 'secure', 'anr_show_background', '0');
   adb('shell', 'am', 'broadcast', '-a', 'android.intent.action.CLOSE_SYSTEM_DIALOGS');
@@ -84,6 +141,8 @@ async function setDeviceLocation() {
     await device.setLocation(latitude, longitude);
     return;
   }
+  recordEmulatorSettings();
+  emulatorOriginals.testProviders = true;
   adb('shell', 'appops', 'set', 'com.android.shell', 'android:mock_location', 'allow');
   for (const provider of ['gps', 'network']) {
     try {
@@ -169,6 +228,10 @@ async function screenDensity() {
 defineFeature(feature, (test) => {
   beforeEach(async () => {
     await seed.resetBackend();
+  });
+
+  afterAll(() => {
+    restoreEmulatorSettings();
   });
 
   test('Without a session token the app shows the sign-in screen', ({ given, then, and }) => {

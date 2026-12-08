@@ -98,14 +98,15 @@ android {
         testBuildType System.getProperty('testBuildType', 'debug')
 
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
-        // E2E test builds only (qa/mobile-tests): true only when the build runs with
-        // EXPO_PUBLIC_E2E=1, then MainActivity hands the "e2eSessionToken" launch argument to the
-        // app (E2ELaunchArgs.kt). False in every other build, release builds included.
         // Google Maps SDK key for react-native-maps (AndroidManifest.xml meta-data). Never committed:
         // from the build's environment. Without one, the map screen crashes the app ("API key not
         // found", BUG-016); with an invalid one (the E2E build's placeholder) the map renders without
         // tiles but works.
         manifestPlaceholders = [googleMapsApiKey: providers.environmentVariable('GOOGLE_MAPS_API_KEY').getOrElse('')]
+        // E2E test builds only (qa/mobile-tests): true only when a NON-release build runs with
+        // EXPO_PUBLIC_E2E=1; then MainActivity keeps the "e2eSessionToken" launch argument for the app
+        // (E2ELaunchArgs.kt). The release build type below pins it to false, whatever the
+        // environment (QA-E2E-1: MainActivity is exported, so any app could start it with a token).
         buildConfigField "boolean", "E2E_LAUNCH_ARGS", (providers.environmentVariable('EXPO_PUBLIC_E2E').getOrElse('') == '1') ? 'true' : 'false'
     }
     signingConfigs {
@@ -121,6 +122,8 @@ android {
             signingConfig signingConfigs.debug
         }
         release {
+            // Never the E2E launch-token path in a release build, even with EXPO_PUBLIC_E2E=1 set.
+            buildConfigField "boolean", "E2E_LAUNCH_ARGS", "false"
             // Caution! In production, you need to generate your own keystore file.
             // see https://reactnative.dev/docs/signed-apk-android.
             signingConfig signingConfigs.debug

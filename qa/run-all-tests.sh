@@ -12,7 +12,7 @@ set -uo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT_DIR"
 
-RUN_MOBILE="${RUN_MOBILE:-false}"   # mobile needs a simulator/emulator; opt-in, see README
+RUN_MOBILE="${RUN_MOBILE:-false}"   # opt-in: Maestro CLI, booted emulator/simulator with the E2E build, metro:e2e (mobile-tests/README.md)
 TAGS="${TAGS:-}"                    # e.g. TAGS="@smoke" ./run-all-tests.sh
 
 mkdir -p reports
@@ -35,7 +35,7 @@ if [ "$RUN_MOBILE" = "true" ]; then
   mobile_status=$?
   [ $mobile_status -ne 0 ] && overall_status=1
 else
-  echo "Skipped (set RUN_MOBILE=true to include; requires a simulator/emulator or the Maestro CLI)."
+  echo "Skipped (set RUN_MOBILE=true to include; needs the Maestro CLI, a booted emulator/simulator with the E2E build and npm run metro:e2e, see mobile-tests/README.md)."
   mobile_status=-1
 fi
 
