@@ -70,9 +70,11 @@ checks the latter.
 environment of Gradle/Xcode and Metro, never in a `dev/mobile/.env*` file) takes a session token
 from the launch argument `e2eSessionToken` (Detox `launchArgs`, Maestro `launchApp: arguments`) and
 stores it with `saveToken` before restoring the session (`src/services/e2eLaunchSession.js`;
-Android via `MainActivity` initial props, iOS via `Settings`/NSUserDefaults). Without the flag the
-hook is inert (Expo inlines the variable; the Android side reads no extra). The token is never
-logged. How to run: `qa/mobile-tests/README.md` (`npm run metro:e2e`, `npm run build:android`,
+Android via the in-app native module `DevRadarE2ELaunchArgs`, never initial props (RN dev logs
+those); iOS via `Settings`/NSUserDefaults). Without the flag the hook is inert (Expo inlines the
+variable; the Android side reads no extra and registers no module). The token is never logged.
+Android needs `GOOGLE_MAPS_API_KEY` in the build environment or the map crashes (BUG-016); Detox
+skips the `@markers` scenarios on Android (BUG-017). How to run: `qa/mobile-tests/README.md` (`npm run metro:e2e`, `npm run build:android`,
 `npm run test:android` / `npm run maestro`).
 
 ### QA (`qa/` — separate npm workspace, install here too)

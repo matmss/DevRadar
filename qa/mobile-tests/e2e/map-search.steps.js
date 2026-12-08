@@ -6,7 +6,12 @@ const { device, element, by, waitFor, expect } = require('detox');
 const { DEVICE_LOCATION, E2E_USER_LOGIN, E2E_TOKEN_ARG } = require('./support/e2e-config');
 const seed = require('./support/seed');
 
-const feature = loadFeature(path.join(__dirname, 'map-search.feature'));
+// @markers scenarios cannot pass on Android (see the feature file); E2E_ANDROID_MARKERS=1 runs them
+// anyway, e.g. with a real GOOGLE_MAPS_API_KEY build to investigate BUG-016.
+const ANDROID = String(process.env.DETOX_CONFIGURATION || '').startsWith('android');
+const feature = loadFeature(path.join(__dirname, 'map-search.feature'), {
+  tagFilter: ANDROID && process.env.E2E_ANDROID_MARKERS !== '1' ? 'not @markers' : undefined,
+});
 
 const APP_ID = 'com.matmss.mobile';
 const LOCATION_PERMISSIONS = ['android.permission.ACCESS_FINE_LOCATION', 'android.permission.ACCESS_COARSE_LOCATION'];
@@ -37,9 +42,23 @@ function locationPermission(granted) {
   return { permissions: { location: granted ? 'inuse' : 'never' } };
 }
 
+/**
+ * On a loaded host the emulator's own System UI stops responding now and then, and Android shows
+ * "System UI isn't responding" on top of the app. That dialog takes the window focus, so every
+ * Espresso check fails with RootViewWithoutFocusException (seen on 2026-12-08, BUG-009). Test
+ * device settings only: hide error/ANR dialogs, and close any that is up before a launch.
+ */
+function suppressSystemDialogs() {
+  if (device.getPlatform() !== 'android') return;
+  adb('shell', 'settings', 'put', 'global', 'hide_error_dialogs', '1');
+  adb('shell', 'settings', 'put', 'secure', 'anr_show_background', '0');
+  adb('shell', 'am', 'broadcast', '-a', 'android.intent.action.CLOSE_SYSTEM_DIALOGS');
+}
+
 // device.launchApp has timed out under host contention (BUG-009); a second attempt absorbs one
 // transient failure, two in a row fail the scenario.
 async function launchAppWithRetry(launchOpts, attempts = 2) {
+  suppressSystemDialogs();
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
       await device.launchApp(launchOpts);
@@ -52,12 +71,39 @@ async function launchAppWithRetry(launchOpts, attempts = 2) {
 }
 
 /**
+ * Puts the device at the test location. On the Android emulator `geo fix` (device.setLocation)
+ * only feeds the GPS hardware, and the app asks for Balanced accuracy (Wi-Fi/cell), which Google's
+ * fused provider never answers from GPS on an emulator without network location: no position
+ * within the app's 15 s (seen on 2026-12-08). So the platform's gps and network providers are
+ * replaced by test providers holding the position (shell `cmd location`, test device only), and it
+ * is sent again while a scenario waits for the map (a test location goes stale).
+ */
+async function setDeviceLocation() {
+  const { latitude, longitude } = DEVICE_LOCATION;
+  if (device.getPlatform() !== 'android') {
+    await device.setLocation(latitude, longitude);
+    return;
+  }
+  adb('shell', 'appops', 'set', 'com.android.shell', 'android:mock_location', 'allow');
+  for (const provider of ['gps', 'network']) {
+    try {
+      adb('shell', 'cmd', 'location', 'providers', 'add-test-provider', provider);
+    } catch (err) {
+      // already added
+    }
+    adb('shell', 'cmd', 'location', 'providers', 'set-test-provider-enabled', provider, 'true');
+    adb('shell', 'cmd', 'location', 'providers', 'set-test-provider-location', provider,
+      '--location', `${latitude},${longitude}`, '--accuracy', '5');
+  }
+}
+
+/**
  * Launches the app signed in as the E2E user (a session token in the launch arguments, read only by
  * an E2E build), at the test location, with the location permission `granted` or not.
  */
 async function launchSignedIn({ granted = true } = {}) {
   await device.terminateApp().catch(() => {});
-  await device.setLocation(DEVICE_LOCATION.latitude, DEVICE_LOCATION.longitude);
+  await setDeviceLocation();
   const token = await seed.sessionTokenFor(E2E_USER_LOGIN);
   await launchAppWithRetry({
     newInstance: true,
@@ -66,8 +112,27 @@ async function launchSignedIn({ granted = true } = {}) {
   });
 }
 
+/**
+ * Waits for the map, refreshing the test location meanwhile. If the app gave up on the position
+ * ("unavailable", e.g. a slow first fix), "Tentar novamente" asks again, as a user would.
+ */
 async function waitForMap() {
-  await waitFor(element(by.id('map-view'))).toBeVisible().withTimeout(SCREEN_TIMEOUT_MS);
+  const deadline = Date.now() + SCREEN_TIMEOUT_MS;
+  for (;;) {
+    try {
+      await waitFor(element(by.id('map-view'))).toBeVisible().withTimeout(5000);
+      return;
+    } catch (err) {
+      if (Date.now() > deadline) throw err;
+    }
+    await setDeviceLocation();
+    try {
+      await expect(element(by.id('location-retry-button'))).toBeVisible();
+      await element(by.id('location-retry-button')).tap();
+    } catch (err) {
+      // still locating
+    }
+  }
 }
 
 async function search(techs) {

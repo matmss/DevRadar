@@ -6,7 +6,9 @@ Three kinds of mobile tests live here:
 - `e2e/`: Detox + jest-cucumber scenarios (`map-search.feature`), on an emulator/simulator.
 - `maestro/`: Maestro flows, black-box by visible text and testID, on an emulator/simulator.
 
-The device runs stay manual (not in `pr.yml`, see BUG-009 in `../docs/05-bug-tracker.md`).
+The device runs stay manual (not in `pr.yml`). Last run 2026-12-08 on Android (`Pixel_6a_API_34`):
+Detox 3 passed, 4 skipped (`@markers`, below), Maestro 8/8; BUG-009, BUG-016 and BUG-017 in
+`../docs/05-bug-tracker.md`.
 
 ## Mobile E2E sign-in
 
@@ -19,10 +21,13 @@ token for a test backend:
    (`dev/mobile/src/services/e2eLaunchSession.js`, called once by `SessionProvider` before it
    restores the session). The rest of the app is unchanged: `GET /auth/me` checks the token, a
    refused token ends on the sign-in screen as usual.
-   - Android: `MainActivity` hands the argument to the root component's props
-     (`android/.../E2ELaunchArgs.kt`), from Maestro's string intent extra or Detox's `launchArgs`
-     bundle extra, only in an APK built with `EXPO_PUBLIC_E2E=1` (`BuildConfig.E2E_LAUNCH_ARGS`,
-     `app/build.gradle`).
+   - Android: `MainActivity.onCreate` keeps the argument (`android/.../E2ELaunchArgs.kt`), from
+     Maestro's string intent extra or Detox's `launchArgs` bundle extra, and the JS takes it once
+     from the in-app native module `DevRadarE2ELaunchArgs` (`takeSessionToken()`, cleared when
+     read). Only in an APK built with `EXPO_PUBLIC_E2E=1` (`BuildConfig.E2E_LAUNCH_ARGS`,
+     `app/build.gradle`): otherwise the extra is never read and the module is not registered
+     (`MainApplication.kt`). Not through the root component's initial props: React Native's dev
+     build logs those (`Running "main" with {...}`) to logcat.
    - iOS: launch arguments arrive as `-e2eSessionToken <token>` process arguments, which iOS
      puts in NSUserDefaults; react-native's `Settings` reads them. No extra native module.
    - **Without the flag the hook is inert:** Expo inlines `EXPO_PUBLIC_*` at build time, so the JS
@@ -53,15 +58,23 @@ token for a test backend:
 (cd .. && npm ci)                  # qa workspace: detox, jest-cucumber, mongodb-memory-server, nock
 ```
 
-Android: Android SDK with the `Pixel_6a_API_34` AVD, and a JDK 17+ for Gradle and Maestro (e.g.
-`export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"`).
+Android: Android SDK (NDK 27.1, CMake 3.22.1) with the `Pixel_6a_API_34` AVD, and **JDK 17** for
+Gradle and Maestro (e.g. `export JAVA_HOME=/usr/local/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home`).
+Not JDK 25 (Android Studio's current bundled JBR): the native modules' `configureCMake` tasks
+fail on it with "WARNING: A restricted method in java.lang.System has been called" (the prefab
+tool's JDK 24+ warning on stderr). Not JDK 11 either: Gradle 9 and Maestro need 17+.
+Google Maps: `GOOGLE_MAPS_API_KEY` in the build's environment (never in a file); the Detox build
+command defaults it to a placeholder, which shows a map without tiles. Without any key the map
+screen crashes the app (BUG-016).
 iOS: Xcode with an `iPhone 15` simulator, `brew tap wix/brew && brew install applesimutils`, and
 `npx expo prebuild --platform ios` in `dev/mobile` (the `ios/` project is not checked in).
 
 ## Running (Android)
 
 ```bash
-# 1. Metro with the E2E flag and the E2E backend URL (keep it running; a debug build loads its JS here)
+# 1. Metro with the E2E flag and the E2E backend URL (keep it running; a debug build loads its JS here).
+#    After editing app code, restart it with --clear (npm run metro:e2e -- --clear): its file
+#    watcher can miss edits under load and serve a stale bundle.
 npm run metro:e2e
 
 # 2. The E2E build (debug APK + Detox test APK, EXPO_PUBLIC_E2E=1). Add
@@ -81,6 +94,18 @@ npm run maestro                                    # all top-level flows in maes
 npm run maestro -- maestro/02-search-by-tech.yaml  # one flow
 ```
 
+What the Detox steps do to the emulator (`e2e/map-search.steps.js`), so a run does not depend on
+its state: hide error/ANR dialogs (a "System UI isn't responding" dialog over the app made Detox
+fail with `RootViewWithoutFocusException`), and set the device location through mock `gps` and
+`network` test providers (`cmd location`, after allowing mock locations for the shell): the
+emulator's `geo fix` only feeds GPS, and the app's balanced-accuracy request got no fix at all.
+
+**Markers on Android (BUG-017):** Google Maps draws markers and callouts itself, so their testIDs
+are no views Detox or Maestro can find, and no marker showed with the placeholder key (BUG-016).
+The `@markers` scenarios are skipped on Android (`E2E_ANDROID_MARKERS=1` runs them; `.detoxrc.js`
+`forwardEnv` passes `DETOX_CONFIGURATION` to the steps) and the marker checks in flows `02` and
+`07` run on iOS only.
+
 `npm run maestro` (`scripts/maestro.js`) starts the E2E backend, mints the session token and runs
 `maestro test` with `MAESTRO_E2E_SESSION_TOKEN` and `MAESTRO_E2E_BACKEND_URL` in its environment
 (Maestro exposes `MAESTRO_*` variables to flows; nothing on a command line). Flows launch signed
@@ -90,12 +115,12 @@ in through `maestro/subflows/launch-signed-in.yaml` and seed data with `maestro/
 | --- | --- |
 | `00-signed-out-screen` | no token: the real "Entrar com GitHub" screen, no map |
 | `01-launch-and-map` | signed in, map at the device location, login in the header |
-| `02-search-by-tech` | search "ReactJS" shows the matching seeded developer's marker |
+| `02-search-by-tech` | search "ReactJS" with seeded developers: no error; the marker on iOS only |
 | `03-permission-denied-no-crash` | location denied: message and retry, no crash |
 | `04-sign-in-cancelled` | "Entrar com GitHub", back out of the auth session: "Login cancelado" |
 | `05-session-persists-and-sign-out` | relaunch without the argument stays signed in; "Sair" |
 | `06-launch-argument-not-a-session` | a non-token argument is ignored; a refused token signs out |
-| `07-live-new-dev` | a registration nearby adds a marker live (`new-dev`) |
+| `07-live-new-dev` | a registration nearby while the map is open: no error; the live marker on iOS only |
 | `manual/sign-in-with-github.yaml` | the REAL GitHub sign-in (needs an OAuth App and a test account, not run by `npm run maestro`) |
 
 ## Running (iOS)
@@ -114,7 +139,8 @@ tests are in `dev/tests/mobile/` (`npm test` in dev/mobile).
 
 ## Live marker updates
 
-`new-dev` is covered on a device by `07-live-new-dev` and the Detox scenario. `dev-updated` and
+`new-dev` is covered on a device by `07-live-new-dev` and the Detox scenario (both iOS only for
+the marker itself, BUG-017). `dev-updated` and
 `dev-deleted` are covered by Jest in `dev/tests/mobile` (`pages/Main.test.js`,
 `services/devList.test.js`, `services/socket.test.js`); on a device they stay a manual check with
 a second account changing its profile from the web app while the map is open.

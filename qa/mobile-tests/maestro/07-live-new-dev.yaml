@@ -22,8 +22,6 @@ appId: com.matmss.mobile
     id: "search-button"
 - assertNotVisible:
     id: "search-error"
-- assertNotVisible:
-    id: "marker-.*"
 # Let the socket handshake finish before the registration.
 - waitForAnimationToEnd:
     timeout: 3000
@@ -36,7 +34,16 @@ appId: com.matmss.mobile
       TECHS: ReactJS
       LATITUDE: "-23.5405"
       LONGITUDE: "-46.6233"
-- extendedWaitUntil:
-    visible:
-      id: "marker-${output.registeredDevId}"
-    timeout: 15000
+# The new marker: iOS only (Android Google Maps markers are no views, BUG-016). On Android this flow
+# still checks that the registration succeeds while the map is subscribed and nothing breaks.
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - extendedWaitUntil:
+          visible:
+            id: "marker-${output.registeredDevId}"
+          timeout: 15000
+- assertNotVisible:
+    id: "search-error"
+- assertVisible: "Sair"

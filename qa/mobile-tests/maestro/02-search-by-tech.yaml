@@ -43,8 +43,13 @@ appId: com.matmss.mobile
 - assertNotVisible:
     id: "search-error"
 - assertVisible: "Sair"
-# The ReactJS developer's marker, not the Go one's (marker accessibility, see README "Markers").
-- extendedWaitUntil:
-    visible:
-      id: "marker-.*"
-    timeout: 15000
+# The marker: iOS only. On Android Google Maps draws markers itself (no view, no testID), and on
+# 2026-12-08 none showed with the E2E build's placeholder Maps key (BUG-016).
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - extendedWaitUntil:
+          visible:
+            id: "marker-.*"
+          timeout: 15000

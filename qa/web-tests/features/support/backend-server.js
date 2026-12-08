@@ -42,6 +42,9 @@ const {
 let mongod;
 let server;
 let context;
+// Every client socket, so stopBackend can close the ones a client never closes (a mobile app's
+// Socket.io WebSocket keeps server.close() waiting forever).
+const openSockets = new Set();
 
 // The harness backend listens on 127.0.0.1 and every client (the browser through
 // VITE_API_URL, the steps' fetch calls, the GitHub callback) dials 127.0.0.1, never
@@ -189,6 +192,10 @@ async function startBackend(port, { jwtSecret = TEST_JWT_SECRET, testRoutes: add
   }));
 
   // On 127.0.0.1 explicitly, the address every client here dials (see LOOPBACK above).
+  server.on('connection', (socket) => {
+    openSockets.add(socket);
+    socket.once('close', () => openSockets.delete(socket));
+  });
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, LOOPBACK, resolve);
@@ -198,7 +205,11 @@ async function startBackend(port, { jwtSecret = TEST_JWT_SECRET, testRoutes: add
 async function stopBackend() {
   // Stops the bus tailer and drains queued bus writes before MongoDB goes away.
   if (context) await context.close();
-  if (server) await new Promise((resolve) => server.close(resolve));
+  if (server) {
+    const closed = new Promise((resolve) => server.close(resolve));
+    for (const socket of openSockets) socket.destroy();
+    await closed;
+  }
   if (mongoose.connection.readyState !== 0) await mongoose.disconnect();
   if (mongod) await mongod.stop();
   nock.cleanAll();

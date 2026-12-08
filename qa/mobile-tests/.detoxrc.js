@@ -12,6 +12,8 @@
 module.exports = {
   testRunner: {
     args: { $0: 'jest', config: 'e2e/jest.config.js' },
+    // Passes DETOX_CONFIGURATION to Jest: map-search.steps.js skips @markers scenarios on Android.
+    forwardEnv: true,
     jest: { setupTimeout: Number(process.env.DETOX_SETUP_TIMEOUT_MS || 300000) },
   },
   apps: {
@@ -19,8 +21,10 @@ module.exports = {
       type: 'android.apk',
       binaryPath: '../../dev/mobile/android/app/build/outputs/apk/debug/app-debug.apk',
       testBinaryPath: '../../dev/mobile/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk',
+      // GOOGLE_MAPS_API_KEY: a real key shows map tiles; without one the map screen crashes the app
+      // (BUG-016), so the E2E build falls back to a placeholder (a map without tiles).
       build:
-        'cd ../../dev/mobile/android && EXPO_PUBLIC_E2E=1 ./gradlew assembleDebug assembleAndroidTest -DtestBuildType=debug',
+        'cd ../../dev/mobile/android && EXPO_PUBLIC_E2E=1 GOOGLE_MAPS_API_KEY="${GOOGLE_MAPS_API_KEY:-e2e-placeholder-no-tiles}" ./gradlew assembleDebug assembleAndroidTest -DtestBuildType=debug',
     },
     'ios.debug': {
       type: 'ios.app',

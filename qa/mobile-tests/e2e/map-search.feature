@@ -5,6 +5,11 @@ Feature: Search and view developers on the map
   # backend from its launch arguments (dev/mobile/src/services/e2eLaunchSession.js). The E2E
   # backend is the real backend with an ephemeral MongoDB (e2e/support/e2e-backend.js). The device
   # is at -23.5505, -46.6333; "nearby" developers are seeded about 1.5 km away.
+  #
+  # @markers: the scenarios that look at map markers and callouts. On Android they are not run
+  # (map-search.steps.js tag filter, unless E2E_ANDROID_MARKERS=1): Google Maps draws markers and
+  # info windows itself, so they are no views Detox (Espresso) can find, and on 2026-12-08 no marker
+  # showed at all with the E2E build's placeholder Maps key (BUG-016). iOS runs them.
 
   @smoke @P1
   Scenario: Without a session token the app shows the sign-in screen
@@ -19,27 +24,27 @@ Feature: Search and view developers on the map
     Then the map should be centered on the device's current coordinates
     And the signed-in user's GitHub login should be shown
 
-  @smoke @P1
+  @smoke @P1 @markers
   Scenario: Searching by tech shows matching nearby developers as markers
     Given developers matching "ReactJS" exist within 10km
     And the app is signed in on the map
     When I enter "ReactJS" in the search field and tap search
     Then markers for the matching developers should appear on the map
 
-  @P2
+  @P2 @markers
   Scenario: Tapping a marker shows the developer's callout details
     Given a developer marker is visible on the map
     When I tap the marker
     Then a callout should display the developer's name, bio and techs
 
-  @P2
+  @P2 @markers
   Scenario: Tapping the callout opens the GitHub profile
     Given a developer's callout is open
     When I tap the callout
     Then the app should navigate to the Profile screen
     And the Profile screen should load the developer's GitHub profile in a WebView
 
-  @integration @P1
+  @integration @P1 @markers
   Scenario: A live "new-dev" event adds a marker without re-searching
     Given I have an active search for techs "ReactJS" centered on my region
     When a new developer matching "ReactJS" registers within 10km
