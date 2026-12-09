@@ -1,7 +1,7 @@
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { defineFeature, loadFeature } = require('jest-cucumber');
-const { device, element, by, waitFor, expect, system } = require('detox');
+const { device, element, by, waitFor, expect } = require('detox');
 
 const { DEVICE_LOCATION, E2E_USER_LOGIN, E2E_TOKEN_ARG } = require('./support/e2e-config');
 const seed = require('./support/seed');
@@ -171,28 +171,6 @@ async function launchSignedIn({ granted = true } = {}) {
   });
 }
 
-// The iOS location alert's buttons ("Don't Allow" has a typographic apostrophe, U+2019).
-const IOS_ALLOW_LOCATION = 'Allow While Using App';
-const IOS_DENY_LOCATION = `Don${String.fromCharCode(0x2019)}t Allow`;
-
-/**
- * iOS only: answers the system's location alert if one is up. Detox sets the permission through
- * `simctl privacy` before the launch, which normally means no alert; on 2026-12-08 (iOS 26.3
- * simulator, a heavily loaded host) the alert still showed once over the map, and it covers the
- * app for every later step. An alert that is not there costs one failed system query.
- * @param {boolean} allow
- */
-async function answerLocationAlert(allow) {
-  if (device.getPlatform() !== 'ios') return;
-  const button = system.element(by.system.label(allow ? IOS_ALLOW_LOCATION : IOS_DENY_LOCATION));
-  try {
-    await expect(button).toExist();
-  } catch (err) {
-    return; // no alert
-  }
-  await button.tap();
-}
-
 /**
  * Waits for the map, refreshing the test location meanwhile. If the app gave up on the position
  * ("unavailable", e.g. a slow first fix), "Tentar novamente" asks again, as a user would.
@@ -202,12 +180,10 @@ async function waitForMap() {
   for (;;) {
     try {
       await waitFor(element(by.id('map-view'))).toBeVisible().withTimeout(5000);
-      await answerLocationAlert(true); // an iOS alert over the map would block the next steps
       return;
     } catch (err) {
       if (Date.now() > deadline) throw err;
     }
-    await answerLocationAlert(true);
     await setDeviceLocation();
     try {
       await expect(element(by.id('location-retry-button'))).toBeVisible();
@@ -223,24 +199,33 @@ async function search(techs) {
   await element(by.id('search-button')).tap();
 }
 
+/**
+ * The testID that finds developer `dev`'s marker. On iOS (new architecture) the Marker's own
+ * testID stays on a React view outside the window, MapKit shows the marker's children: the avatar
+ * Image carries `avatar-<_id>` (BUG-018). On Android Google Maps draws the marker (BUG-017).
+ */
+function markerId(dev) {
+  return device.getPlatform() === 'ios' ? `avatar-${dev._id}` : `marker-${dev._id}`;
+}
+
 /** Waits until every developer in `devs` has a marker on the map. */
 async function expectMarkers(devs) {
   // react-native-maps keeps marker views attached but invisible (Google Maps draws them), so a
   // marker can only be found, not checked for visibility.
   for (const dev of devs) {
-    await waitFor(element(by.id(`marker-${dev._id}`))).toExist().withTimeout(15000);
+    await waitFor(element(by.id(markerId(dev)))).toExist().withTimeout(15000);
   }
 }
 
 /**
- * Taps the marker of developer `dev`. On iOS (Apple Maps) a marker is a view: it is tapped by its
- * testID. On Android Google Maps draws it (BUG-017), so the developer must be seeded at the
- * device's position: the map is centered there, and the marker sits just above the map's center
- * (its anchor is the bottom middle of the 54 dp avatar).
+ * Taps the marker of developer `dev`. On iOS (Apple Maps) the marker's content is a view: it is
+ * tapped by its avatar's testID. On Android Google Maps draws it (BUG-017), so the developer must
+ * be seeded at the device's position: the map is centered there, and the marker sits just above
+ * the map's center (its anchor is the bottom middle of the 54 dp avatar).
  */
 async function tapMarker(dev) {
   if (device.getPlatform() === 'ios') {
-    await element(by.id(`marker-${dev._id}`)).tap();
+    await element(by.id(markerId(dev))).tap();
     return;
   }
   const { width, height } = await mapSize();
@@ -339,7 +324,7 @@ defineFeature(feature, (test) => {
       await expectMarkers(expected);
       await expect(element(by.id('search-error'))).not.toExist();
       const goDevs = await seed.searchNearby(['Go']);
-      await expect(element(by.id(`marker-${goDevs[0]._id}`))).not.toExist();
+      await expect(element(by.id(markerId(goDevs[0])))).not.toExist();
     });
   });
 
@@ -383,8 +368,9 @@ defineFeature(feature, (test) => {
 
     when('I tap the callout', async () => {
       if (device.getPlatform() === 'ios') {
-        // Apple Maps shows the callout as a view: tapped by its testID.
-        await element(by.id(`callout-${dev._id}`)).tap();
+        // Apple Maps shows the callout's content as views (the Callout's own testID is not in the
+        // window, BUG-018): tap its name.
+        await element(by.id('callout-name')).tap();
         return;
       }
       // Google Maps draws the callout as an info window (a bitmap): tap where it is, just above
@@ -422,7 +408,7 @@ defineFeature(feature, (test) => {
     });
 
     then('a new marker should appear on the map without me tapping search again', async () => {
-      await waitFor(element(by.id(`marker-${created._id}`))).toExist().withTimeout(15000);
+      await waitFor(element(by.id(markerId(created)))).toExist().withTimeout(15000);
     });
   });
 
@@ -436,12 +422,7 @@ defineFeature(feature, (test) => {
     });
 
     then('the app should not crash', async () => {
-      try {
-        await waitFor(element(by.id('location-error'))).toBeVisible().withTimeout(SCREEN_TIMEOUT_MS / 2);
-      } catch (err) {
-        await answerLocationAlert(false); // iOS: an alert despite the revoked permission, see there
-        await waitFor(element(by.id('location-error'))).toBeVisible().withTimeout(SCREEN_TIMEOUT_MS / 2);
-      }
+      await waitFor(element(by.id('location-error'))).toBeVisible().withTimeout(SCREEN_TIMEOUT_MS);
       await expect(element(by.id('sign-out-button'))).toBeVisible();
     });
 

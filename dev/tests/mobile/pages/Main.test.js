@@ -846,6 +846,18 @@ describe('Main', () => {
       expect(view.calloutText('callout-techs')).toEqual(['ReactJS', 'Go']);
     });
 
+    // BUG-018: on iOS (new architecture) the Marker's own testID is on a React view outside the
+    // window, so E2E tests find a marker by the avatar MapKit shows: `avatar-<_id>`, inside it.
+    it('gives each marker\'s avatar the testID avatar-<_id>', async () => {
+      const view = await searchAndShow();
+      const markers = view.root().findAll(node => typeof node.type !== 'string'
+        && typeof node.props.testID === 'string' && node.props.testID.startsWith('marker-'));
+      expect(markers.map(marker => marker.findAll(node => node.props.testID === `avatar-${marker.props.testID.slice('marker-'.length)}`).length > 0))
+        .toEqual([true, true]);
+      await view.push('new-dev', { _id: 'n1', github_username: 'nina', name: 'Nina', bio: '', techs: ['ReactJS'], location: { type: 'Point', coordinates: [-46.6, -23.5] } });
+      expect(view.byTestId('avatar-n1')).toHaveLength(1);
+    });
+
     it('adds a dev who now matches but was not on the map', async () => {
       const view = await searchAndShow();
       await view.push('dev-updated', { _id: 'c1', github_username: 'carol', name: 'Carol', bio: '', techs: ['ReactJS'], location: { type: 'Point', coordinates: [-46.6, -23.5] } });

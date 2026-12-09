@@ -312,7 +312,10 @@ function Main({ navigation }) {
           const githubLogin = githubLoginOf(dev);
           return (
         <Marker testID={`marker-${dev._id}`} key={dev._id} coordinate={{ latitude: dev.location.coordinates[1], longitude: dev.location.coordinates[0] }}>
-          <Image style={styles.avatar} source={{ uri:dev.avatar_url }} />
+          {/* On iOS with the new architecture the Marker's own testID stays on a React view that
+              is not in the window (MapKit shows the marker's children in its annotation view), so
+              E2E tests find a marker by its avatar (BUG-018). */}
+          <Image testID={`avatar-${dev._id}`} style={styles.avatar} source={{ uri:dev.avatar_url }} />
 
           <Callout testID={`callout-${dev._id}`} onPress={() =>{
             if (githubLogin) navigation.navigate('Profile', { github_username: githubLogin });

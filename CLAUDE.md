@@ -64,7 +64,13 @@ npm run android / ios / web
 edits a prebuild drops: the Detox wiring (`app/build.gradle`, `build.gradle`,
 `app/src/androidTest/.../DetoxTest.java`) and the E2E launch argument (`MainActivity.kt`,
 `E2ELaunchArgs.kt`, the `E2E_LAUNCH_ARGS` buildConfigField); `dev/tests/mobile/config.test.js`
-checks the latter.
+checks the latter. `dev/mobile/ios` is checked in too, generated with
+`npx expo prebuild --platform ios` (never without `--platform ios`: it would regenerate android/ and
+drop those edits) plus `pod install` (`Podfile.lock`, `mobile.xcworkspace`; `Pods/` and `build/`
+are ignored by `ios/.gitignore`, run `pod install` per checkout); no hand edits. `config.test.js`
+checks its URL scheme, bundle identifier and location usage string. iOS builds need Xcode, not the
+Command Line Tools: `export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` when
+`xcode-select -p` is not Xcode's.
 
 **Mobile E2E sign-in (test builds only).** A build made with `EXPO_PUBLIC_E2E=1` (in the
 environment of Gradle/Xcode and Metro, never in a `dev/mobile/.env*` file) takes a session token
@@ -78,8 +84,10 @@ false. Taken once: Android only on a fresh launch (not re-creation or Recents), 
 taken token's digest (`e2eSessionTokenTaken`). A launch argument that is not adopted ends signed
 out (stored session removed). The token is never logged by the app.
 Android needs `GOOGLE_MAPS_API_KEY` in the build environment or the map crashes (BUG-016); Detox
-skips the `@markers` scenarios on Android (BUG-017). How to run: `qa/mobile-tests/README.md` (`npm run metro:e2e`, `npm run build:android`,
-`npm run test:android` / `npm run maestro`).
+skips the `@markers` scenarios on Android (BUG-017). On iOS a marker is found by its avatar's
+testID `avatar-<_id>` (the `Marker`'s own `marker-<_id>` is not in the window, BUG-018), and the
+Keychain, so the session, outlives an uninstall (BUG-019, open). How to run: `qa/mobile-tests/README.md` (`npm run metro:e2e`, `npm run build:android`,
+`npm run test:android` / `npm run maestro`; iOS: `metro:e2e:ios`, `build:ios`, `test:ios`).
 
 ### QA (`qa/` — separate npm workspace, install here too)
 ```bash
@@ -387,14 +395,17 @@ rather than a single cross-language framework:
   `ageSharedState`). The web harness `/__test__/reset`
   empties devs only, as before (its limits are 100000).
 - `qa/mobile-tests/` — Detox + `jest-cucumber` is the primary suite (`.detoxrc.js` targets
-  `Pixel_6a_API_34` emulator / `iPhone 15` simulator); BUG-009 (launch timeout) is fixed, last
-  Android run 2026-12-08: 3 passed, 4 `@markers` scenarios skipped on Android (BUG-017, open:
-  Google Maps markers are no views). The steps change emulator-wide settings and restore them
+  `Pixel_6a_API_34` emulator / `iPhone 17` simulator, `DETOX_IOS_DEVICE` overrides it); BUG-009
+  (launch timeout) is fixed. Last runs 2026-12-08: Android 3 passed, 4 `@markers` scenarios
+  skipped (BUG-017, open: Google Maps markers are no views); iOS 26.3 simulator 7/7, markers
+  included. The steps change emulator-wide settings and restore them
   after the feature. `maestro/*.yaml` are black-box flows that need no Detox toolchain and match
-  by visible text/testID (8/8 on 2026-12-08). Both start the app signed in
+  by visible text/testID (8/8 on Android and on iOS, 2026-12-08; on iOS flows that need a signed-out
+  start run `clearKeychain`, BUG-019). Both start the app signed in
   (E2E build, above) against `e2e/support/e2e-backend.js`: the web harness's
   `backend-server.js` + `auth-fixtures.js` reused on `127.0.0.1:3335` (app: `10.0.2.2:3335` on the
-  Android emulator) with a per-run JWT secret and a harness-only `POST /__test__/session`.
+  Android emulator, `127.0.0.1:3335` on the iOS simulator) with a per-run JWT secret and a
+  harness-only `POST /__test__/session`.
 - Backend/web `.feature` files carry `@smoke` / `@regression` / `@edge` / `@P1`/`@P2` tags
   (see `qa/docs/04-qa-process.md` for the full convention) — use `--tags`/`--grep` to filter,
   as shown above.
@@ -404,7 +415,8 @@ rather than a single cross-language framework:
   descriptive, not aspirational.
 - Known **open** issues worth checking before you "fix" related behavior yourself:
   BUG-016 (Android map needs `GOOGLE_MAPS_API_KEY`; markers not seen with the placeholder key) and
-  BUG-017 (Android markers invisible to Detox/Maestro), above. BUG-006 (auth + CORS) is fixed: browser origins must be in
+  BUG-017 (Android markers invisible to Detox/Maestro), above; BUG-019 (iOS: the session token in
+  the Keychain survives uninstalling the app; product decision pending). BUG-006 (auth + CORS) is fixed: browser origins must be in
   `CORS_ORIGINS` (`dev/backend/src/config/cors.js`, used by Express and Socket.io; requests with
   no `Origin`, like the native app's HTTP requests, are unaffected), so add any new web client origin there.
   The native app's WebSocket sends the backend's own origin (React Native sets it to the URL it
