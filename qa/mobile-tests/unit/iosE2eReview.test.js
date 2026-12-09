@@ -42,3 +42,44 @@ describe('QA-IOS-1: Detox log artifacts holding the E2E session token are never 
     expect(isIgnored('qa/reports/mobile/ios.sim.debug.2026-12-08 10:00:00Z/device.log')).toBe(true);
   });
 });
+
+// QA-IOS-5 (Low), re-check of the QA-IOS-3 fix: .detoxrc.js and the README now call
+//   DETOX_IOS_DEVICE "the iOS simulator's name" ("It must be a simulator that exists: `xcrun simctl
+//   list devices available` lists them"; README: "any other existing simulator"), and the build's
+//   `-destination "platform=iOS Simulator,name=<value>"` does select by name. But Detox's device query
+//   is still `{ type: <value> }`, which Detox 20.51.4 turns into `applesimutils --list --byType <value>`
+//   (SimulatorQuery.js, SimulatorAllocDriver._queryDevices): a DEVICE TYPE. Any simulator whose name
+//   is not also a device type name (a renamed or second simulator, e.g. "iPhone 17 (E2E)", which
+//   `simctl list devices available` lists) builds fine and then fails `detox test` with "Failed to find
+//   a device by type". Only the default names, where name == type, work. The build and the test must
+//   pick the simulator by the same attribute.
+describe('QA-IOS-5: the iOS build destination and the Detox device query pick the same simulator', () => {
+  const CONFIG = path.resolve(__dirname, '../.detoxrc.js');
+
+  function loadConfig(device) {
+    const saved = process.env.DETOX_IOS_DEVICE;
+    process.env.DETOX_IOS_DEVICE = device;
+    try {
+      let config;
+      jest.isolateModules(() => {
+        config = require(CONFIG); // eslint-disable-line global-require
+      });
+      return config;
+    } finally {
+      if (saved === undefined) delete process.env.DETOX_IOS_DEVICE;
+      else process.env.DETOX_IOS_DEVICE = saved;
+    }
+  }
+
+  it.each(['iPhone 17', 'iPhone 17 (E2E)'])('DETOX_IOS_DEVICE=%s', (device) => {
+    const config = loadConfig(device);
+    const iosApp = config.apps[config.configurations['ios.sim.debug'].app];
+    const query = config.devices[config.configurations['ios.sim.debug'].device].device;
+    const destination = iosApp.build.match(/-destination "platform=iOS Simulator,(name|id)=([^"]+)"/);
+    expect(destination).not.toBeNull();
+    const [, by, value] = destination;
+    expect(value).toBe(device);
+    // xcodebuild's name= is Detox's `name`, its id= is Detox's `id`.
+    expect({ query }).toEqual({ query: { [by]: value } });
+  });
+});
