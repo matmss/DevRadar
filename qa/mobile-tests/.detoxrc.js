@@ -10,8 +10,10 @@
 //   DETOX_HEADLESS=1         no emulator window
 //   DETOX_IOS_DEVICE         the iOS simulator's name (default "iPhone 17", Xcode 26's iOS 26
 //                            runtime). It must be a simulator that exists: `xcrun simctl list devices
-//                            available` lists them. The build's -destination targets it too, so only
-//                            its architecture is compiled.
+//                            available` lists them. Both the build (-destination name=, so only its
+//                            architecture is compiled) and Detox (`device: { name }`, i.e.
+//                            `applesimutils --list --byName`) pick it by name, never by device type,
+//                            so a renamed or extra simulator such as "iPhone 17 (E2E)" works (QA-IOS-5).
 // iOS needs Xcode, not the Command Line Tools: when `xcode-select -p` is not Xcode's Developer
 // directory, export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer for every command
 // (build, Detox, Maestro). Detox 20.51.4 also needs applesimutils (`brew tap wix/brew`, trusting
@@ -52,7 +54,7 @@ module.exports = {
     },
   },
   devices: {
-    simulator: { type: 'ios.simulator', device: { type: IOS_DEVICE } },
+    simulator: { type: 'ios.simulator', device: { name: IOS_DEVICE } },
     emulator: {
       type: 'android.emulator',
       device: { avdName: 'Pixel_6a_API_34' },

@@ -93,9 +93,10 @@ tool's JDK 24+ warning on stderr). Not JDK 11 either: Gradle 9 and Maestro need 
 Google Maps: `GOOGLE_MAPS_API_KEY` in the build's environment (never in a file); the Detox build
 command defaults it to a placeholder, which shows a map without tiles. Without any key the map
 screen crashes the app (BUG-016).
-iOS: Xcode (26.3 used) with an `iPhone 17` simulator (any other existing simulator:
-`DETOX_IOS_DEVICE="iPhone 17 Pro"`, also the build's destination; `xcrun simctl list devices
-available` lists them), CocoaPods and applesimutils. If `xcode-select -p` is the Command
+iOS: Xcode (26.3 used) with a simulator named `iPhone 17` (any other existing simulator, by its
+name: `DETOX_IOS_DEVICE="iPhone 17 Pro"` or `"iPhone 17 (E2E)"`; the build's destination and
+Detox's device query both select by that name; `xcrun simctl list devices available` lists
+them), CocoaPods and applesimutils. If `xcode-select -p` is the Command
 Line Tools, `export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` in every shell
 below (build, Detox, Maestro).
 
