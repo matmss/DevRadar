@@ -100,7 +100,7 @@ them), CocoaPods and applesimutils. If `xcode-select -p` is the Command
 Line Tools, `export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` in every shell
 below (build, Detox, Maestro).
 
-- **CocoaPods 1.16 on Ruby 2.7 or newer** (3.x recommended), never macOS's system Ruby 2.6:
+- **CocoaPods 1.16+ on Ruby 2.7 or newer** (3.x recommended), never macOS's system Ruby 2.6:
   Expo SDK 57's pod scripts (`expo-modules-autolinking/scripts/ios/precompiled_modules.rb`) use
   Ruby 2.7 methods (`filter_map`), and CocoaPods' current dependencies no longer install on 2.6.
   Use a Ruby from a version manager (rbenv, asdf, mise) or Homebrew's `ruby` (put its `bin` first
