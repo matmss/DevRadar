@@ -1,7 +1,7 @@
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { defineFeature, loadFeature } = require('jest-cucumber');
-const { device, element, by, waitFor, expect } = require('detox');
+const { device, element, by, waitFor, expect, system } = require('detox');
 
 const { DEVICE_LOCATION, E2E_USER_LOGIN, E2E_TOKEN_ARG } = require('./support/e2e-config');
 const seed = require('./support/seed');
@@ -171,6 +171,28 @@ async function launchSignedIn({ granted = true } = {}) {
   });
 }
 
+// The iOS location alert's buttons ("Don't Allow" has a typographic apostrophe, U+2019).
+const IOS_ALLOW_LOCATION = 'Allow While Using App';
+const IOS_DENY_LOCATION = `Don${String.fromCharCode(0x2019)}t Allow`;
+
+/**
+ * iOS only: answers the system's location alert if one is up. Detox sets the permission through
+ * `simctl privacy` before the launch, which normally means no alert; on 2026-12-08 (iOS 26.3
+ * simulator, a heavily loaded host) the alert still showed once over the map, and it covers the
+ * app for every later step. An alert that is not there costs one failed system query.
+ * @param {boolean} allow
+ */
+async function answerLocationAlert(allow) {
+  if (device.getPlatform() !== 'ios') return;
+  const button = system.element(by.system.label(allow ? IOS_ALLOW_LOCATION : IOS_DENY_LOCATION));
+  try {
+    await expect(button).toExist();
+  } catch (err) {
+    return; // no alert
+  }
+  await button.tap();
+}
+
 /**
  * Waits for the map, refreshing the test location meanwhile. If the app gave up on the position
  * ("unavailable", e.g. a slow first fix), "Tentar novamente" asks again, as a user would.
@@ -180,10 +202,12 @@ async function waitForMap() {
   for (;;) {
     try {
       await waitFor(element(by.id('map-view'))).toBeVisible().withTimeout(5000);
+      await answerLocationAlert(true); // an iOS alert over the map would block the next steps
       return;
     } catch (err) {
       if (Date.now() > deadline) throw err;
     }
+    await answerLocationAlert(true);
     await setDeviceLocation();
     try {
       await expect(element(by.id('location-retry-button'))).toBeVisible();
@@ -209,13 +233,29 @@ async function expectMarkers(devs) {
 }
 
 /**
- * Taps the marker of a developer seeded at the device's position: the map is centered there, so the
- * marker sits just above the map's center (its anchor is the bottom middle of the 54 dp avatar).
+ * Taps the marker of developer `dev`. On iOS (Apple Maps) a marker is a view: it is tapped by its
+ * testID. On Android Google Maps draws it (BUG-017), so the developer must be seeded at the
+ * device's position: the map is centered there, and the marker sits just above the map's center
+ * (its anchor is the bottom middle of the 54 dp avatar).
  */
-async function tapMarkerAtCenter() {
-  const { width, height } = await element(by.id('map-view')).getAttributes();
-  const density = device.getPlatform() === 'android' ? await screenDensity() : 1;
-  await element(by.id('map-view')).tap({ x: width / density / 2, y: height / density / 2 - 27 });
+async function tapMarker(dev) {
+  if (device.getPlatform() === 'ios') {
+    await element(by.id(`marker-${dev._id}`)).tap();
+    return;
+  }
+  const { width, height } = await mapSize();
+  await element(by.id('map-view')).tap({ x: width / 2, y: height / 2 - 27 });
+}
+
+/**
+ * The map's size in the unit tap() takes (points on iOS, dp on Android). getAttributes() answers
+ * `frame` in points on iOS, and `width`/`height` in pixels on Android.
+ */
+async function mapSize() {
+  const attributes = await element(by.id('map-view')).getAttributes();
+  if (device.getPlatform() === 'ios') return { width: attributes.frame.width, height: attributes.frame.height };
+  const density = await screenDensity();
+  return { width: attributes.width / density, height: attributes.height / density };
 }
 
 /** Android display density (px per dp): getAttributes() answers pixels, tap() takes dp. */
@@ -236,7 +276,9 @@ defineFeature(feature, (test) => {
 
   test('Without a session token the app shows the sign-in screen', ({ given, then, and }) => {
     given('the app is launched without a session token', async () => {
-      // A fresh install: no stored session, and no launch argument.
+      // A fresh install: no stored session, and no launch argument. On iOS the Keychain (where
+      // expo-secure-store keeps the session) outlives an uninstall, so it is reset as well.
+      if (device.getPlatform() === 'ios') await device.clearKeychain();
       await launchAppWithRetry({ delete: true, newInstance: true });
     });
 
@@ -302,16 +344,19 @@ defineFeature(feature, (test) => {
   });
 
   test("Tapping a marker shows the developer's callout details", ({ given, when, then }) => {
+    let dev;
+
     given('a developer marker is visible on the map', async () => {
       await seed.seedDeveloper({ login: 'e2e-react-dev', techs: ['ReactJS'], ...DEVICE_LOCATION });
       await launchSignedIn();
       await waitForMap();
       await search('ReactJS');
-      await expectMarkers(await seed.searchNearby(['ReactJS']));
+      [dev] = await seed.searchNearby(['ReactJS']);
+      await expectMarkers([dev]);
     });
 
     when('I tap the marker', async () => {
-      await tapMarkerAtCenter();
+      await tapMarker(dev);
     });
 
     then("a callout should display the developer's name, bio and techs", async () => {
@@ -323,22 +368,29 @@ defineFeature(feature, (test) => {
   });
 
   test('Tapping the callout opens the GitHub profile', ({ given, when, then }) => {
+    let dev;
+
     given("a developer's callout is open", async () => {
       await seed.seedDeveloper({ login: 'e2e-react-dev', techs: ['ReactJS'], ...DEVICE_LOCATION });
       await launchSignedIn();
       await waitForMap();
       await search('ReactJS');
-      await expectMarkers(await seed.searchNearby(['ReactJS']));
-      await tapMarkerAtCenter();
+      [dev] = await seed.searchNearby(['ReactJS']);
+      await expectMarkers([dev]);
+      await tapMarker(dev);
       await waitFor(element(by.id('callout-name'))).toExist().withTimeout(10000);
     });
 
     when('I tap the callout', async () => {
+      if (device.getPlatform() === 'ios') {
+        // Apple Maps shows the callout as a view: tapped by its testID.
+        await element(by.id(`callout-${dev._id}`)).tap();
+        return;
+      }
       // Google Maps draws the callout as an info window (a bitmap): tap where it is, just above
       // the marker.
-      const { width, height } = await element(by.id('map-view')).getAttributes();
-      const density = device.getPlatform() === 'android' ? await screenDensity() : 1;
-      await element(by.id('map-view')).tap({ x: width / density / 2, y: height / density / 2 - 54 - 40 });
+      const { width, height } = await mapSize();
+      await element(by.id('map-view')).tap({ x: width / 2, y: height / 2 - 54 - 40 });
     });
 
     then('the app should navigate to the Profile screen', async () => {
@@ -384,7 +436,12 @@ defineFeature(feature, (test) => {
     });
 
     then('the app should not crash', async () => {
-      await waitFor(element(by.id('location-error'))).toBeVisible().withTimeout(SCREEN_TIMEOUT_MS);
+      try {
+        await waitFor(element(by.id('location-error'))).toBeVisible().withTimeout(SCREEN_TIMEOUT_MS / 2);
+      } catch (err) {
+        await answerLocationAlert(false); // iOS: an alert despite the revoked permission, see there
+        await waitFor(element(by.id('location-error'))).toBeVisible().withTimeout(SCREEN_TIMEOUT_MS / 2);
+      }
       await expect(element(by.id('sign-out-button'))).toBeVisible();
     });
 

@@ -8,6 +8,15 @@
 //   DETOX_BOOT_ARGS          emulator flags (default "-no-boot-anim"; e.g. "-no-snapshot -no-boot-anim"
 //                            for a cold boot)
 //   DETOX_HEADLESS=1         no emulator window
+//   DETOX_IOS_DEVICE         the iOS simulator's device type (default "iPhone 17", Xcode 26's iOS 26
+//                            runtime; `xcrun simctl list devicetypes` lists them). The build
+//                            targets it too, so only its architecture is compiled.
+// iOS needs Xcode, not the Command Line Tools: when `xcode-select -p` is not Xcode's Developer
+// directory, export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer for every command
+// (build, Detox, Maestro); applesimutils (`brew tap wix/brew && brew install applesimutils`) sets
+// the location permission.
+const IOS_DEVICE = process.env.DETOX_IOS_DEVICE || 'iPhone 17';
+
 /** @type {Detox.DetoxConfig} */
 module.exports = {
   testRunner: {
@@ -29,12 +38,15 @@ module.exports = {
     'ios.debug': {
       type: 'ios.app',
       binaryPath: '../../dev/mobile/ios/build/Build/Products/Debug-iphonesimulator/mobile.app',
+      // Pods first: `cd ../../dev/mobile/ios && pod install` (ios/Pods is not checked in).
+      // EXPO_PUBLIC_E2E only matters for a bundle embedded in the app (a release build); a debug
+      // build loads its JS from `npm run metro:e2e:ios`, which sets it.
       build:
-        "cd ../../dev/mobile && EXPO_PUBLIC_E2E=1 xcodebuild -workspace ios/mobile.xcworkspace -scheme mobile -configuration Debug -sdk iphonesimulator -derivedDataPath ios/build",
+        `cd ../../dev/mobile && EXPO_PUBLIC_E2E=1 xcodebuild -workspace ios/mobile.xcworkspace -scheme mobile -configuration Debug -sdk iphonesimulator -destination "platform=iOS Simulator,name=${IOS_DEVICE}" -derivedDataPath ios/build COMPILER_INDEX_STORE_ENABLE=NO build`,
     },
   },
   devices: {
-    simulator: { type: 'ios.simulator', device: { type: 'iPhone 15' } },
+    simulator: { type: 'ios.simulator', device: { type: IOS_DEVICE } },
     emulator: {
       type: 'android.emulator',
       device: { avdName: 'Pixel_6a_API_34' },

@@ -3,6 +3,13 @@ appId: com.matmss.mobile
 # Covers: US-7 "Signed out" (@smoke), and that the E2E sign-in path needs a token: a fresh install
 # launched WITHOUT a session token argument shows the real "Entrar com GitHub" screen, not the map,
 # even in an E2E build. Needs no backend and no GitHub account.
+# On iOS clearState leaves the Keychain alone, where expo-secure-store keeps the session: an earlier
+# flow's session would sign this launch in. Reset it as well (iOS only).
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - clearKeychain
 - launchApp:
     clearState: true
 # On a loaded host, Android's own ANR dialog ("<process> isn't responding") can show over the app
