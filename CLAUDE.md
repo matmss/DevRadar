@@ -70,7 +70,11 @@ drop those edits) plus `pod install` (`Podfile.lock`, `mobile.xcworkspace`; `Pod
 are ignored by `ios/.gitignore`, run `pod install` per checkout); no hand edits. `config.test.js`
 checks its URL scheme, bundle identifier and location usage string. iOS builds need Xcode, not the
 Command Line Tools: `export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` when
-`xcode-select -p` is not Xcode's.
+`xcode-select -p` is not Xcode's. `pod install` needs CocoaPods 1.16 on **Ruby 2.7+**, not macOS's
+system Ruby 2.6 (Expo SDK 57's pod scripts use `filter_map`): a Ruby from a version manager or
+Homebrew, then `gem install cocoapods` (no `sudo`), or Homebrew's `cocoapods`
+(`qa/mobile-tests/README.md` iOS setup). Detox on iOS also needs applesimutils (third-party tap
+`wix/brew`): simulator listing and `device.clearKeychain()`; location goes through `simctl`.
 
 **Mobile E2E sign-in (test builds only).** A build made with `EXPO_PUBLIC_E2E=1` (in the
 environment of Gradle/Xcode and Metro, never in a `dev/mobile/.env*` file) takes a session token
@@ -316,9 +320,11 @@ Routes (`dev/backend/src/routes.js`):
   ("Entrar com GitHub": PKCE via `expo-crypto` + `expo-web-browser` `openAuthSessionAsync`
   against the backend flow, `services/auth.js`); an unreachable backend shows
   `pages/SessionUnavailable.js`. The token lives in **`expo-secure-store`** (`services/session.js`),
-  never AsyncStorage. The app scheme is **`com.matmss.mobile`** (must match `app.json`,
-  `src/config.js`, the Android intent filter and the backend `MOBILE_APP_SCHEME`;
-  `dev/tests/mobile/config.test.js` checks this). Expo Go can't finish sign-in (`exp://` is refused);
+  never AsyncStorage; on iOS it is in the Keychain, which outlives deleting the app (BUG-019, open).
+  The app scheme is **`com.matmss.mobile`** (must match `app.json`, `src/config.js`, the Android
+  intent filter, the iOS `ios/mobile/Info.plist` `CFBundleURLSchemes` and every
+  `PRODUCT_BUNDLE_IDENTIFIER` in `ios/mobile.xcodeproj/project.pbxproj`, and the backend
+  `MOBILE_APP_SCHEME`; `dev/tests/mobile/config.test.js` checks this). Expo Go can't finish sign-in (`exp://` is refused);
   use a development build. Any 401 or socket auth refusal for the *current* token returns to
   sign-in; failures for a stale or null token are ignored.
 - `dev/mobile/src/pages/Main.js` is the map experience: `expo-location` for device position →

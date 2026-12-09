@@ -2,6 +2,9 @@
 .env
 **/.env
 qa/reports/
+# Detox's default artifacts folder (runs without --artifacts-location): its detox.log,
+# detox.trace.json and iOS device.log can hold the E2E session token (QA-IOS-1).
+qa/mobile-tests/artifacts/
 # Lockfiles: one per install root (what CI runs `npm ci` in and Dependabot scans).
 # Any other package-lock.json, e.g. from a standalone install inside qa/*-tests, is a stray.
 **/package-lock.json

@@ -8,13 +8,17 @@
 //   DETOX_BOOT_ARGS          emulator flags (default "-no-boot-anim"; e.g. "-no-snapshot -no-boot-anim"
 //                            for a cold boot)
 //   DETOX_HEADLESS=1         no emulator window
-//   DETOX_IOS_DEVICE         the iOS simulator's device type (default "iPhone 17", Xcode 26's iOS 26
-//                            runtime; `xcrun simctl list devicetypes` lists them). The build
-//                            targets it too, so only its architecture is compiled.
+//   DETOX_IOS_DEVICE         the iOS simulator's name (default "iPhone 17", Xcode 26's iOS 26
+//                            runtime). It must be a simulator that exists: `xcrun simctl list devices
+//                            available` lists them. The build's -destination targets it too, so only
+//                            its architecture is compiled.
 // iOS needs Xcode, not the Command Line Tools: when `xcode-select -p` is not Xcode's Developer
 // directory, export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer for every command
-// (build, Detox, Maestro); applesimutils (`brew tap wix/brew && brew install applesimutils`) sets
-// the location permission.
+// (build, Detox, Maestro). Detox 20.51.4 also needs applesimutils (`brew tap wix/brew`, trusting
+// the third-party tap, then `brew install applesimutils`): it runs `applesimutils --list` on every
+// run to find the simulator, and `--clearKeychain` for device.clearKeychain(), which the sign-in
+// scenario needs on iOS (BUG-019). The location permission and position go through `xcrun simctl`
+// (privacy / location), not applesimutils.
 const IOS_DEVICE = process.env.DETOX_IOS_DEVICE || 'iPhone 17';
 
 /** @type {Detox.DetoxConfig} */
@@ -39,8 +43,10 @@ module.exports = {
       type: 'ios.app',
       binaryPath: '../../dev/mobile/ios/build/Build/Products/Debug-iphonesimulator/mobile.app',
       // Pods first: `cd ../../dev/mobile/ios && pod install` (ios/Pods is not checked in).
-      // EXPO_PUBLIC_E2E only matters for a bundle embedded in the app (a release build); a debug
-      // build loads its JS from `npm run metro:e2e:ios`, which sets it.
+      // A Debug build embeds no JS bundle: it loads its JS from Metro (`npm run metro:e2e:ios`), and
+      // Metro's environment is what sets EXPO_PUBLIC_E2E. The variable here is harmless and has no
+      // effect on the native build. (A Release build is no E2E build anyway: __DEV__ is false
+      // there, and the launch token needs both.)
       build:
         `cd ../../dev/mobile && EXPO_PUBLIC_E2E=1 xcodebuild -workspace ios/mobile.xcworkspace -scheme mobile -configuration Debug -sdk iphonesimulator -destination "platform=iOS Simulator,name=${IOS_DEVICE}" -derivedDataPath ios/build COMPILER_INDEX_STORE_ENABLE=NO build`,
     },
