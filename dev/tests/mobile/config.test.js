@@ -31,6 +31,24 @@ describe('app scheme', () => {
     expect(viewFilter).toContain('android.intent.category.BROWSABLE');
   });
 
+  // The checked-in iOS project (expo prebuild --platform ios): the app registers the scheme as a
+  // URL type, and the bundle identifier is the scheme, in every build configuration.
+  it('is a URL scheme and the bundle identifier of the iOS app', () => {
+    const plist = read(path.join(MOBILE_DIR, 'ios/mobile/Info.plist'));
+    const urlTypes = plist.match(/<key>CFBundleURLTypes<\/key>\s*<array>([\s\S]*?)<\/array>\s*<key>/);
+    expect(urlTypes).not.toBeNull();
+    const schemes = urlTypes[1].match(/<key>CFBundleURLSchemes<\/key>\s*<array>([\s\S]*?)<\/array>/);
+    expect(schemes).not.toBeNull();
+    expect(schemes[1].match(/<string>([^<]*)<\/string>/g)).toContain(`<string>${APP_SCHEME}</string>`);
+    expect(plist).toMatch(/<key>CFBundleIdentifier<\/key>\s*<string>\$\(PRODUCT_BUNDLE_IDENTIFIER\)<\/string>/);
+
+    const project = read(path.join(MOBILE_DIR, 'ios/mobile.xcodeproj/project.pbxproj'));
+    // Quoted as prebuild writes it, unquoted once `pod install` has rewritten the project.
+    const bundleIds = [...project.matchAll(/PRODUCT_BUNDLE_IDENTIFIER = "?([^";]*)"?;/g)].map((match) => match[1]);
+    expect(bundleIds.length).toBeGreaterThanOrEqual(2); // Debug and Release
+    bundleIds.forEach((bundleId) => expect(bundleId).toBe(APP_SCHEME));
+  });
+
   it('excludes the secure store from Android Auto Backup', () => {
     const manifest = read(path.join(MOBILE_DIR, 'android/app/src/main/AndroidManifest.xml'));
     expect(manifest).toContain('android:fullBackupContent="@xml/secure_store_backup_rules"');
@@ -73,6 +91,11 @@ describe('E2E launch token flag', () => {
     const { scripts } = JSON.parse(read(path.join(MOBILE_DIR, 'package.json')));
     Object.values(scripts).forEach((script) => expect(script).not.toMatch(FLAG));
     expect(read(path.join(MOBILE_DIR, 'android/gradle.properties'))).not.toMatch(FLAG);
+    // Nor the iOS project: the build settings, the environment Xcode's script phases source, and
+    // the Podfile's properties.
+    ['ios/mobile.xcodeproj/project.pbxproj', 'ios/.xcode.env', 'ios/Podfile', 'ios/Podfile.properties.json', 'ios/mobile/Info.plist']
+      .forEach((name) => expect({ file: name, mentions: FLAG.test(read(path.join(MOBILE_DIR, name))) })
+        .toEqual({ file: name, mentions: false }));
   });
 
   it('is off by default in the Android build, and always off in a release build (QA-E2E-1)', () => {
@@ -124,6 +147,21 @@ describe('E2E launch token flag', () => {
     const application = read(path.join(MOBILE_DIR, 'android/app/src/main/java/com/matmss/mobile/MainApplication.kt'));
     expect(application.match(/E2ELaunchArgsPackage/g)).toHaveLength(1);
     expect(application).toContain('if (BuildConfig.E2E_LAUNCH_ARGS) add(E2ELaunchArgsPackage())');
+  });
+});
+
+// iOS refuses a location request (and App Review rejects the app) without a usage string: the
+// checked-in Info.plist carries app.json's text for the "when in use" permission the app asks for.
+describe('iOS location usage string', () => {
+  it('is app.json\'s, in the checked-in Info.plist', () => {
+    const { expo } = JSON.parse(read(path.join(MOBILE_DIR, 'app.json')));
+    const text = expo.ios.infoPlist.NSLocationWhenInUseUsageDescription;
+    expect(text).toMatch(/location/);
+    const locationPlugin = expo.plugins.find((plugin) => Array.isArray(plugin) && plugin[0] === 'expo-location');
+    expect(locationPlugin[1].locationWhenInUsePermission).toBe(text);
+    const plist = read(path.join(MOBILE_DIR, 'ios/mobile/Info.plist'));
+    const stored = plist.match(/<key>NSLocationWhenInUseUsageDescription<\/key>\s*<string>([^<]*)<\/string>/);
+    expect(stored && stored[1]).toBe(text);
   });
 });
 

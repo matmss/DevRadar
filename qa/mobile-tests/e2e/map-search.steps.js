@@ -199,23 +199,48 @@ async function search(techs) {
   await element(by.id('search-button')).tap();
 }
 
+/**
+ * The testID that finds developer `dev`'s marker. On iOS (new architecture) the Marker's own
+ * testID stays on a React view outside the window, MapKit shows the marker's children: the avatar
+ * Image carries `avatar-<_id>` (BUG-018). On Android Google Maps draws the marker (BUG-017).
+ */
+function markerId(dev) {
+  return device.getPlatform() === 'ios' ? `avatar-${dev._id}` : `marker-${dev._id}`;
+}
+
 /** Waits until every developer in `devs` has a marker on the map. */
 async function expectMarkers(devs) {
   // react-native-maps keeps marker views attached but invisible (Google Maps draws them), so a
   // marker can only be found, not checked for visibility.
   for (const dev of devs) {
-    await waitFor(element(by.id(`marker-${dev._id}`))).toExist().withTimeout(15000);
+    await waitFor(element(by.id(markerId(dev)))).toExist().withTimeout(15000);
   }
 }
 
 /**
- * Taps the marker of a developer seeded at the device's position: the map is centered there, so the
- * marker sits just above the map's center (its anchor is the bottom middle of the 54 dp avatar).
+ * Taps the marker of developer `dev`. On iOS (Apple Maps) the marker's content is a view: it is
+ * tapped by its avatar's testID. On Android Google Maps draws it (BUG-017), so the developer must
+ * be seeded at the device's position: the map is centered there, and the marker sits just above
+ * the map's center (its anchor is the bottom middle of the 54 dp avatar).
  */
-async function tapMarkerAtCenter() {
-  const { width, height } = await element(by.id('map-view')).getAttributes();
-  const density = device.getPlatform() === 'android' ? await screenDensity() : 1;
-  await element(by.id('map-view')).tap({ x: width / density / 2, y: height / density / 2 - 27 });
+async function tapMarker(dev) {
+  if (device.getPlatform() === 'ios') {
+    await element(by.id(markerId(dev))).tap();
+    return;
+  }
+  const { width, height } = await mapSize();
+  await element(by.id('map-view')).tap({ x: width / 2, y: height / 2 - 27 });
+}
+
+/**
+ * The map's size in the unit tap() takes (points on iOS, dp on Android). getAttributes() answers
+ * `frame` in points on iOS, and `width`/`height` in pixels on Android.
+ */
+async function mapSize() {
+  const attributes = await element(by.id('map-view')).getAttributes();
+  if (device.getPlatform() === 'ios') return { width: attributes.frame.width, height: attributes.frame.height };
+  const density = await screenDensity();
+  return { width: attributes.width / density, height: attributes.height / density };
 }
 
 /** Android display density (px per dp): getAttributes() answers pixels, tap() takes dp. */
@@ -236,7 +261,9 @@ defineFeature(feature, (test) => {
 
   test('Without a session token the app shows the sign-in screen', ({ given, then, and }) => {
     given('the app is launched without a session token', async () => {
-      // A fresh install: no stored session, and no launch argument.
+      // A fresh install: no stored session, and no launch argument. On iOS the Keychain (where
+      // expo-secure-store keeps the session) outlives an uninstall, so it is reset as well.
+      if (device.getPlatform() === 'ios') await device.clearKeychain();
       await launchAppWithRetry({ delete: true, newInstance: true });
     });
 
@@ -297,21 +324,24 @@ defineFeature(feature, (test) => {
       await expectMarkers(expected);
       await expect(element(by.id('search-error'))).not.toExist();
       const goDevs = await seed.searchNearby(['Go']);
-      await expect(element(by.id(`marker-${goDevs[0]._id}`))).not.toExist();
+      await expect(element(by.id(markerId(goDevs[0])))).not.toExist();
     });
   });
 
   test("Tapping a marker shows the developer's callout details", ({ given, when, then }) => {
+    let dev;
+
     given('a developer marker is visible on the map', async () => {
       await seed.seedDeveloper({ login: 'e2e-react-dev', techs: ['ReactJS'], ...DEVICE_LOCATION });
       await launchSignedIn();
       await waitForMap();
       await search('ReactJS');
-      await expectMarkers(await seed.searchNearby(['ReactJS']));
+      [dev] = await seed.searchNearby(['ReactJS']);
+      await expectMarkers([dev]);
     });
 
     when('I tap the marker', async () => {
-      await tapMarkerAtCenter();
+      await tapMarker(dev);
     });
 
     then("a callout should display the developer's name, bio and techs", async () => {
@@ -323,22 +353,30 @@ defineFeature(feature, (test) => {
   });
 
   test('Tapping the callout opens the GitHub profile', ({ given, when, then }) => {
+    let dev;
+
     given("a developer's callout is open", async () => {
       await seed.seedDeveloper({ login: 'e2e-react-dev', techs: ['ReactJS'], ...DEVICE_LOCATION });
       await launchSignedIn();
       await waitForMap();
       await search('ReactJS');
-      await expectMarkers(await seed.searchNearby(['ReactJS']));
-      await tapMarkerAtCenter();
+      [dev] = await seed.searchNearby(['ReactJS']);
+      await expectMarkers([dev]);
+      await tapMarker(dev);
       await waitFor(element(by.id('callout-name'))).toExist().withTimeout(10000);
     });
 
     when('I tap the callout', async () => {
+      if (device.getPlatform() === 'ios') {
+        // Apple Maps shows the callout's content as views (the Callout's own testID is not in the
+        // window, BUG-018): tap its name.
+        await element(by.id('callout-name')).tap();
+        return;
+      }
       // Google Maps draws the callout as an info window (a bitmap): tap where it is, just above
       // the marker.
-      const { width, height } = await element(by.id('map-view')).getAttributes();
-      const density = device.getPlatform() === 'android' ? await screenDensity() : 1;
-      await element(by.id('map-view')).tap({ x: width / density / 2, y: height / density / 2 - 54 - 40 });
+      const { width, height } = await mapSize();
+      await element(by.id('map-view')).tap({ x: width / 2, y: height / 2 - 54 - 40 });
     });
 
     then('the app should navigate to the Profile screen', async () => {
@@ -370,7 +408,7 @@ defineFeature(feature, (test) => {
     });
 
     then('a new marker should appear on the map without me tapping search again', async () => {
-      await waitFor(element(by.id(`marker-${created._id}`))).toExist().withTimeout(15000);
+      await waitFor(element(by.id(markerId(created)))).toExist().withTimeout(15000);
     });
   });
 

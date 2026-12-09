@@ -9,12 +9,27 @@ appId: com.matmss.mobile
 - setLocation:
     latitude: -23.5505
     longitude: -46.6333
-- launchApp:
-    clearState: true
-    permissions:
-      location: ${LOCATION_PERMISSION || 'allow'}
-    arguments:
-      e2eSessionToken: ${MAESTRO_E2E_SESSION_TOKEN}
+# Maestro takes allow|deny for Android and inuse|never (always, unset) for iOS.
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - launchApp:
+          clearState: true
+          permissions:
+            location: ${LOCATION_PERMISSION || 'allow'}
+          arguments:
+            e2eSessionToken: ${MAESTRO_E2E_SESSION_TOKEN}
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - launchApp:
+          clearState: true
+          permissions:
+            location: "${LOCATION_PERMISSION == 'deny' ? 'never' : 'inuse'}"
+          arguments:
+            e2eSessionToken: ${MAESTRO_E2E_SESSION_TOKEN}
 # On a loaded host, Android's own ANR dialog ("<process> isn't responding") can show over the app
 # during boot (BUG-009, infra timing); "Wait" lets the system recover instead of failing the run.
 - runFlow:

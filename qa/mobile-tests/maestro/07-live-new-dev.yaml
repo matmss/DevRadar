@@ -17,7 +17,12 @@ appId: com.matmss.mobile
 - tapOn:
     id: "search-input"
 - inputText: "ReactJS"
-- hideKeyboard
+# Android only: on iOS Maestro cannot dismiss the keyboard, and the search button sits above it.
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard
 - tapOn:
     id: "search-button"
 - assertNotVisible:
@@ -42,7 +47,8 @@ appId: com.matmss.mobile
     commands:
       - extendedWaitUntil:
           visible:
-            id: "marker-${output.registeredDevId}"
+            # The avatar inside the marker (the Marker's own testID is not in the window, BUG-018).
+            id: "avatar-${output.registeredDevId}"
           timeout: 15000
 - assertNotVisible:
     id: "search-error"
