@@ -17,18 +17,31 @@ const BACKEND_DIR = path.resolve(__dirname, '../../../../dev/backend');
 const INDEX = path.join(BACKEND_DIR, 'src/index.js');
 const PRELOAD = path.resolve(__dirname, '../fixtures/startup/loopback-preload.js');
 const PROBE = path.resolve(__dirname, '../fixtures/startup/retry-probe.js');
+const DNS_PRELOAD = path.resolve(__dirname, '../fixtures/startup/dns-preload.js');
 const LOOPBACK = '127.0.0.1';
 
-/** @returns {Promise<number>} a TCP port free on 127.0.0.1 right now */
-function freePort() {
-  return new Promise((resolve, reject) => {
+// Ports are chosen here and bound seconds later (a MongoDB started late, a backend that listens
+// only once connected). Ports the OS hands out for listen(0) and outgoing connections come from
+// the ephemeral range (49152-65535 on macOS, 32768-60999 on Linux), so another process could take
+// one in between. Picking from below both ranges makes that unlikely.
+const PORT_RANGE = { from: 20000, to: 30000 };
+
+/** @param {number} port @returns {Promise<boolean>} whether 127.0.0.1:<port> can be bound now */
+function canBind(port) {
+  return new Promise((resolve) => {
     const probe = net.createServer();
-    probe.once('error', reject);
-    probe.listen(0, LOOPBACK, () => {
-      const { port } = probe.address();
-      probe.close(() => resolve(port));
-    });
+    probe.once('error', () => resolve(false));
+    probe.listen(port, LOOPBACK, () => probe.close(() => resolve(true)));
   });
+}
+
+/** @returns {Promise<number>} a TCP port free on 127.0.0.1 right now, outside the ephemeral range */
+async function freePort() {
+  for (let tries = 0; tries < 50; tries += 1) {
+    const port = PORT_RANGE.from + Math.floor(Math.random() * (PORT_RANGE.to - PORT_RANGE.from));
+    if (await canBind(port)) return port;
+  }
+  throw new Error(`No free port in ${PORT_RANGE.from}-${PORT_RANGE.to} after 50 tries`);
 }
 
 /**
@@ -48,27 +61,29 @@ function tcpProbe(port) {
 /**
  * Starts the backend.
  * @param {object} world - the scenario's world; the process is added to world.backendProcesses
- * @param {{ mongoUri: string, jwtSecret: string }} options
- * @returns {Promise<object>} the handle: { child, port, lines, exit, text(), waitForLine(), exited() }
+ * @param {{ mongoUri: string, jwtSecret: string, port?: number | string, env?: object, preloads?: string[] }} options
+ *   `port`: the PORT value (default: a free port); `env`: more variables; `preloads`: more `-r` files
+ * @returns {Promise<object>} the handle: { child, port, lines, exit, text(), waitForLines(), closed }
  */
-async function startBackendProcess(world, { mongoUri, jwtSecret }) {
-  const port = await freePort();
+async function startBackendProcess(world, { mongoUri, jwtSecret, port, env = {}, preloads = [] }) {
+  const chosenPort = port === undefined ? await freePort() : port;
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'devradar-startup-'));
   world.backendTempDirs.push(cwd);
-  const child = spawn(process.execPath, ['-r', PRELOAD, INDEX], {
+  const child = spawn(process.execPath, ['-r', PRELOAD, ...preloads.flatMap((file) => ['-r', file]), INDEX], {
     cwd,
     env: {
       PATH: process.env.PATH,
-      PORT: String(port),
+      PORT: String(chosenPort),
       MONGO_URI: mongoUri,
       JWT_SECRET: jwtSecret,
       DOTENV_CONFIG_QUIET: 'true',
+      ...env,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const handle = {
     child,
-    port,
+    port: chosenPort,
     startedAt: Date.now(),
     lines: [], // { stream: 'stdout' | 'stderr', text, at (ms since start) }
     exit: null, // { code, signal, at } once ended
@@ -168,6 +183,7 @@ async function stopBackendProcesses(world) {
 
 module.exports = {
   LOOPBACK,
+  DNS_PRELOAD,
   freePort,
   tcpProbe,
   startBackendProcess,

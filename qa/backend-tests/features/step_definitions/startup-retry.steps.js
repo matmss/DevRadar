@@ -2,6 +2,7 @@
 // as a child process (support/backend-process.js) against a MongoMemoryServer of its own, started
 // late, stopped, restarted or with access control, per scenario.
 const { Before, After, Given, When, Then } = require('@cucumber/cucumber');
+const net = require('net');
 const { expect } = require('chai');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { MongoClient } = require('../../../../dev/backend/node_modules/mongodb');
@@ -13,7 +14,10 @@ const {
   startBackendProcess,
   runRetryProbe,
   stopBackendProcesses,
+  DNS_PRELOAD,
 } = require('../support/backend-process');
+const { startFakeDns } = require('../support/fake-dns');
+const { startFakeMongod, helloDoc } = require('../support/fake-mongod');
 const { TEST_JWT_SECRET } = require('../support/auth-config');
 const { testSessionToken } = require('../support/session');
 
@@ -33,6 +37,8 @@ Before({ tags: '@startup-retry' }, function () {
   this.backendTempDirs = [];
   this.scenarioMongods = [];
   this.mongoClients = [];
+  this.portBlockers = [];
+  this.fakeDnsServers = [];
 });
 
 After({ tags: '@startup-retry', timeout: 30000 }, async function () {
@@ -41,6 +47,8 @@ After({ tags: '@startup-retry', timeout: 30000 }, async function () {
   for (const mongod of this.scenarioMongods) {
     await mongod.stop({ doCleanup: true, force: true }).catch(() => {});
   }
+  for (const blocker of this.portBlockers) await new Promise((resolve) => { blocker.close(() => resolve()); });
+  for (const fake of this.fakeDnsServers) await fake.close();
 });
 
 /** @param {object} world @returns {object} the scenario's (only) backend process */
@@ -151,6 +159,34 @@ Given(
   }
 );
 
+Given('a MongoDB on the port the backend will use that answers the handshake as MongoDB 4.2', async function () {
+  // Wire version 8 is MongoDB 4.2; driver 7 needs 9 (4.4) at least. The fake mongod
+  // (support/fake-mongod.js, QA's) answers every handshake so; closed by startup-retry-review.steps.js.
+  const fake = await startFakeMongod(() => ({ doc: helloDoc({ maxWireVersion: 8 }) }));
+  this.fakeMongods = [...(this.fakeMongods || []), fake];
+  this.mongoPort = fake.port;
+  this.mongoUri = `mongodb://${LOOPBACK}:${fake.port}/${DB_NAME}?${SELECTION}`;
+});
+
+Given('a DNS server that refuses every query', async function () {
+  this.fakeDns = await startFakeDns('refused');
+  this.fakeDnsServers.push(this.fakeDns);
+});
+
+Given('another process listens on 127.0.0.1 on a port', async function () {
+  const blocker = net.createServer();
+  this.blockedPort = await freePort();
+  await new Promise((resolve, reject) => {
+    blocker.once('error', reject);
+    blocker.listen(this.blockedPort, LOOPBACK, resolve);
+  });
+  this.portBlockers.push(blocker);
+});
+
+Then('the DNS server should have been asked at least {int} times', function (count) {
+  expect(this.fakeDns.queries()).to.be.at.least(count);
+});
+
 When('MongoDB starts on that port', { timeout: 60000 }, async function () {
   await startScenarioMongod(this);
 });
@@ -176,6 +212,27 @@ When('the backend process is started with MONGO_URI {string}', async function (m
 When('the backend process is started with user {string} and password {string}', async function (user, password) {
   const mongoUri = `mongodb://${user}:${password}@${LOOPBACK}:${this.mongoPort}/${DB_NAME}?authSource=admin&${SELECTION}`;
   await startBackendProcess(this, { mongoUri, jwtSecret: TEST_JWT_SECRET });
+});
+
+When('the backend process is started without credentials', async function () {
+  await startBackendProcess(this, { mongoUri: this.mongoUri, jwtSecret: TEST_JWT_SECRET });
+});
+
+When('the backend process is started with PORT {string}', async function (port) {
+  await startBackendProcess(this, { mongoUri: this.mongoUri, jwtSecret: TEST_JWT_SECRET, port });
+});
+
+When('the backend process is started on that port', async function () {
+  await startBackendProcess(this, { mongoUri: this.mongoUri, jwtSecret: TEST_JWT_SECRET, port: this.blockedPort });
+});
+
+When('the backend process is started with MONGO_URI {string} and that DNS server', async function (mongoUri) {
+  await startBackendProcess(this, {
+    mongoUri,
+    jwtSecret: TEST_JWT_SECRET,
+    env: { DEVRADAR_TEST_DNS: this.fakeDns.address },
+    preloads: [DNS_PRELOAD],
+  });
 });
 
 When(/^the backend has logged (\d+) failed MongoDB connection attempts?$/, STEP_TIMEOUT, async function (count) {
@@ -211,14 +268,22 @@ Then(/^the backend process should end by (SIGTERM|SIGINT) within (\d+) seconds?$
   expect(exit.at - this.signalSentAt).to.be.at.most(limitMs);
 });
 
-Then(/^the backend process should exit with code (\d+) within (\d+) seconds?$/, { timeout: 15000 }, async function (code, seconds) {
-  const handle = backend(this);
-  const limitMs = Number(seconds) * 1000;
-  const exit = await Promise.race([handle.closed, sleep(limitMs + 5000).then(() => null)]);
-  expect(exit, `the backend did not exit. Output:\n${handle.text()}`).to.not.equal(null);
-  expect(exit.code).to.equal(Number(code));
-  expect(exit.at, 'exit took too long').to.be.at.most(limitMs);
-});
+// "Fast" is measured from the process's first output line (Node and the backend's modules take a
+// while to load on a busy machine); the bound from the start only tells it from the old 30 s.
+Then(
+  /^the backend process should exit with code (\d+) within (\d+) seconds of starting and within (\d+) seconds? of its first line$/,
+  { timeout: 25000 },
+  async function (code, seconds, afterFirstLine) {
+    const handle = backend(this);
+    const limitMs = Number(seconds) * 1000;
+    const exit = await Promise.race([handle.closed, sleep(limitMs + 5000).then(() => null)]);
+    expect(exit, `the backend did not exit. Output:\n${handle.text()}`).to.not.equal(null);
+    expect(exit.code, `Output:\n${handle.text()}`).to.equal(Number(code));
+    expect(exit.at, 'exit took too long after the start').to.be.at.most(limitMs);
+    expect(handle.lines.length, 'the backend printed nothing').to.be.above(0);
+    expect(exit.at - handle.lines[0].at, 'exit took too long after the first line').to.be.at.most(Number(afterFirstLine) * 1000);
+  }
+);
 
 // --- Its log ------------------------------------------------------------------------------------
 
@@ -259,21 +324,22 @@ Then('the backend should have logged {string} once', function (text) {
 });
 
 Then(
-  /^every retry line should have the form "MongoDB connection attempt <n> failed \(MongooseServerSelectionError\); retrying in <s> s"$/,
+  /^every retry line should have the form "MongoDB connection attempt <n> failed \(MongooseServerSelectionError: Unknown, MongoNetworkError code ECONNREFUSED\); retrying in <s> s"$/,
   function () {
     const retries = backend(this).matching(RETRY_LINE);
     expect(retries.length).to.be.at.least(1);
     retries.forEach((line, index) => {
       expect(line.stream).to.equal('stderr');
       expect(line.text).to.match(
-        new RegExp(`^MongoDB connection attempt ${index + 1} failed \\(MongooseServerSelectionError\\); retrying in \\d+\\.\\d s$`)
+        new RegExp(`^MongoDB connection attempt ${index + 1} failed \\(MongooseServerSelectionError: Unknown, MongoNetworkError code ECONNREFUSED\\); retrying in \\d+\\.\\d s$`)
       );
     });
   }
 );
 
-Then('the backend output should be exactly the line {string}', function (text) {
+Then('the backend output should be exactly the line {string}', function (template) {
   const handle = backend(this);
+  const text = template.replace('<its port>', String(handle.port));
   expect(handle.lines.map((line) => line.text).filter((line) => line.trim() !== '')).to.deep.equal([text]);
   expect(handle.lines.find((line) => line.text === text).stream).to.equal('stderr');
 });

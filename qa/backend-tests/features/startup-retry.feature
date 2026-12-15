@@ -25,7 +25,7 @@ Feature: The first MongoDB connection at startup is retried, and the backend lis
     And the backend's live event bus should have inserted its start marker in dev_events
     And a signed-in GET "/devs/me" on the backend process should answer 404 with code "dev_not_found"
     And a signed-in GET "/devs" on the backend process should answer 200
-    And every retry line should have the form "MongoDB connection attempt <n> failed (MongooseServerSelectionError); retrying in <s> s"
+    And every retry line should have the form "MongoDB connection attempt <n> failed (MongooseServerSelectionError: Unknown, MongoNetworkError code ECONNREFUSED); retrying in <s> s"
 
   @regression @P1
   Scenario: Until MongoDB is connected the port refuses connections, then it serves with no restart (AC-7)
@@ -53,14 +53,14 @@ Feature: The first MongoDB connection at startup is retried, and the backend lis
   @regression @P1
   Scenario: A malformed MONGO_URI ends the process at once with one line, before listening (AC-5)
     When the backend process is started with MONGO_URI "mongodb://"
-    Then the backend process should exit with code 1 within 3 seconds
+    Then the backend process should exit with code 1 within 10 seconds of starting and within 1 second of its first line
     And the backend output should be exactly the line "MongoDB connection failed, not retrying (MongoParseError). Check MONGO_URI and the credentials."
 
   @regression @P1
   Scenario: A wrong password ends the process at once with one line naming only the class and code (AC-5, AC-6)
     Given MongoDB with access control is running on the port the backend will use, with user "usr-9f3" and password "pw-7q2x"
     When the backend process is started with user "usr-9f3" and password "pw-wr0ng-5z"
-    Then the backend process should exit with code 1 within 3 seconds
+    Then the backend process should exit with code 1 within 10 seconds of starting and within 1 second of its first line
     And the backend output should be exactly the line "MongoDB connection failed, not retrying (MongoServerError, code 18). Check MONGO_URI and the credentials."
     And the backend output should contain none of "usr-9f3", "pw-wr0ng-5z", "mongodb://", "Authentication failed", the MongoDB address or a stack frame
 
@@ -68,7 +68,8 @@ Feature: The first MongoDB connection at startup is retried, and the backend lis
   Scenario: Retry lines name no credential, host or URI (AC-6)
     When the backend process is started with MONGO_URI "mongodb://usr-9f3:pw-7q2x@host-4k1.invalid:27017/db?serverSelectionTimeoutMS=2000"
     And the backend has logged 2 failed MongoDB connection attempts
-    Then the backend output should contain none of "usr-9f3", "pw-7q2x", "host-4k1", "27017", "mongodb://", "ENOTFOUND", "getaddrinfo" or a stack frame
+    Then the first retry line should be "MongoDB connection attempt 1 failed (MongooseServerSelectionError: Unknown, MongoNetworkError code ENOTFOUND); retrying in <s> s"
+    And the backend output should contain none of "usr-9f3", "pw-7q2x", "host-4k1", "27017", "mongodb://", "getaddrinfo", ".invalid" or a stack frame
     And the backend process should still be running
 
   @regression @P1 @edge
@@ -115,3 +116,49 @@ Feature: The first MongoDB connection at startup is retried, and the backend lis
     And the probe should have logged 15 retry lines and "MongoDB connected after 16 attempts"
     And the probe should have reported the Dev indexes "github_id_unique" and "github_username_unique_ci"
     And the probe output should contain no "MaxListenersExceededWarning", no "UnhandledPromiseRejection" and no other process warning
+
+  # --- After QA's review (QA-F5-1/2 are in startup-retry-review.feature and the unit tests) ------
+
+  @regression @P2 @edge
+  Scenario: A MongoDB older than 4.4 is retried, and the retry line says why without naming the server (gap 3, AC-6)
+    Given a MongoDB on the port the backend will use that answers the handshake as MongoDB 4.2
+    When the backend process is started
+    And the backend has logged 1 failed MongoDB connection attempt
+    Then the first retry line should be "MongoDB connection attempt 1 failed (MongooseServerSelectionError: Unknown, MongoCompatibilityError); retrying in <s> s"
+    And the backend output should contain none of "wire version", "MongoDB 4", "mongodb://", the MongoDB address or a stack frame
+    And the backend process should still be running
+
+  @regression @P1 @edge
+  Scenario: A DNS server that refuses the SRV lookup of a mongodb+srv:// URI is retried (gap 4: DNS errors are retried)
+    Given a DNS server that refuses every query
+    When the backend process is started with MONGO_URI "mongodb+srv://usr-9f3:pw-7q2x@cluster0.example.test/db" and that DNS server
+    And the backend has logged 2 failed MongoDB connection attempts
+    Then the first retry line should be "MongoDB connection attempt 1 failed (Error, code EREFUSED); retrying in <s> s"
+    And the DNS server should have been asked at least 2 times
+    And the backend output should contain none of "usr-9f3", "pw-7q2x", "cluster0", "example.test", "querySrv", "mongodb+srv://" or a stack frame
+    And the backend process should still be running
+
+  @regression @P2
+  Scenario: An invalid PORT ends the process before any MongoDB attempt, with one line (nit 8)
+    Given MongoDB is not running yet on the port the backend will use
+    When the backend process is started with PORT "99999"
+    Then the backend process should exit with code 1 within 10 seconds of starting and within 1 second of its first line
+    And the backend output should be exactly the line 'Invalid PORT "99999": it must be a TCP port number from 1 to 65535.'
+
+  @regression @P2
+  Scenario: A port already in use ends the process with one line once MongoDB is connected (nit 8)
+    Given MongoDB is running on the port the backend will use
+    And another process listens on 127.0.0.1 on a port
+    When the backend process is started on that port
+    Then the backend process should exit with code 1 within 15 seconds of starting and within 1 second of its first line
+    And the backend output should be exactly the line "Could not listen on port <its port> (Error, code EADDRINUSE). Check PORT and that no other process uses it."
+
+  @regression @P2 @edge
+  Scenario: Without credentials, a MongoDB with access control is connected but not authorized: it listens, and MongoDB routes answer 500 (gap 5)
+    # Not a connect error (the handshake needs no authentication), so nothing is retried and
+    # "Server listening" is printed; the deploy guide's check GET /auth/me (section 10) catches it.
+    Given MongoDB with access control is running on the port the backend will use, with user "usr-9f3" and password "pw-7q2x"
+    When the backend process is started without credentials
+    And the backend is listening
+    Then GET "/auth/me" without a token on the backend process should answer 500 with code "internal_error"
+    And the backend should not have logged "MongoDB connect"
