@@ -418,12 +418,19 @@ instance is stopped:
   get the proxy's error (e.g. 502).
   - Proxies may re-send such a request to another instance. nginx's default
     `proxy_next_upstream error timeout` re-sends idempotent methods, including `PUT` and
-    `DELETE`, after an upstream error, as long as nothing was sent to the client yet. Then a
-    `DELETE /devs/me` that had already been committed answers 404 `dev_not_found`, and a
-    `PUT /devs/me` is applied twice.
+    `DELETE`, after an upstream error, as long as nothing was sent to the client yet.
+  - A write that committed but got no answer was stopped while holding its account lease: the
+    answer goes out when the task settles, and the lease is released after that. So the re-sent
+    request usually finds the stopped instance's lease still held (10 to 15 s left), waits its
+    5 s and answers 503 `profile_busy` (`Retry-After: 1`).
+  - Only the client's retry after that can see the effect of the first attempt: a committed
+    `DELETE /devs/me` then answers 404 `dev_not_found`, and a `PUT /devs/me` is applied (and
+    pushed) again.
+  - A request that failed before its write started is simply served by the other instance.
   - To get the error instead, set `proxy_next_upstream off;` (no failover at all), or keep the
     default and accept the re-send.
-  - This comes from nginx's documentation and was not run (section 15).
+  - The nginx part comes from nginx's documentation and was not run, and the lease outcome is
+    derived from the code (section 15).
 - **Bus events still queued** on that instance are lost. Other instances' clients catch up on
   their next search.
 
@@ -682,7 +689,9 @@ Each item says what was checked and what was not.
   - Not checked: phones, a proxy, TLS, or several instances.
 - **The nginx sample in section 5.** It was not run. The `$http_host`, header-inheritance and
   `proxy_next_upstream` points come from nginx's documented behaviour, not from a test. That
-  includes the re-sent `PUT`/`DELETE` after an instance stops mid-request (section 10).
+  includes the re-sent `PUT`/`DELETE` after an instance stops mid-request (section 10). What that
+  re-sent request then gets (usually 503 `profile_busy` from the stopped instance's lease) is
+  derived from the code, not run.
 - **TLS termination.** The backend has no TLS. Ending TLS at a proxy has not been tried with the
   own-origin check.
 - **MongoDB Atlas, or any replica set.**
