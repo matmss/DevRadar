@@ -8,7 +8,8 @@ const Dev = require('./models/Dev');
 const AuthOneTime = require('./models/AuthOneTime');
 const RateLimit = require('./models/RateLimit');
 const AccountLease = require('./models/AccountLease');
-const { connectWithRetry } = require('./utils/connectWithRetry');
+const { parsePort } = require('./config/port');
+const { connectWithRetry, isAbortError, describeError } = require('./utils/connectWithRetry');
 
 if (!process.env.MONGO_URI) {
   throw new Error('Missing MONGO_URI environment variable. Copy .env.example to .env and fill it in.');
@@ -17,6 +18,15 @@ if (!process.env.MONGO_URI) {
 // In production, refuses to start without GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET and JWT_SECRET.
 // Also warns (without printing values) about settings that are ignored, e.g. MOBILE_APP_SCHEME.
 assertAuthConfig();
+
+// Checked before the first MongoDB attempt: a bad PORT fails at once, with one line.
+let PORT;
+try {
+  PORT = parsePort(process.env.PORT);
+} catch (err) {
+  console.error(err.message);
+  process.exit(1);
+}
 
 // Express app (CORS, JSON body, routes, error handler) plus the HTTP server Socket.io shares.
 // Once listening (so connected to MongoDB, below), the server tails the live push bus, the capped
@@ -54,14 +64,37 @@ Promise.all([AuthOneTime.init(), RateLimit.init(), AccountLease.init()]).catch((
 // (unreachable, DNS, server selection) are retried without limit with backoff, one warn line per
 // attempt; bad credentials, a malformed URI or an unknown error log one line and exit 1. Nothing
 // listens until it succeeds: the port refuses connections, so a load balancer sees the instance
-// as down, and "Server listening" means MongoDB is connected. After that, the driver reconnects
-// by itself.
-const PORT = process.env.PORT || 3333;
-connectWithRetry({ uri: process.env.MONGO_URI, connect: (uri) => mongoose.connect(uri) }).then(
+// as down, and "Server listening" means MongoDB is connected (not that its user is authorized:
+// a server with access control and no credentials in MONGO_URI connects, and then its operations
+// fail). After that, the driver reconnects by itself.
+//
+// `startup` stops the retrying: a shutdown before the first connection (graceful shutdown, PR6,
+// dev/docs/09-graceful-shutdown-spec.md rule 8) calls startup.abort(), and then nothing listens.
+// No signal handler is installed here yet.
+const startup = new AbortController();
+connectWithRetry({
+  uri: process.env.MONGO_URI,
+  connect: (uri) => mongoose.connect(uri),
+  signal: startup.signal,
+}).then(
   () => {
-    server.listen(PORT, () => console.log(`Server listening on port ${PORT}`));
+    if (startup.signal.aborted) return;
+    // A listen error (EADDRINUSE, EACCES) can only show up now: one line and exit 1, no stack.
+    const onListenError = (err) => {
+      console.error(
+        `Could not listen on port ${PORT} (${describeError(err)}). `
+        + 'Check PORT and that no other process uses it.'
+      );
+      process.exit(1);
+    };
+    server.once('error', onListenError);
+    server.listen(PORT, () => {
+      server.removeListener('error', onListenError);
+      console.log(`Server listening on port ${PORT}`);
+    });
   },
-  () => {
+  (err) => {
+    if (isAbortError(err)) return; // stopped on purpose: the shutdown decides how to exit
     process.exit(1);
   }
 );
