@@ -8,6 +8,7 @@ const Dev = require('./models/Dev');
 const AuthOneTime = require('./models/AuthOneTime');
 const RateLimit = require('./models/RateLimit');
 const AccountLease = require('./models/AccountLease');
+const { connectWithRetry } = require('./utils/connectWithRetry');
 
 if (!process.env.MONGO_URI) {
   throw new Error('Missing MONGO_URI environment variable. Copy .env.example to .env and fill it in.');
@@ -18,12 +19,10 @@ if (!process.env.MONGO_URI) {
 assertAuthConfig();
 
 // Express app (CORS, JSON body, routes, error handler) plus the HTTP server Socket.io shares.
-// Once listening (and connected to MongoDB), the server tails the live push bus, the capped
+// Once listening (so connected to MongoDB, below), the server tails the live push bus, the capped
 // collection `dev_events` (multi-instance PR2, services/devEventBus.js): created capped on first
 // use; a non-capped one is logged and this instance runs with local pushes only.
 const { server } = createServer();
-
-mongoose.connect(process.env.MONGO_URI);
 
 // Builds the Dev indexes (models/Dev.js): the partial unique github_id index (one dev per GitHub
 // account; legacy devs without an id are not in it, so it always builds and no document is
@@ -48,5 +47,21 @@ Promise.all([AuthOneTime.init(), RateLimit.init(), AccountLease.init()]).catch((
   console.error('Could not build the auth_one_time / rate_limits / account_leases TTL indexes:', err.message);
 });
 
+// Both index builds above wait for the connection (mongoose queues them, with no timeout, across
+// failed attempts) and run once it opens.
+
+// The first MongoDB connection (dev/docs/10-startup-mongo-retry-spec.md): transient errors
+// (unreachable, DNS, server selection) are retried without limit with backoff, one warn line per
+// attempt; bad credentials, a malformed URI or an unknown error log one line and exit 1. Nothing
+// listens until it succeeds: the port refuses connections, so a load balancer sees the instance
+// as down, and "Server listening" means MongoDB is connected. After that, the driver reconnects
+// by itself.
 const PORT = process.env.PORT || 3333;
-server.listen(PORT, () => console.log(`Server listening on port ${PORT}`));
+connectWithRetry({ uri: process.env.MONGO_URI, connect: (uri) => mongoose.connect(uri) }).then(
+  () => {
+    server.listen(PORT, () => console.log(`Server listening on port ${PORT}`));
+  },
+  () => {
+    process.exit(1);
+  }
+);
