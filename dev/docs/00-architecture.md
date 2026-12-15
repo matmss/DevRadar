@@ -326,6 +326,18 @@ Three layers, one shared backend:
   (`qa/backend-tests/features/support/testApp.js`, `qa/web-tests/features/support/backend-server.js`)
   use it, so the wiring cannot drift. The web harness mounts its `/__test__` seed routes
   through the `beforeRoutes` option.
+- **Startup order** (`backend/src/index.js`, spec [`10-startup-mongo-retry-spec.md`](10-startup-mongo-retry-spec.md),
+  follow-up F-5): build the server (not listening), start the index builds (`Dev.init()` and the
+  TTL inits; mongoose queues them, with no timeout, until a connection opens), connect with
+  `utils/connectWithRetry.js`, and only then `server.listen(PORT)` (once) and log
+  `Server listening on port N`. The first connection retries transient errors (server selection,
+  network, DNS: by error class or code) without limit, backoff 1 s doubling to 30 s with equal
+  jitter, one warn line per attempt; any other error (bad credentials, malformed URI, unknown)
+  logs one line and exits 1. The lines carry only the error class and code. Until connected the
+  port is closed. The bus starts on `listening` (`app.js`), so it finds the connection open.
+  After the first connection the driver reconnects by itself; the helper is not run again. The
+  test harnesses connect and listen themselves and never run `index.js`;
+  `qa/backend-tests/features/startup-retry.feature` runs it as a child process.
 - **Server context** (`backend/src/serverContext.js`): every call builds its own runtime state,
   so two servers in one process share only MongoDB: the realtime hub (Socket.io and its
   `connections`, `websocket.js` `createRealtime`), the announcer (`services/devEvents.js`), the

@@ -36,6 +36,11 @@ dry-run unless `--apply`, reads `MONGO_URI` from the environment or `.env` only,
 events (clients see changes on their next search/reconnect); `list` shows `claimable_by` (the
 avatar's id, `login`, or `none` when the login is no GitHub login); runbook in `dev/docs/00-architecture.md`.
 Running more than one instance (config, proxy, rolling deploys, logs): `dev/docs/07-deploy-guide.md`.
+`index.js` connects with `utils/connectWithRetry.js` (spec `dev/docs/10-startup-mongo-retry-spec.md`)
+and listens only once connected: transient errors (unreachable, DNS, server selection) are retried
+without limit with backoff, bad credentials/malformed URI/unknown errors exit 1 with one line (class
+and code only, never the URI); the port is closed until then, so `Server listening on port N`
+means MongoDB is connected. The harnesses never run `index.js` (`startup-retry.feature` spawns it).
 
 ### Web (`dev/web/`)
 ```bash

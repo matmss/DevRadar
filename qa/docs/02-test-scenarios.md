@@ -723,6 +723,27 @@ Feature: Search and view developers on the map
   Scenario: Screen readers hear each new location message once
 ```
 
+## Feature: The first MongoDB connection at startup is retried (Backend) — covers NFR-8, F-5
+
+Automated in `qa/backend-tests/features/startup-retry.feature` (`@startup-retry @regression`, the
+first scenario also `@smoke`), which runs the real `dev/backend/src/index.js` as a child process
+against a MongoMemoryServer of its own (`serverSelectionTimeoutMS=2000` in `MONGO_URI`), and
+`qa/backend-tests/unit/connectWithRetry.test.js` (schedule, classification, log text).
+
+```gherkin
+Feature: The first MongoDB connection at startup is retried, and the backend listens only once connected
+  Scenario: A backend started before MongoDB keeps retrying, then connects, listens and serves (AC-1)
+  Scenario: Until MongoDB is connected the port refuses connections, then it serves with no restart (AC-7)
+  Scenario: With MongoDB up, the backend connects at the first try and logs no connection line (AC-2)
+  Scenario: A malformed MONGO_URI ends the process at once with one line, before listening (AC-5)
+  Scenario: A wrong password ends the process at once with one line naming only the class and code (AC-5, AC-6)
+  Scenario: Retry lines name no credential, host or URI (AC-6)
+  Scenario: A backend with credentials in MONGO_URI that waited for MongoDB logs none of them when it connects (AC-6)
+  Scenario Outline: <signal> while the first connection is retried ends the process within 1 second (AC-8)  (SIGTERM, SIGINT)
+  Scenario: After the first connection, a MongoDB restart is the driver's job: no exit, no new attempts (AC-9)
+  Scenario: Many failed attempts with the real driver leak nothing, and an index build started before them still runs (AC-10, rule 8)
+```
+
 ## Cross-cutting / Integration Scenarios — covers FR-4, NFR-3
 
 ```gherkin
