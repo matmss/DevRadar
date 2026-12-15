@@ -104,7 +104,7 @@ environment win over `.env`.
 
 | Variable | Required? | Same on every instance? | Default | When it is wrong |
 |---|---|---|---|---|
-| `MONGO_URI` | Yes | **Yes**: same server and database | none | Missing: the process throws `Missing MONGO_URI environment variable...` and exits. Any failure of the first connection makes it exit with code 1 (section 9): unreachable after about 30 s, bad credentials or an unresolvable host or SRV record within about a second. A different database per instance: the instances stop sharing anything. |
+| `MONGO_URI` | Yes | **Yes**: same server and database | none | Missing: the process throws `Missing MONGO_URI environment variable...` and exits. Any failure of the first connection makes it exit with code 1 (section 9): unreachable or an unresolvable `mongodb://` host after about 30 s; bad credentials or an unresolvable `mongodb+srv://` SRV record within about a second. A different database per instance: the instances stop sharing anything. |
 | `NODE_ENV` | Set `production` | **Yes** | unset | Without `production`, missing GitHub credentials and `JWT_SECRET` are not caught at startup: each instance then makes up its own random secret, and tokens from one instance are `token_invalid` on another. |
 | `PORT` | No | No | `3333` | The instance listens on every network interface on this port (there is no host setting). Make it reachable only from the proxy (section 4). |
 | `JWT_SECRET` | Yes in production | **Yes** | random per process outside production | Different values: a token from one instance is `token_invalid` on another, so users get signed out at random. In production the server refuses to start without it, or with fewer than 32 characters (`config/auth.js`). Outside production it falls back to a random per-process secret and warns `JWT_SECRET is not set...` the first time a token is signed or checked (not at startup). That is fatal with several instances. Tokens last 7 days, and changing the secret signs everyone out. |
@@ -374,11 +374,12 @@ guide claims nothing beyond the behaviours above.
 - **If the first MongoDB connection fails, for any reason, the process exits with code 1.**
   Nothing handles that error. Seen locally on 2026-12-14 and 2026-12-15 with the lockfile's
   dependencies:
-  - MongoDB unreachable: after about 30 s (the driver's default server selection timeout), with
-    `MongooseServerSelectionError: connect ECONNREFUSED <host:port>`;
+  - the server cannot be reached, or a `mongodb://` host does not resolve: after about 30 s (the
+    driver's default server selection timeout), with `MongooseServerSelectionError` (e.g.
+    `connect ECONNREFUSED <host:port>`, `getaddrinfo ENOTFOUND <host>`);
   - bad credentials: within about a second, with `MongoServerError: Authentication failed.`;
-  - a host or SRV record that does not resolve: within about a second, with
-    `querySrv ENOTFOUND ...` for a `mongodb+srv://` URI.
+  - a `mongodb+srv://` SRV record that does not resolve: within about a second, with
+    `querySrv ENOTFOUND ...`.
 
   A process supervisor (systemd, a container restart policy, ...) should restart it.
 - If MongoDB was reachable at start and goes away later, the process keeps running (section 11).
@@ -531,7 +532,7 @@ vary.
 | info | `Server listening on port <N>` | HTTP listener is up (MongoDB not yet confirmed) | Section 9 checks |
 | fatal | `Missing MONGO_URI environment variable. ...` | Not configured | Set `MONGO_URI` |
 | fatal | `Invalid auth configuration: <variable reasons>. See dev/backend/.env.example.` | Production without GitHub credentials or a 32+ character `JWT_SECRET` | Fix the variables named |
-| fatal | An unhandled MongoDB connection error, then exit code 1: `MongooseServerSelectionError ...` (about 30 s after start), `MongoServerError: Authentication failed.` or `querySrv ENOTFOUND ...` (within about a second) | The first MongoDB connection failed | Fix `MONGO_URI`, the credentials or connectivity. The supervisor restarts it. |
+| fatal | An unhandled MongoDB connection error, then exit code 1: `MongooseServerSelectionError ...` (about 30 s after start), or `MongoServerError: Authentication failed.` or `querySrv ENOTFOUND ...` (about a second) | The first MongoDB connection failed | Fix `MONGO_URI`, the credentials or connectivity. The supervisor restarts it. |
 | fatal | `TypeError: invalid IP address: ...` | Bad `TRUST_PROXY` address | Fix `TRUST_PROXY` |
 | warn | `Auth configuration warning: MOBILE_APP_SCHEME is not an allowed app scheme; mobile sign-in redirects are disabled` | Mobile sign-in disabled | Fix `MOBILE_APP_SCHEME` |
 | warn | `JWT_SECRET is not set: using a random per-process secret (sessions reset on restart).` (at the first token signed or checked, not at startup) | Not production, no secret | With several instances this breaks sessions: set `JWT_SECRET` |

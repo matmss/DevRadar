@@ -171,8 +171,9 @@ Then it states the order in index.js: .env from the working directory, the MONGO
      "Server listening on port N"; the bus starts tailing when the server listens, once
      mongoose is connected
 And it states that "Server listening" comes before MongoDB is connected, and that any failure
-    of the first MongoDB connection makes the process exit with code 1 (unreachable: after about
-    30 s; bad credentials or an unresolvable host: within about a second)
+    of the first MongoDB connection makes the process exit with code 1 (unreachable or an
+    unresolvable mongodb:// host after about 30 s; bad credentials or an unresolvable
+    mongodb+srv:// SRV record within about a second)
 And it states that there is no health or readiness endpoint and gives stopgaps, each with its
     limit: a JSON 401 from GET /devs (process up, MongoDB not checked); a 401 from GET /auth/me
     (its rate limiter has just made a MongoDB round trip, so MongoDB answered; the bus is not
@@ -328,9 +329,10 @@ The PO's draft asked for some claims to be checked first. The checks below chang
   secret shorter than 32 characters.
 - **Startup (AC-8).** `mongoose.connect` runs before `listen` and is not awaited.
   "Server listening on port N" is logged before MongoDB is connected. Every failure of the first
-  connection is unhandled and exits with code 1: unreachable after about 30 s
-  (`MongooseServerSelectionError`), bad credentials or an unresolvable host or SRV record within
-  about a second (`MongoServerError: Authentication failed.`, `querySrv ENOTFOUND ...`). This was
+  connection is unhandled and exits with code 1: unreachable or an unresolvable `mongodb://` host
+  after about 30 s (`MongooseServerSelectionError`); bad credentials or an unresolvable
+  `mongodb+srv://` SRV record within about a second (`MongoServerError: Authentication failed.`,
+  `querySrv ENOTFOUND ...`). This was
   run locally on 2026-12-14 (DEV) and 2026-12-15 (QA) with the lockfile's dependencies. So
   "Server listening" alone is not a sign that a new instance is good.
 - **Health stopgaps (AC-8).** `GET /auth/me` runs its MongoDB rate limiter before `requireAuth`,
@@ -375,7 +377,9 @@ comment-only edits in `*.js` files, and accuracy fixes in `CLAUDE.md`, `README.m
 **QA's review (2026-12-15)** confirmed the corrections above and added facts that are now in the
 guide:
 
-- every failed first connection exits with code 1, not only an unreachable server;
+- every failed first connection exits with code 1, not only an unreachable server (an
+  unresolvable `mongodb://` host after about 30 s like an unreachable one; bad credentials or an
+  unresolvable `mongodb+srv://` SRV record within about a second);
 - an empty `MOBILE_APP_SCHEME` disables mobile redirects silently;
 - the `JWT_SECRET` warning comes at first use, not at startup;
 - Node.js 20.19+, and the MongoDB versions tested;
