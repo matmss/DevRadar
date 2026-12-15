@@ -728,7 +728,9 @@ Feature: Search and view developers on the map
 Automated in `qa/backend-tests/features/startup-retry.feature` (`@startup-retry @regression`, the
 first scenario also `@smoke`), which runs the real `dev/backend/src/index.js` as a child process
 against a MongoMemoryServer of its own (`serverSelectionTimeoutMS=2000` in `MONGO_URI`), and
-`qa/backend-tests/unit/connectWithRetry.test.js` (schedule, classification, log text).
+`qa/backend-tests/unit/connectWithRetry.test.js` (schedule, classification, log text, topology
+details, abort, `PORT`), plus QA's review: `startup-retry-review.feature` and
+`unit/connectWithRetryReview.test.js` (QA-F5-1 `querySrv ETIMEOUT`, QA-F5-2 `MongoPoolClearedError`).
 
 ```gherkin
 Feature: The first MongoDB connection at startup is retried, and the backend listens only once connected
@@ -742,6 +744,16 @@ Feature: The first MongoDB connection at startup is retried, and the backend lis
   Scenario Outline: <signal> while the first connection is retried ends the process within 1 second (AC-8)  (SIGTERM, SIGINT)
   Scenario: After the first connection, a MongoDB restart is the driver's job: no exit, no new attempts (AC-9)
   Scenario: Many failed attempts with the real driver leak nothing, and an index build started before them still runs (AC-10, rule 8)
+  # After QA's review
+  Scenario: A MongoDB older than 4.4 is retried, and the retry line says why without naming the server (gap 3, AC-6)
+  Scenario: A DNS server that refuses the SRV lookup of a mongodb+srv:// URI is retried (gap 4: DNS errors are retried)
+  Scenario: An invalid PORT ends the process before any MongoDB attempt, with one line (nit 8)
+  Scenario: A port already in use ends the process with one line once MongoDB is connected (nit 8)
+  Scenario: Without credentials, a MongoDB with access control is connected but not authorized: it listens, and MongoDB routes answer 500 (gap 5)
+
+# QA review: qa/backend-tests/features/startup-retry-review.feature
+Feature: QA review of the startup MongoDB retry: real transient errors are retried
+  Scenario: A MongoDB that goes away while the first connection is being set up is retried, not fatal (QA-F5-2)
 ```
 
 ## Cross-cutting / Integration Scenarios — covers FR-4, NFR-3

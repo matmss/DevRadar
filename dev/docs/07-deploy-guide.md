@@ -48,8 +48,9 @@ they land. Anything it could not check is listed in section 15, "Not verified".
   or a capped-collection cursor (`dev/backend/.env.example`; architecture "Live push bus" and
   "Account leases").
   - 4.4 is the MongoDB driver's floor (`MIN_SUPPORTED_SERVER_VERSION` `'4.4'` in driver 7).
-  - The QA suites run against mongod 7.0.x (MongoMemoryServer's default). On 4.4.29 only a
-    startup smoke test was run (QA, 2026-12-15). See section 15.
+  - The QA suites run against mongod 8.3.16 (the default of `mongodb-memory-server` 12, since
+    #110; before that 7.0.x). On 4.4.29 only a startup smoke test was run (QA, 2026-12-15). See
+    section 15.
 - **Every instance uses the same `MONGO_URI` and the same database.** That shared database is how
   the instances act as one service. Two instances pointed at different databases are two
   separate services.
@@ -104,9 +105,9 @@ environment win over `.env`.
 
 | Variable | Required? | Same on every instance? | Default | When it is wrong |
 |---|---|---|---|---|
-| `MONGO_URI` | Yes | **Yes**: same server and database | none | Missing: the process throws `Missing MONGO_URI environment variable...` and exits. The first connection (section 9): unreachable, an unresolvable host or SRV record, or a server selection timeout is retried without limit (backoff 1 s doubling to 30 s), and nothing listens meanwhile; bad credentials, a malformed URI or any other error exit with code 1 within about a second. A different database per instance: the instances stop sharing anything. |
+| `MONGO_URI` | Yes | **Yes**: same server and database | none | Missing: the process throws `Missing MONGO_URI environment variable...` and exits. The first connection (section 9): unreachable, a server selection timeout, a network error or any DNS lookup failure (an unresolvable host, an SRV/TXT lookup of a `mongodb+srv://` URI that times out, is refused or finds no record) is retried without limit (backoff 1 s doubling to 30 s), and nothing listens meanwhile; bad credentials, a malformed URI or any other error exit with code 1 as soon as the driver reports them (usually within about a second). Credentials missing from the URI while the server requires them are not a connect error: the instance connects and listens, then its MongoDB operations fail (section 9). A different database per instance: the instances stop sharing anything. |
 | `NODE_ENV` | Set `production` | **Yes** | unset | Without `production`, missing GitHub credentials and `JWT_SECRET` are not caught at startup: each instance then makes up its own random secret, and tokens from one instance are `token_invalid` on another. |
-| `PORT` | No | No | `3333` | The instance listens on every network interface on this port (there is no host setting). Make it reachable only from the proxy (section 4). |
+| `PORT` | No | No | `3333` | The instance listens on every network interface on this port (there is no host setting). Make it reachable only from the proxy (section 4). Checked at startup before connecting to MongoDB: anything but a number from 1 to 65535 exits 1 with `Invalid PORT ...`; a port in use exits 1 with `Could not listen on port ...` once MongoDB is connected (section 9). |
 | `JWT_SECRET` | Yes in production | **Yes** | random per process outside production | Different values: a token from one instance is `token_invalid` on another, so users get signed out at random. In production the server refuses to start without it, or with fewer than 32 characters (`config/auth.js`). Outside production it falls back to a random per-process secret and warns `JWT_SECRET is not set...` the first time a token is signed or checked (not at startup). That is fatal with several instances. Tokens last 7 days, and changing the secret signs everyone out. |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | Yes in production | **Yes** | empty | In production the server refuses to start without them. Outside production, `GET /auth/github` answers 503 `not_configured`. They are backend-only: never put them in a web or mobile build. |
 | `GITHUB_CALLBACK_URL` | Yes | **Yes** | `http://localhost:3333/auth/github/callback` | It must be the **public** URL of the load balancer (`https://<api host>/auth/github/callback`), not an instance's address, and it must equal the callback registered in the GitHub OAuth App. GitHub's redirect can land on any instance: the `state` lives in MongoDB. |
@@ -375,24 +376,48 @@ guide claims nothing beyond the behaviours above.
 - **`Server listening on port N` comes after MongoDB is connected**, so it means the first
   connection succeeded. Until then the port is closed: a load balancer or a client sees the
   instance as down, the same as one that is not running.
+  It does **not** mean the configured user is authorized: with access control on and no
+  credentials in `MONGO_URI`, the connection succeeds (the handshake needs no authentication),
+  the instance listens, and then the index builds log `Could not build ... requires
+  authentication` lines, the bus logs `Live event bus: tailing failed, re-opening (MongoServerError
+  Unauthorized)` repeatedly, and every MongoDB route answers 500 `internal_error`. The
+  rolling-deploy check `GET /auth/me` (section 10, check 6: 401 expected) catches it.
 - **The first MongoDB connection is retried** when the error is transient: MongoDB unreachable,
-  a server selection timeout, a host or `mongodb+srv://` SRV record that does not resolve
-  (`ENOTFOUND`, `EAI_AGAIN`), a network error. Without limit, with a backoff of 1 s doubling to
-  30 s (with jitter), and one warn line per failed attempt,
-  `MongoDB connection attempt <n> failed (<error class>[, code <code>]); retrying in <s> s`. Each
-  attempt itself can take up to the driver's server selection timeout (30 s by default; the
+  a server selection timeout, a network error (also MongoDB going away during the handshake), or
+  any DNS lookup failure: a host that does not resolve (`ENOTFOUND`, `EAI_AGAIN`), or the SRV/TXT
+  lookup of a `mongodb+srv://` URI timing out (`ETIMEOUT`; that attempt takes about 50 s), refused
+  (`EREFUSED`) or finding no record (`ENODATA`, `ENOTFOUND`). Without limit, with a backoff of
+  1 s doubling to 30 s (with jitter), and one warn line per failed attempt,
+  `MongoDB connection attempt <n> failed (<error class>[, code <code>][: <details>]); retrying in <s> s`.
+  For a server selection error the details are the driver's view of the deployment: its topology
+  type and the distinct errors of its servers (class and code), e.g.
+  `(MongooseServerSelectionError: Unknown, MongoNetworkError code ECONNREFUSED)`. Each attempt
+  itself can take up to the driver's server selection timeout (30 s by default; the
   `serverSelectionTimeoutMS` option in the `MONGO_URI` query string changes it). After a
   retry, `MongoDB connected after <n> attempts` comes just before `Server listening`. A first-try
   success logs neither. A wrong host name therefore retries forever: watch for the warn lines.
-- **Any other error exits with code 1 within about a second**, with one line,
+- **Some misconfigurations look like an outage and are retried forever too**; the details tell
+  them apart (section 12): TLS on the client but not the server (`MongoNetworkError code
+  ECONNRESET`), a server certificate the instance does not trust (`MongoNetworkError` with a
+  certificate code such as `UNABLE_TO_VERIFY_LEAF_SIGNATURE`), a `replicaSet` name that matches
+  no server (`ReplicaSetNoPrimary`), a server older than MongoDB 4.4 (`MongoCompatibilityError`),
+  an IP allow-list or firewall that drops or refuses the connection (`MongoNetworkError code
+  ETIMEDOUT` or `ECONNREFUSED`), a port where no mongod answers.
+- **Any other error exits with code 1 as soon as the driver reports it** (usually within about a
+  second; bad credentials once the server answered), with one line,
   `MongoDB connection failed, not retrying (<error class>[, code <code>]). Check MONGO_URI and the credentials.`,
   before the port is ever opened. That covers bad credentials (`MongoServerError, code 18`), a
   malformed URI (`MongoParseError`), invalid URI options (`MongoAPIError` and its subclasses) and
   any unknown error. Seen in the startup scenarios on 2026-12-15 (section 15). A process
   supervisor (systemd, a container restart policy, ...) is only needed for these fatal errors; it
   should restart the process, and the line says what to fix.
-- These lines carry only the error class and code: never the URI, a credential, a host or the
-  driver's message.
+- These lines carry only error class names, codes and the topology type: never the URI, a
+  credential, a host, an SRV name or the driver's message.
+- **`PORT`** is checked before the first MongoDB attempt: an invalid value prints
+  `Invalid PORT "<value>": it must be a TCP port number from 1 to 65535.` and exits 1. A port in
+  use (or not allowed) can only be seen when listening, after MongoDB is connected: one line,
+  `Could not listen on port <N> (Error, code EADDRINUSE). Check PORT and that no other process uses it.`,
+  then exit 1.
 - A signal (`SIGTERM`, `SIGINT`) while retrying ends the process at once: nothing is held yet.
 - If MongoDB was reachable at start and goes away later, the process keeps running and the
   driver reconnects by itself (section 11): no retry lines then.
@@ -468,7 +493,8 @@ their leases" (architecture "Account leases", "Lifecycle").
      lines mean it is not connected yet (its port is closed): do not add it back while they go
      on. `MongoDB connection failed, not retrying (...)` means it exited: fix the configuration;
    - `GET /auth/me` without a token, sent to the instance's own address, answers 401 (MongoDB
-     answered);
+     answered). A 500 `internal_error` here although `Server listening` was printed means
+     connected but not authorized, typically credentials missing from `MONGO_URI` (section 9);
    - none of these lines appeared: `Could not build ...`, `Live event bus disabled`,
      `Live event bus: tailing stopped`, `Invalid auth configuration`.
 7. **Add it back to the pool.**
@@ -550,10 +576,12 @@ vary.
 
 | Level | Text | Meaning | Action |
 |---|---|---|---|
-| info | `Server listening on port <N>` | The first MongoDB connection succeeded and the HTTP listener is up | Section 10 checks |
-| warn | `MongoDB connection attempt <n> failed (<error class>[, code <code>]); retrying in <s> s` | The first MongoDB connection is being retried; the port is closed until it succeeds | Check that MongoDB is up and reachable, and the host name in `MONGO_URI` (a typo retries forever). Do not add the instance to the pool yet. |
+| info | `Server listening on port <N>` | The first MongoDB connection succeeded and the HTTP listener is up. Connected, not necessarily authorized (section 9) | Section 10 checks |
+| warn | `MongoDB connection attempt <n> failed (<error class>[, code <code>][: <topology type>, <server error class>[ code <code>], ...]); retrying in <s> s` | The first MongoDB connection is being retried; the port is closed until it succeeds | Read the details. `MongoNetworkError code ECONNREFUSED`: MongoDB down, or a wrong host or port. `ENOTFOUND`, `EAI_AGAIN`, `ETIMEOUT`, `EREFUSED`, `ENODATA` (also as `(Error, code ...)` for a `mongodb+srv://` lookup): DNS, or a typo in the host (retries forever). `ECONNRESET`: TLS on the client and not on the server (`tls=true`), or not a mongod on that port. A certificate code (e.g. `UNABLE_TO_VERIFY_LEAF_SIGNATURE`): the server's CA is not trusted. `ETIMEDOUT`: an IP allow-list (Atlas Network Access) or a firewall drops the connection. `ReplicaSetNoPrimary`: the `replicaSet` name matches no server, or no primary. `MongoCompatibilityError`: the server is older than MongoDB 4.4. Do not add the instance to the pool yet. |
 | info | `MongoDB connected after <n> attempts` | The retried first connection succeeded (`Server listening` follows) | None |
-| fatal | `MongoDB connection failed, not retrying (<error class>[, code <code>]). Check MONGO_URI and the credentials.`, then exit code 1 within about a second | The first MongoDB connection failed with an error that is not retried: e.g. `MongoServerError, code 18` (bad credentials), `MongoParseError` (malformed URI) | Fix `MONGO_URI` or the credentials. The supervisor restarts it. |
+| fatal | `MongoDB connection failed, not retrying (<error class>[, code <code>]). Check MONGO_URI and the credentials.`, then exit code 1 as soon as the driver reports the error (usually within about a second) | The first MongoDB connection failed with an error that is not retried: e.g. `MongoServerError, code 18` (bad credentials), `MongoParseError` (malformed URI, also a `mongodb+srv://` URI with a port) | Fix `MONGO_URI` or the credentials. The supervisor restarts it. |
+| fatal | `Invalid PORT "<value>": it must be a TCP port number from 1 to 65535.`, then exit code 1 before connecting | Bad `PORT` | Fix `PORT` |
+| fatal | `Could not listen on port <N> (<error class>, code <code>). Check PORT and that no other process uses it.`, then exit code 1 | The port is in use (`EADDRINUSE`) or not allowed (`EACCES`), seen after MongoDB connected | Free the port or change `PORT` |
 | fatal | `Missing MONGO_URI environment variable. ...` | Not configured | Set `MONGO_URI` |
 | fatal | `Invalid auth configuration: <variable reasons>. See dev/backend/.env.example.` | Production without GitHub credentials or a 32+ character `JWT_SECRET` | Fix the variables named |
 | fatal | `TypeError: invalid IP address: ...` | Bad `TRUST_PROXY` address | Fix `TRUST_PROXY` |
@@ -629,8 +657,9 @@ vary.
 - the HTTP client's message in `GitHub <call> failed: <message>` (`githubOAuth.js`);
 - the full stack of unexpected 500s.
 
-The startup connection lines (`MongoDB connection ...`) carry only the error class and code,
-never the URI, a credential, a host or the driver's message.
+The startup connection lines (`MongoDB connection ...`) carry only error class names, codes and
+the driver's topology type, never the URI, a credential, a host, an SRV name or the driver's
+message.
 
 Shared-store errors are reduced to the operation, error class and code
 (`utils/sharedStateError.js`).
@@ -718,10 +747,11 @@ Each item says what was checked and what was not.
   - Whether any Atlas tier restricts capped collections is not established either.
   - Do not assume it works without testing.
 - **MongoDB server versions.**
-  - Checked: the QA suites run on mongod 7.0.x (MongoMemoryServer's default).
+  - Checked: the QA suites run on mongod 8.3.16 (`mongodb-memory-server` 12's default, since
+    #110), and ran on 7.0.x before that.
   - Checked on 4.4.29 (the oldest version the driver supports): only a startup smoke test (QA,
     2026-12-15).
-  - Not checked: the suites on 4.4, 5.0 or 6.0, or on any version newer than 7.0.
+  - Not checked: the suites on 4.4, 5.0 or 6.0, or on any version newer than 8.3.
 - **Database user rights.** The operations are listed in section 1. A least-privilege user was
   not tried: the tests use no access control.
 - **Request timing during a MongoDB outage.** The driver's defaults decide how long requests
@@ -739,10 +769,19 @@ Each item says what was checked and what was not.
     URI and a real wrong password (a MongoDB with access control) exit 1 at once with one line; an
     unresolvable host is retried; no credential, host or URI reaches the log; `SIGTERM`/`SIGINT`
     while retrying end the process at once; a MongoDB restart after the first connection needs no
-    restart. The backoff schedule and the error classification are unit-tested
-    (`unit/connectWithRetry.test.js`).
-  - Not checked: MongoDB Atlas or any `mongodb+srv://` cluster (only an SRV name that does not
-    resolve was tried by hand), the default 30 s server selection window end to end, a real
+    restart. After QA's review, also with fakes on 127.0.0.1: a DNS server refusing the SRV
+    lookup of a `mongodb+srv://` URI (retried), a server answering as MongoDB 4.2 (retried, the
+    line names `MongoCompatibilityError`), a MongoDB that drops between handshakes
+    (`MongoPoolClearedError`, retried; QA's `startup-retry-review.feature`), an invalid `PORT` and
+    a port in use (one line, exit 1), and a MongoDB with access control and no credentials in the
+    URI (listens, `GET /auth/me` answers 500). The backoff schedule, the error classification
+    (with Node's real DNS errors, including a real `querySrv ETIMEOUT` from a silent DNS server)
+    and the retry line's details are unit-tested (`unit/connectWithRetry*.test.js`).
+  - Not checked: MongoDB Atlas or any `mongodb+srv://` cluster (only SRV lookups that fail were
+    tried; the about 50 s `ETIMEOUT` attempt only by QA, by hand), real TLS, certificate,
+    `replicaSet` and IP allow-list misconfigurations (their retry details come from the driver's
+    error shapes, unit-tested, and one TLS-against-plain run by hand), the default 30 s server
+    selection window end to end, a real
     orchestrator or supervisor (liveness probes against a closed port, restart policies), and
     transient `MongoServerError` codes at connect (for example `ShutdownInProgress`, which count
     as fatal).
