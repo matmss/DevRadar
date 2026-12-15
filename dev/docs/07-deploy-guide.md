@@ -662,8 +662,10 @@ Each item says what was checked and what was not.
   - Not checked: three or more instances competing under load.
 - **Mobile WebSocket and `Origin` on real phones.**
   - Checked on 2026-12-08 against one E2E backend on 127.0.0.1, with no proxy and no TLS:
-    - on the iOS 26.3 simulator (Detox 7/7, Maestro 8/8), whose WebSocket sent the backend's own
-      origin, which was accepted (QA-MI2-1);
+    - on the iOS 26.3 simulator (Detox 7/7, Maestro 8/8): the app's WebSocket handshake was
+      accepted although `CORS_ORIGINS` did not list the backend's URL. The `Origin` value itself
+      was not captured. That it is the backend's own origin is inferred from React Native's
+      source (QA-MI2-1);
     - on the Android emulator (Detox 3 passed, 4 marker scenarios skipped for BUG-017; Maestro
       8/8).
   - Not checked: phones, a proxy, TLS, or several instances.
