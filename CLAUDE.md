@@ -270,7 +270,7 @@ Routes (`dev/backend/src/routes.js`):
   origins' events to its own sockets (`events.receive`, same `isNearby` + techs rule). Resume point
   is a **server-filled BSON Timestamp `ts`** (second field; never ObjectId order or instance
   clocks): an instance inserts a start marker and delivers only later events (no replay); a dead cursor
-  re-opens from the last `ts` (1 s overlap, deduped by `_id`); "capped position lost" jumps to a new
+  re-opens from the last `ts` minus 5 s (deduped by `_id`); "capped position lost" jumps to a new
   marker; bounded backoff 100 ms to 5 s, one warn line per failure, never crashes or spins. Publishes go
   through one FIFO per instance (ordered `insertMany`, one batch at a time), so per-account order
   holds; a failed insert logs one warn line (no payload) and never fails the request (clients
