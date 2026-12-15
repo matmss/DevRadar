@@ -47,6 +47,9 @@ they land. Anything it could not check is listed in section 15, "Not verified".
   Redis or transactions are needed: every shared operation is a single-document atomic update
   or a capped-collection cursor (`dev/backend/.env.example`; architecture "Live push bus" and
   "Account leases").
+  - 4.4 is the MongoDB driver's floor (`MIN_SUPPORTED_SERVER_VERSION` `'4.4'` in driver 7).
+  - The QA suites run against mongod 7.0.x (MongoMemoryServer's default). On 4.4.29 only a
+    startup smoke test was run (QA, 2026-12-15). See section 15.
 - **Every instance uses the same `MONGO_URI` and the same database.** That shared database is how
   the instances act as one service. Two instances pointed at different databases are two
   separate services.
@@ -86,8 +89,9 @@ they land. Anything it could not check is listed in section 15, "Not verified".
   MongoDB's built-in `readWrite` role on the database is documented to include all of these.
   The tests run without access control, so a least-privilege user is **not verified**
   (section 15).
-- **Node.js and dependencies:** install with `npm ci` in `dev/backend` from the committed
-  lockfile. The backend has no build step. Start it with `node src/index.js`. `npm run dev` is
+- **Node.js 20.19 or later.** Mongoose 9 and MongoDB driver 7 require it (their `engines`). CI
+  runs the current LTS (`lts/*`).
+- **Dependencies:** install with `npm ci` in `dev/backend` from the committed lockfile. The backend has no build step. Start it with `node src/index.js`. `npm run dev` is
   nodemon and is meant for development.
 
 ## 2. Configuration
@@ -654,6 +658,11 @@ Each item says what was checked and what was not.
     failover, and `$$NOW` across members.
   - Whether any Atlas tier restricts capped collections is not established either.
   - Do not assume it works without testing.
+- **MongoDB server versions.**
+  - Checked: the QA suites run on mongod 7.0.x (MongoMemoryServer's default).
+  - Checked on 4.4.29 (the oldest version the driver supports): only a startup smoke test (QA,
+    2026-12-15).
+  - Not checked: the suites on 4.4, 5.0 or 6.0, or on any version newer than 7.0.
 - **Database user rights.** The operations are listed in section 1. A least-privilege user was
   not tried: the tests use no access control.
 - **Request timing during a MongoDB outage.** The defaults decide how long requests wait.
