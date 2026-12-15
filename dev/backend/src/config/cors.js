@@ -9,8 +9,10 @@
 // check also accepts the backend's own origin (isOwnOrigin): an Origin whose host and port equal
 // the host Express itself would report (req.host): the Host header, or the first X-Forwarded-Host
 // when the app's "trust proxy" setting (TRUST_PROXY, config/proxy.js) trusts the connecting peer
-// (the same `trust proxy fn` check Express makes, so a client that reaches the backend directly,
-// not through the trusted proxy, cannot use the header). The backend serves no web pages, so no
+// (the same `trust proxy fn` check Express makes). With an address list only those proxies can
+// set the header; with a hop count or `true` Express trusts any peer at hop 0, so a client that
+// reaches the backend directly can choose it too, unless the instances are reachable only through
+// the proxy (dev/docs/07-deploy-guide.md section 4). The backend serves no web pages, so no
 // browser page can have that origin, and a page cannot set Host or X-Forwarded-Host on a
 // WebSocket. The scheme is ignored, it only picks the default port: a proxy may end TLS, so an
 // `http://api.example` Origin also matches a request that reached the backend over TLS for
