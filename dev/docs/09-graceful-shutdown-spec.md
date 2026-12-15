@@ -16,9 +16,9 @@ The architecture doc already flags this ("A future graceful shutdown should stop
 
 Current facts the design depends on:
 - `context.close()` runs `Promise.all([bus.stop(), accountLeases.close()])`: the lease release can run before the bus publishes of the write have settled, so order matters.
-- `createRealtime()` has no `close`. Socket.io's `io` is private to `websocket.js`, and a plain `server.close()` never finishes while WebSocket connections stay open.
+- `createRealtime()` has no `close`. Its `attach()` returns Socket.io's `io` (`websocket.js`), but `app.js` (line 68) discards it, so nothing can close it today, and a plain `server.close()` never finishes while WebSocket connections stay open.
 - `keyedQueue.size()` is the count of keys with a task queued or running. `bus.idle()` resolves when every queued publish has settled. `accountLeases.close()` is bounded by `closeTimeoutMs` (2 s) and `bus.stop()` by 2 s, even with MongoDB unreachable.
-- The mobile client uses default socket.io-client reconnection with `transports: ['websocket']`. It only stops retrying on a `connect_error` raised by the server's handshake middleware (the auth codes and `subscription_invalid` alike): socket.io-client does not retry those (`dev/mobile/src/services/socket.js`).
+- The mobile client uses default socket.io-client reconnection with `transports: ['websocket']`. It only stops retrying on a `connect_error` raised by the server's handshake middleware (the auth codes and `subscription_invalid` alike): socket.io-client does not retry those (`dev/mobile/src/services/socket.js`). It also does not reconnect after a server-initiated `io server disconnect`.
 
 ## 2. Decided behaviour
 
@@ -49,7 +49,9 @@ Current facts the design depends on:
 6. **Event order and leases.** Step 6 before step 7 is what fixes the parallel-close ordering: the last events of the writes that finished are published before their leases are released, so the next holder on another instance sees them in database order. Leases still held by tasks that outlived step 4 are released by step 7 and those tasks lose their lease early, the existing accepted behaviour; the warn line from step 4 says it happened.
 7. **After close.** The lease module refuses new acquisitions with `ProfileBusyError` once closed (`accountLeases.close()`), which is why requests are waited for first. A write that somehow arrives after step 7 never gets a 5xx other than the existing `profile_busy` 503.
 8. **MongoDB unreachable.** Steps 6 to 8 are individually bounded and the hard ceiling covers the rest, so a down MongoDB cannot make shutdown hang. The process exits 1.
-9. **Configuration.** The three variables go in `.env.example`, with the rule that the orchestrator's grace period (Kubernetes `terminationGracePeriodSeconds`, Docker's stop timeout) must be at least `SHUTDOWN_TIMEOUT_MS` plus a margin (the sum of the defaults is about 23 s: 5 + 10 + 2 + 2 + 2 + 2; 25 s ceiling; recommend 30 s). An invalid or negative value falls back to the default with one startup warning, in the style of `config/auth.js`'s `Auth configuration warning:` lines. No existing setting does exactly this: `config/auth.js` falls back to nothing, and the rate-limit maxima fall back to their defaults silently. `SHUTDOWN_TIMEOUT_MS` is never lower than the sum of the other bounds, or it is raised to it with a warning.
+9. **Configuration.** The three variables go in `.env.example`, with the rule that the orchestrator's grace period (Kubernetes `terminationGracePeriodSeconds`, Docker's stop timeout) must be at least `SHUTDOWN_TIMEOUT_MS` plus a margin (the sum of the defaults is about 23 s: 5 + 10 + 2 + 2 + 2 + 2; 25 s ceiling; recommend 30 s). An invalid or negative value falls back to the default with one startup warning, in the style of `config/auth.js`'s `Auth configuration warning:` lines. This differs from existing settings:
+   - `config/auth.js` disables an invalid `MOBILE_APP_SCHEME` (with that warning) rather than falling back, and falls back silently for others (the default `GITHUB_CALLBACK_URL`; outside production, a random `JWT_SECRET`, warned at first use);
+   - the rate-limit maxima fall back to their defaults silently. `SHUTDOWN_TIMEOUT_MS` is never lower than the sum of the other bounds, or it is raised to it with a warning.
 10. **Logging.** One line per step start for the first and last (start, done) plus one warn per hit bound. No ids, tokens or request data.
 11. **No change to** the lease, bus, queue or ownership algorithms, the lock order, the legacy CLI, or any API response.
 
