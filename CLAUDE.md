@@ -35,6 +35,7 @@ under `qa/backend-tests/`. `scripts/legacy-devs.js` (spec `dev/docs/04-legacy-me
 dry-run unless `--apply`, reads `MONGO_URI` from the environment or `.env` only, sends no socket
 events (clients see changes on their next search/reconnect); `list` shows `claimable_by` (the
 avatar's id, `login`, or `none` when the login is no GitHub login); runbook in `dev/docs/00-architecture.md`.
+Running more than one instance (config, proxy, rolling deploys, logs): `dev/docs/07-deploy-guide.md`.
 
 ### Web (`dev/web/`)
 ```bash
@@ -259,6 +260,7 @@ Routes (`dev/backend/src/routes.js`):
   refuses new ones. The legacy CLI takes no lease and sends no event (its single-document conditional
   writes exclude the API's). Route new per-user writes through `inAccountOrder`/`inLoginOrder`.
   `validateDevInput` caps techs at 30 entries of 50 characters (POST and PUT).
+  Running more than one instance: `dev/docs/07-deploy-guide.md`.
 - **Push bus** (multi-instance PR2, `services/devEventBus.js`, spec in `dev/docs/00-architecture.md`
   "Live push bus"): `announce()` pushes to this instance's matching sockets at once (unchanged), then
   publishes `{ event, position, techs, payload }` (payload = the JSON text Socket.io sends, so remote
@@ -284,6 +286,7 @@ Routes (`dev/backend/src/routes.js`):
   `transports: ['websocket']`; the server still accepts polling for old builds on one instance;
   its `allowRequest` accepts the app's own-origin WebSocket, see BUG-006 below).
   `scripts/legacy-devs.js` publishes nothing.
+  Running more than one instance: `dev/docs/07-deploy-guide.md`.
 - `GET /devs` and `GET /search` are behind `requireAuth` (auth is checked before query params, so
   anonymous calls get 401, not 400).
 - `GET /search` (`SearchController.index`) — Mongo `$near` geo query on the `Dev.location`

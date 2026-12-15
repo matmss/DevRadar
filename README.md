@@ -43,6 +43,14 @@ visible region, and renders dev pins with a profile callout. Its backend URL is
 environment-configurable via `EXPO_PUBLIC_API_URL` (see [`mobile/.env.example`](dev/mobile/.env.example)),
 falling back to `localhost:3333`; web uses the equivalent `VITE_API_URL` (Vite) convention.
 
+## Dev docs
+
+[`dev/docs/`](dev/docs/) holds the dev-facing docs: the architecture
+([`00-architecture.md`](dev/docs/00-architecture.md), what the system is today), conventions, the
+feature specs (`03`-`06`, `08`, `09`), and the operator guide for running several backend instances
+([`07-deploy-guide.md`](dev/docs/07-deploy-guide.md): configuration, reverse proxy, rolling
+deploys, logs, known limits).
+
 ## QA workspace
 
 [`qa/`](qa/) is a self-contained SDET scaffold that sits alongside `dev/`: docs, one
