@@ -60,7 +60,7 @@ they land. Anything it could not check is listed in section 15, "Not verified".
   | `devs` | the developer profiles | Mongoose (model `Dev`) |
   | `auth_one_time` | OAuth `state` (10 min) and one-time sign-in codes (60 s), stored by hash | Mongoose (model `AuthOneTime`) |
   | `rate_limits` | rate-limit counters, 15-minute windows | Mongoose (model `RateLimit`) |
-  | `account_leases` | one lease per account whose write is running, plus its last-event watermark | Mongoose (model `AccountLease`) |
+  | `account_leases` | one lease per account whose write is running; a released lease stays stored (`owner` null) as the last-event watermark until the TTL index removes it | Mongoose (model `AccountLease`) |
   | `dev_events` | the live push bus: **capped**, 16 MB / 50000 documents | the first instance that needs it, created capped |
 
 - **Indexes are built at startup** by `dev/backend/src/index.js`:
@@ -319,7 +319,9 @@ server {
     session's `login_read_at`, possibly made on another instance.
   - If one instance's clock is behind another's, a newer sign-in made on it can look older. Its
     login change is then refused (409 `github_username_conflict` on `POST /devs`, or it keeps the
-    stored login) until the user signs in again. A clock step within one sign-in is clamped
+    stored login) until the user signs in again, later than the other instance's reading by at
+    least the clock skew. Signing in again right away on the same slow instance does not help.
+    A clock step within one sign-in is clamped
     (architecture "Session token", "Known architectural constraints: Login ordering trusts the
     server clock").
 - **Session tokens:** `iat` is set by the instance that issues the token, and the 7-day `exp` is
