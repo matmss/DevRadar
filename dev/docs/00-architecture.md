@@ -332,8 +332,8 @@ Three layers, one shared backend:
   `utils/connectWithRetry.js`, and only then `server.listen(PORT)` (once) and log
   `Server listening on port N` (`PORT` is checked first, `config/port.js`; a listen error is one
   line and exit 1). The first connection retries transient errors (server selection, network:
-  by class with `instanceof`, so driver subclasses such as `MongoPoolClearedError` count; every
-  DNS lookup failure, by code) without limit, backoff 1 s doubling to 30 s with equal jitter, one
+  by class with `instanceof`, so driver subclasses such as `MongoPoolClearedError` count; a DNS
+  lookup with no usable answer, by an explicit code list) without limit, backoff 1 s doubling to 30 s with equal jitter, one
   warn line per attempt naming the error class, code and, for server selection, the driver's
   topology type and server error classes; any other error (bad credentials, malformed URI,
   unknown) logs one line and exits 1. The lines never carry a URI, host or message. Until

@@ -730,7 +730,8 @@ first scenario also `@smoke`), which runs the real `dev/backend/src/index.js` as
 against a MongoMemoryServer of its own (`serverSelectionTimeoutMS=2000` in `MONGO_URI`), and
 `qa/backend-tests/unit/connectWithRetry.test.js` (schedule, classification, log text, topology
 details, abort, `PORT`), plus QA's review: `startup-retry-review.feature` and
-`unit/connectWithRetryReview.test.js` (QA-F5-1 `querySrv ETIMEOUT`, QA-F5-2 `MongoPoolClearedError`).
+`unit/connectWithRetryReview.test.js` (QA-F5-1 `querySrv ETIMEOUT`, QA-F5-2 `MongoPoolClearedError`),
+and `unit/connectWithRetryDnsCodes.test.js` (QA-F5-3: a misformatted SRV host name, `EBADNAME`, is fatal).
 
 ```gherkin
 Feature: The first MongoDB connection at startup is retried, and the backend listens only once connected
@@ -754,6 +755,7 @@ Feature: The first MongoDB connection at startup is retried, and the backend lis
 # QA review: qa/backend-tests/features/startup-retry-review.feature
 Feature: QA review of the startup MongoDB retry: real transient errors are retried
   Scenario: A MongoDB that goes away while the first connection is being set up is retried, not fatal (QA-F5-2)
+  Scenario: A misformatted mongodb+srv:// host name is a malformed URI: one line and exit 1, not retried forever (QA-F5-3)
 ```
 
 ## Cross-cutting / Integration Scenarios — covers FR-4, NFR-3

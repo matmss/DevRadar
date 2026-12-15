@@ -38,7 +38,7 @@ avatar's id, `login`, or `none` when the login is no GitHub login); runbook in `
 Running more than one instance (config, proxy, rolling deploys, logs): `dev/docs/07-deploy-guide.md`.
 `index.js` connects with `utils/connectWithRetry.js` (spec `dev/docs/10-startup-mongo-retry-spec.md`)
 and listens only once connected: transient errors (unreachable, DNS, server selection) are retried
-without limit with backoff (driver subclasses and every DNS lookup failure included), bad
+without limit with backoff (driver subclasses and DNS lookups with no usable answer included, an explicit code list), bad
 credentials/malformed URI/unknown errors exit 1 with one line (class, code and topology type only,
 never the URI or host); `PORT` is checked first; the port is closed until then, so `Server
 listening on port N` means MongoDB is connected (not authorized). Its `startup` AbortController

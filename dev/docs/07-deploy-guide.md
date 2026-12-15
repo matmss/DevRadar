@@ -105,7 +105,7 @@ environment win over `.env`.
 
 | Variable | Required? | Same on every instance? | Default | When it is wrong |
 |---|---|---|---|---|
-| `MONGO_URI` | Yes | **Yes**: same server and database | none | Missing: the process throws `Missing MONGO_URI environment variable...` and exits. The first connection (section 9): unreachable, a server selection timeout, a network error or any DNS lookup failure (an unresolvable host, an SRV/TXT lookup of a `mongodb+srv://` URI that times out, is refused or finds no record) is retried without limit (backoff 1 s doubling to 30 s), and nothing listens meanwhile; bad credentials, a malformed URI or any other error exit with code 1 as soon as the driver reports them (usually within about a second). Credentials missing from the URI while the server requires them are not a connect error: the instance connects and listens, then its MongoDB operations fail (section 9). A different database per instance: the instances stop sharing anything. |
+| `MONGO_URI` | Yes | **Yes**: same server and database | none | Missing: the process throws `Missing MONGO_URI environment variable...` and exits. The first connection (section 9): unreachable, a server selection timeout, a network error or a DNS lookup with no usable answer (an unresolvable host, an SRV/TXT lookup of a `mongodb+srv://` URI that times out, is refused, fails or finds no record) is retried without limit (backoff 1 s doubling to 30 s), and nothing listens meanwhile; bad credentials, a malformed URI (also a misformatted `mongodb+srv://` host name such as `cluster0..example.net`, `EBADNAME`) or any other error exit with code 1 as soon as the driver reports them (usually within about a second). Credentials missing from the URI while the server requires them are not a connect error: the instance connects and listens, then its MongoDB operations fail (section 9). A different database per instance: the instances stop sharing anything. |
 | `NODE_ENV` | Set `production` | **Yes** | unset | Without `production`, missing GitHub credentials and `JWT_SECRET` are not caught at startup: each instance then makes up its own random secret, and tokens from one instance are `token_invalid` on another. |
 | `PORT` | No | No | `3333` | The instance listens on every network interface on this port (there is no host setting). Make it reachable only from the proxy (section 4). Checked at startup before connecting to MongoDB: anything but a number from 1 to 65535 exits 1 with `Invalid PORT ...`; a port in use exits 1 with `Could not listen on port ...` once MongoDB is connected (section 9). |
 | `JWT_SECRET` | Yes in production | **Yes** | random per process outside production | Different values: a token from one instance is `token_invalid` on another, so users get signed out at random. In production the server refuses to start without it, or with fewer than 32 characters (`config/auth.js`). Outside production it falls back to a random per-process secret and warns `JWT_SECRET is not set...` the first time a token is signed or checked (not at startup). That is fatal with several instances. Tokens last 7 days, and changing the secret signs everyone out. |
@@ -384,9 +384,11 @@ guide claims nothing beyond the behaviours above.
   rolling-deploy check `GET /auth/me` (section 10, check 6: 401 expected) catches it.
 - **The first MongoDB connection is retried** when the error is transient: MongoDB unreachable,
   a server selection timeout, a network error (also MongoDB going away during the handshake), or
-  any DNS lookup failure: a host that does not resolve (`ENOTFOUND`, `EAI_AGAIN`), or the SRV/TXT
-  lookup of a `mongodb+srv://` URI timing out (`ETIMEOUT`; that attempt takes about 50 s), refused
-  (`EREFUSED`) or finding no record (`ENODATA`, `ENOTFOUND`). Without limit, with a backoff of
+  a DNS lookup with no usable answer: a host that does not resolve (`ENOTFOUND`, `EAI_AGAIN`), or
+  the SRV/TXT lookup of a `mongodb+srv://` URI timing out (`ETIMEOUT`; that attempt takes about
+  50 s), refused or failing (`EREFUSED`, `ESERVFAIL`) or finding no record (`ENODATA`,
+  `ENOTFOUND`). A host name DNS can never resolve because it is misformatted (an empty label, as in
+  `cluster0..example.net`: `EBADNAME`) is a malformed URI, not retried. Without limit, with a backoff of
   1 s doubling to 30 s (with jitter), and one warn line per failed attempt,
   `MongoDB connection attempt <n> failed (<error class>[, code <code>][: <details>]); retrying in <s> s`.
   For a server selection error the details are the driver's view of the deployment: its topology
@@ -579,7 +581,7 @@ vary.
 | info | `Server listening on port <N>` | The first MongoDB connection succeeded and the HTTP listener is up. Connected, not necessarily authorized (section 9) | Section 10 checks |
 | warn | `MongoDB connection attempt <n> failed (<error class>[, code <code>][: <topology type>, <server error class>[ code <code>], ...]); retrying in <s> s` | The first MongoDB connection is being retried; the port is closed until it succeeds | Read the details. `MongoNetworkError code ECONNREFUSED`: MongoDB down, or a wrong host or port. `ENOTFOUND`, `EAI_AGAIN`, `ETIMEOUT`, `EREFUSED`, `ENODATA` (also as `(Error, code ...)` for a `mongodb+srv://` lookup): DNS, or a typo in the host (retries forever). `ECONNRESET`: TLS on the client and not on the server (`tls=true`), or not a mongod on that port. A certificate code (e.g. `UNABLE_TO_VERIFY_LEAF_SIGNATURE`): the server's CA is not trusted. `ETIMEDOUT`: an IP allow-list (Atlas Network Access) or a firewall drops the connection. `ReplicaSetNoPrimary`: the `replicaSet` name matches no server, or no primary. `MongoCompatibilityError`: the server is older than MongoDB 4.4. Do not add the instance to the pool yet. |
 | info | `MongoDB connected after <n> attempts` | The retried first connection succeeded (`Server listening` follows) | None |
-| fatal | `MongoDB connection failed, not retrying (<error class>[, code <code>]). Check MONGO_URI and the credentials.`, then exit code 1 as soon as the driver reports the error (usually within about a second) | The first MongoDB connection failed with an error that is not retried: e.g. `MongoServerError, code 18` (bad credentials), `MongoParseError` (malformed URI, also a `mongodb+srv://` URI with a port) | Fix `MONGO_URI` or the credentials. The supervisor restarts it. |
+| fatal | `MongoDB connection failed, not retrying (<error class>[, code <code>]). Check MONGO_URI and the credentials.`, then exit code 1 as soon as the driver reports the error (usually within about a second) | The first MongoDB connection failed with an error that is not retried: e.g. `MongoServerError, code 18` (bad credentials), `MongoParseError` (malformed URI, also a `mongodb+srv://` URI with a port), `Error, code EBADNAME` (a misformatted `mongodb+srv://` host name, e.g. `cluster0..example.net`) | Fix `MONGO_URI` or the credentials. The supervisor restarts it. |
 | fatal | `Invalid PORT "<value>": it must be a TCP port number from 1 to 65535.`, then exit code 1 before connecting | Bad `PORT` | Fix `PORT` |
 | fatal | `Could not listen on port <N> (<error class>, code <code>). Check PORT and that no other process uses it.`, then exit code 1 | The port is in use (`EADDRINUSE`) or not allowed (`EACCES`), seen after MongoDB connected | Free the port or change `PORT` |
 | fatal | `Missing MONGO_URI environment variable. ...` | Not configured | Set `MONGO_URI` |
@@ -772,8 +774,9 @@ Each item says what was checked and what was not.
     restart. After QA's review, also with fakes on 127.0.0.1: a DNS server refusing the SRV
     lookup of a `mongodb+srv://` URI (retried), a server answering as MongoDB 4.2 (retried, the
     line names `MongoCompatibilityError`), a MongoDB that drops between handshakes
-    (`MongoPoolClearedError`, retried; QA's `startup-retry-review.feature`), an invalid `PORT` and
-    a port in use (one line, exit 1), and a MongoDB with access control and no credentials in the
+    (`MongoPoolClearedError`, retried; QA's `startup-retry-review.feature`), a misformatted
+    `mongodb+srv://` host name (`EBADNAME`, raised before any DNS query), an invalid `PORT` and a
+    port in use (one line, exit 1), and a MongoDB with access control and no credentials in the
     URI (listens, `GET /auth/me` answers 500). The backoff schedule, the error classification
     (with Node's real DNS errors, including a real `querySrv ETIMEOUT` from a silent DNS server)
     and the retry line's details are unit-tested (`unit/connectWithRetry*.test.js`).
