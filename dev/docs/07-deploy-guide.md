@@ -249,6 +249,10 @@ server {
     # REST API and sign-in.
     location / {
         proxy_pass http://devradar_api;
+        # nginx's default retry. It also re-sends PUT and DELETE to another instance after an
+        # upstream error (e.g. an instance stopped mid-request). Use "off" to return the error
+        # instead (section 10).
+        proxy_next_upstream error timeout;
         proxy_http_version 1.1;
         proxy_set_header Host              $http_host;
         proxy_set_header X-Forwarded-Host  $http_host;
@@ -407,8 +411,16 @@ instance is stopped:
   /devs/me`) wait up to 5 s from their arrival and may answer **503 `profile_busy`** with
   `Retry-After: 1`. Web and mobile show "Perfil ocupado, tente novamente." and keep the
   session. A sign-in waits at most 1 s for the lease and still succeeds.
-- **Writes in flight** may or may not have reached the database. Their clients get a connection
-  error.
+- **Writes in flight** may or may not have reached the database. Behind a proxy, their clients
+  get the proxy's error (e.g. 502).
+  - Proxies may re-send such a request to another instance. nginx's default
+    `proxy_next_upstream error timeout` re-sends idempotent methods, including `PUT` and
+    `DELETE`, after an upstream error, as long as nothing was sent to the client yet. Then a
+    `DELETE /devs/me` that had already been committed answers 404 `dev_not_found`, and a
+    `PUT /devs/me` is applied twice.
+  - To get the error instead, set `proxy_next_upstream off;` (no failover at all), or keep the
+    default and accept the re-send.
+  - This comes from nginx's documentation and was not run (section 15).
 - **Bus events still queued** on that instance are lost. Other instances' clients catch up on
   their next search.
 
@@ -669,8 +681,9 @@ Each item says what was checked and what was not.
     - on the Android emulator (Detox 3 passed, 4 marker scenarios skipped for BUG-017; Maestro
       8/8).
   - Not checked: phones, a proxy, TLS, or several instances.
-- **The nginx sample in section 5.** It was not run. The `$http_host` and header-inheritance
-  points come from nginx's documented behaviour, not from a test.
+- **The nginx sample in section 5.** It was not run. The `$http_host`, header-inheritance and
+  `proxy_next_upstream` points come from nginx's documented behaviour, not from a test. That
+  includes the re-sent `PUT`/`DELETE` after an instance stops mid-request (section 10).
 - **TLS termination.** The backend has no TLS. Ending TLS at a proxy has not been tried with the
   own-origin check.
 - **MongoDB Atlas, or any replica set.**
