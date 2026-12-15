@@ -456,15 +456,31 @@ queued bus events are lost, as above. Sessions survive, since tokens are verifie
 
 DevRadar sets no Mongoose or driver connection options, so everything is the defaults.
 Reconnecting after a drop is the MongoDB driver's own job. The app adds no retry of its own
-except the bus loop below. The exact time a request waits before failing during an outage is
-**not verified** (section 15). `GET /auth/me` was seen answering 500 once server selection
-timed out (QA-MI1-3).
+except the bus loop below.
+
+**One measured case** (QA, 2026-12-15, mongod stopped so the connection was refused):
+
+- `GET /auth/me` answered 500 `internal_error` after about 30 s (server selection timed out;
+  also QA-MI1-3).
+- The bus logged `Live event bus: tailing failed, re-opening (MongoNetworkError)` once, also
+  after about 30 s.
+- When mongod came back, the same request answered 401 again about 1.6 s later, with no
+  restart.
+
+How long requests wait in other failure modes (a network partition, a slow or overloaded
+server) is **not verified** (section 15).
 
 **While MongoDB is down or failing (fail closed):**
 
-- Sign-in (`GET /auth/github`, `POST /auth/token`), session checks (`GET /auth/me`) and profile
-  changes (`PUT`/`DELETE /devs/me`) answer **500 `internal_error`**. Their rate limiters and the
-  one-time-code store fail closed: the limits are never lifted.
+- **Every route that touches MongoDB answers 500 `internal_error`**, reads included:
+  - sign-in (`GET /auth/github`, the callback before the `state` is spent, `POST /auth/token`)
+    and session checks (`GET /auth/me`): their rate limiters and the one-time-code store fail
+    closed, so the limits are never lifted;
+  - `GET /devs`, `GET /search`, `GET /devs/me`;
+  - `POST /devs`, `PUT`/`DELETE /devs/me`.
+- **Only answers that need no MongoDB keep working:** the 401s for requests without a valid
+  token on routes that check the token first (every `/devs` route and `GET /search`; not
+  `GET /auth/me`, whose rate limiter runs first), and Socket.io handshakes.
 - **One exception:** a failure at the GitHub callback *after* the `state` was spent still sends
   the browser back to the client with `error=sign_in_failed&reason=sign_in_unavailable`.
 - A MongoDB error while taking an account lease is 500 `internal_error`. A lease held elsewhere
@@ -665,8 +681,13 @@ Each item says what was checked and what was not.
   - Not checked: the suites on 4.4, 5.0 or 6.0, or on any version newer than 7.0.
 - **Database user rights.** The operations are listed in section 1. A least-privilege user was
   not tried: the tests use no access control.
-- **Request timing during a MongoDB outage.** The defaults decide how long requests wait.
-  Only the `GET /auth/me` 500 (QA-MI1-3) and the bus behaviour are covered by tests.
+- **Request timing during a MongoDB outage.** The driver's defaults decide how long requests
+  wait.
+  - Measured once (QA, 2026-12-15) with the connection refused: `GET /auth/me` answered 500
+    after about 30 s, and 401 again about 1.6 s after mongod came back, with no restart.
+  - Covered by tests: that 500 (QA-MI1-3) and the bus behaviour.
+  - Not measured: other failure modes (a network partition, a slow or overloaded server) and
+    other routes.
 - **The drain wait in section 10.** It is derived from the code (a lease is released at most 2 s
   after its write's events were published), not measured.
 - **Mixed versions during a rolling deploy** (section 10).
