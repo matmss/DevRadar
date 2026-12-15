@@ -169,8 +169,9 @@ Then it states the order in index.js: .env from the working directory, the MONGO
      MongoDB connect (not awaited), the index builds, then listen and
      "Server listening on port N"; the bus starts tailing when the server listens, once
      mongoose is connected
-And it states that "Server listening" comes before MongoDB is connected, and that a MongoDB
-    unreachable at start makes the process exit with code 1 after about 30 s
+And it states that "Server listening" comes before MongoDB is connected, and that any failure
+    of the first MongoDB connection makes the process exit with code 1 (unreachable: after about
+    30 s; bad credentials or an unresolvable host: within about a second)
 And it states that there is no health or readiness endpoint and gives stopgaps, each with its
     limit: a JSON 401 from GET /devs (process up, MongoDB not checked); a 401 from GET /auth/me
     (its rate limiter has just made a MongoDB round trip, so MongoDB answered; the bus is not
@@ -322,10 +323,12 @@ The PO's draft asked for some claims to be checked first. The checks below chang
 - **JWT_SECRET length (AC-2).** Enforced: `config/auth.js` refuses to start in production with a
   secret shorter than 32 characters.
 - **Startup (AC-8).** `mongoose.connect` runs before `listen` and is not awaited.
-  "Server listening on port N" is logged before MongoDB is connected. With MongoDB unreachable,
-  the process exits with code 1 after about 30 s (`MongooseServerSelectionError`, unhandled).
-  This was run locally on 2026-12-14 with the lockfile's dependencies. So "Server listening"
-  alone is not a sign that a new instance is good.
+  "Server listening on port N" is logged before MongoDB is connected. Every failure of the first
+  connection is unhandled and exits with code 1: unreachable after about 30 s
+  (`MongooseServerSelectionError`), bad credentials or an unresolvable host or SRV record within
+  about a second (`MongoServerError: Authentication failed.`, `querySrv ENOTFOUND ...`). This was
+  run locally on 2026-12-14 (DEV) and 2026-12-15 (QA) with the lockfile's dependencies. So
+  "Server listening" alone is not a sign that a new instance is good.
 - **Health stopgaps (AC-8).** `GET /auth/me` runs its MongoDB rate limiter before `requireAuth`,
   so its 401 shows that MongoDB answered. A 401 from `GET /devs` does not. A 503 `not_configured`
   from `GET /auth/github` can only happen outside production.

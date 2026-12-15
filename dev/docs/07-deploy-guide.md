@@ -100,7 +100,7 @@ environment win over `.env`.
 
 | Variable | Required? | Same on every instance? | Default | When it is wrong |
 |---|---|---|---|---|
-| `MONGO_URI` | Yes | **Yes**: same server and database | none | Missing: the process throws `Missing MONGO_URI environment variable...` and exits. Unreachable: exits with code 1 after about 30 s (section 9). A different database per instance: the instances stop sharing anything. |
+| `MONGO_URI` | Yes | **Yes**: same server and database | none | Missing: the process throws `Missing MONGO_URI environment variable...` and exits. Any failure of the first connection makes it exit with code 1 (section 9): unreachable after about 30 s, bad credentials or an unresolvable host or SRV record within about a second. A different database per instance: the instances stop sharing anything. |
 | `NODE_ENV` | Set `production` | **Yes** | unset | Without `production`, missing GitHub credentials and `JWT_SECRET` are not caught at startup: each instance then makes up its own random secret, and tokens from one instance are `token_invalid` on another. |
 | `PORT` | No | No | `3333` | The instance listens on every network interface on this port (there is no host setting). Make it reachable only from the proxy (section 4). |
 | `JWT_SECRET` | Yes in production | **Yes** | random per process outside production | Different values: a token from one instance is `token_invalid` on another, so users get signed out at random. In production the server refuses to start without it, or with fewer than 32 characters (`config/auth.js`). Outside production it falls back to a random per-process secret and warns `JWT_SECRET is not set...`, which is fatal with several instances. Tokens last 7 days, and changing the secret signs everyone out. |
@@ -361,11 +361,16 @@ guide claims nothing beyond the behaviours above.
 
 - **`Server listening on port N` comes before MongoDB is connected.** On its own it does not show
   that the instance works.
-- **If MongoDB is unreachable at startup, the process exits with code 1** after about 30 s (the
-  driver's default server selection timeout). The log shows an unhandled
-  `MongooseServerSelectionError`. This was run locally on 2026-12-14 with the lockfile's
-  dependencies. A process supervisor (systemd, a container restart policy, ...) should restart
-  it.
+- **If the first MongoDB connection fails, for any reason, the process exits with code 1.**
+  Nothing handles that error. Seen locally on 2026-12-14 and 2026-12-15 with the lockfile's
+  dependencies:
+  - MongoDB unreachable: after about 30 s (the driver's default server selection timeout), with
+    `MongooseServerSelectionError: connect ECONNREFUSED <host:port>`;
+  - bad credentials: within about a second, with `MongoServerError: Authentication failed.`;
+  - a host or SRV record that does not resolve: within about a second, with
+    `querySrv ENOTFOUND ...` for a `mongodb+srv://` URI.
+
+  A process supervisor (systemd, a container restart policy, ...) should restart it.
 - If MongoDB was reachable at start and goes away later, the process keeps running (section 11).
 
 **There is no health or readiness endpoint.** `routes.js` has only the API routes and `/auth/*`,
@@ -420,7 +425,8 @@ their leases" (architecture "Account leases", "Lifecycle").
 5. **Start the new version** with the same configuration (section 2).
 6. **Check it** before it takes traffic:
    - the log shows `Server listening on port N`;
-   - the process is still running more than 30 s later (an unreachable MongoDB makes it exit);
+   - the process is still running more than 30 s later (a failed first MongoDB connection makes
+     it exit);
    - `GET /auth/me` without a token, sent to the instance's own address, answers 401 (MongoDB
      answered);
    - none of these lines appeared: `Could not build ...`, `Live event bus disabled`,
@@ -472,7 +478,7 @@ timed out (QA-MI1-3).
 - Socket handshakes need no MongoDB, so clients stay connected, but no writes, and so no pushes,
   succeed.
 
-**Recovery needs no restart** (the exception is MongoDB being down at startup, section 9). Once
+**Recovery needs no restart** (the exception is a failed first connection at startup, section 9). Once
 the driver reconnects, requests succeed again. The bus re-opens from its resume point minus 5 s.
 If it fell further behind than the capped collection holds, it logs "capped position lost" and
 continues from a new marker (the latest point). Leases that expired during the outage can be
@@ -491,7 +497,7 @@ vary.
 | info | `Server listening on port <N>` | HTTP listener is up (MongoDB not yet confirmed) | Section 9 checks |
 | fatal | `Missing MONGO_URI environment variable. ...` | Not configured | Set `MONGO_URI` |
 | fatal | `Invalid auth configuration: <variable reasons>. See dev/backend/.env.example.` | Production without GitHub credentials or a 32+ character `JWT_SECRET` | Fix the variables named |
-| fatal | `MongooseServerSelectionError ...` (unhandled, exit code 1, about 30 s after start) | MongoDB unreachable at startup | Fix connectivity. The supervisor restarts it. |
+| fatal | An unhandled MongoDB connection error, then exit code 1: `MongooseServerSelectionError ...` (about 30 s after start), `MongoServerError: Authentication failed.` or `querySrv ENOTFOUND ...` (within about a second) | The first MongoDB connection failed | Fix `MONGO_URI`, the credentials or connectivity. The supervisor restarts it. |
 | fatal | `TypeError: invalid IP address: ...` | Bad `TRUST_PROXY` address | Fix `TRUST_PROXY` |
 | warn | `Auth configuration warning: MOBILE_APP_SCHEME is not an allowed app scheme; mobile sign-in redirects are disabled` | Mobile sign-in disabled | Fix `MOBILE_APP_SCHEME` |
 | warn | `JWT_SECRET is not set: using a random per-process secret (sessions reset on restart).` | Not production, no secret | With several instances this breaks sessions: set `JWT_SECRET` |
@@ -611,7 +617,8 @@ Short versions. The architecture sections have the reasoning.
 
 Also noted while writing this guide, all code-side:
 
-- MongoDB unreachable at startup crashes the process instead of retrying.
+- A failed first MongoDB connection (unreachable, bad credentials, unresolvable host) crashes the
+  process instead of retrying.
 - `config/cors.js`'s comment says a client that bypasses the proxy cannot use
   `X-Forwarded-Host`. That holds only for an address-list `TRUST_PROXY`, not a hop count.
 
