@@ -12,13 +12,13 @@ Status: proposed. Owner: PO. Implements: DEV. Depends on: PR5 (`08-health-endpoi
 - **In-flight writes:** a request in flight may have done its database part with no answer.
 - **Mongoose:** the connection is not closed.
 
-The architecture doc already flags this ("A future graceful shutdown should stop taking requests first and wait (bounded) for running tasks, and only then release their leases"), as does `utils/accountLeases.js` ("a future graceful shutdown should wait for running tasks first"). That is a rolling-deploy cost on every release.
+The architecture doc already flags this ("A future graceful shutdown should stop taking requests first and wait (bounded) for running tasks, and only then release their leases"), as do `utils/accountLeases.js` ("A future graceful shutdown should first stop taking requests and wait (bounded) for running tasks, and only then release their leases") and `CLAUDE.md` ("a future graceful shutdown should wait for running tasks first"). That is a rolling-deploy cost on every release.
 
 Current facts the design depends on:
 - `context.close()` runs `Promise.all([bus.stop(), accountLeases.close()])`: the lease release can run before the bus publishes of the write have settled, so order matters.
 - `createRealtime()` has no `close`. Socket.io's `io` is private to `websocket.js`, and a plain `server.close()` never finishes while WebSocket connections stay open.
 - `keyedQueue.size()` is the count of keys with a task queued or running. `bus.idle()` resolves when every queued publish has settled. `accountLeases.close()` is bounded by `closeTimeoutMs` (2 s) and `bus.stop()` by 2 s, even with MongoDB unreachable.
-- The mobile client uses default socket.io-client reconnection with `transports: ['websocket']`. It only stops retrying on an auth `connect_error`.
+- The mobile client uses default socket.io-client reconnection with `transports: ['websocket']`. It only stops retrying on a `connect_error` raised by the server's handshake middleware (the auth codes and `subscription_invalid` alike): socket.io-client does not retry those (`dev/mobile/src/services/socket.js`).
 
 ## 2. Decided behaviour
 
@@ -49,7 +49,7 @@ Current facts the design depends on:
 6. **Event order and leases.** Step 6 before step 7 is what fixes the parallel-close ordering: the last events of the writes that finished are published before their leases are released, so the next holder on another instance sees them in database order. Leases still held by tasks that outlived step 4 are released by step 7 and those tasks lose their lease early, the existing accepted behaviour; the warn line from step 4 says it happened.
 7. **After close.** The lease module refuses new acquisitions with `ProfileBusyError` once closed (`accountLeases.close()`), which is why requests are waited for first. A write that somehow arrives after step 7 never gets a 5xx other than the existing `profile_busy` 503.
 8. **MongoDB unreachable.** Steps 6 to 8 are individually bounded and the hard ceiling covers the rest, so a down MongoDB cannot make shutdown hang. The process exits 1.
-9. **Configuration.** The three variables go in `.env.example`, with the rule that the orchestrator's grace period (Kubernetes `terminationGracePeriodSeconds`, Docker's stop timeout) must be at least `SHUTDOWN_TIMEOUT_MS` plus a margin (the sum of the defaults is about 21 s; 25 s ceiling; recommend 30 s). An invalid or negative value falls back to the default with one startup warning (as `config/auth.js` does for other settings). `SHUTDOWN_TIMEOUT_MS` is never lower than the sum of the other bounds, or it is raised to it with a warning.
+9. **Configuration.** The three variables go in `.env.example`, with the rule that the orchestrator's grace period (Kubernetes `terminationGracePeriodSeconds`, Docker's stop timeout) must be at least `SHUTDOWN_TIMEOUT_MS` plus a margin (the sum of the defaults is about 23 s: 5 + 10 + 2 + 2 + 2 + 2; 25 s ceiling; recommend 30 s). An invalid or negative value falls back to the default with one startup warning, in the style of `config/auth.js`'s `Auth configuration warning:` lines. No existing setting does exactly this: `config/auth.js` falls back to nothing, and the rate-limit maxima fall back to their defaults silently. `SHUTDOWN_TIMEOUT_MS` is never lower than the sum of the other bounds, or it is raised to it with a warning.
 10. **Logging.** One line per step start for the first and last (start, done) plus one warn per hit bound. No ids, tokens or request data.
 11. **No change to** the lease, bus, queue or ownership algorithms, the lock order, the legacy CLI, or any API response.
 
@@ -133,4 +133,4 @@ Given the full existing backend, web and mobile unit suites and the QA suites, t
 
 1. **Timings.** Defaults: drain delay 5 s, request wait 10 s, total 25 s. They assume a load balancer that polls `/readyz` at least every 2 to 3 s and an orchestrator grace period of 30 s. Default: use them. Say if your platform's probe interval or grace period differs.
 2. **Exit code when a wait was cut short.** Default: 1, so a deploy log shows it was not clean. The alternative is always 0 after the sequence finishes. Default: 1.
-3. **SIGINT skips the drain delay.** Default: yes, so Ctrl-C in development and nodemon restarts stay quick. The alternative is the same sequence for both signals. Default: skip.
+3. **SIGINT skips the drain delay.** Default: yes, so Ctrl-C in development (also under nodemon) stays quick. nodemon's own restarts send `SIGUSR2` (nodemon 3's default; `dev/backend` has no nodemon config), which this spec does not handle (section 7), so they are unaffected either way. The alternative is the same sequence for both signals. Default: skip.

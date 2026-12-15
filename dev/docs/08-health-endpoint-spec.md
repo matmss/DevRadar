@@ -4,7 +4,7 @@ Status: proposed. Owner: PO. Implements: DEV. Depends on: nothing. Required by: 
 
 ## 1. Problem
 
-A load balancer in front of several instances cannot tell a healthy instance from a broken one. Today there is no health route at all: `routes.js` has only the dev routes and `/auth/*`, and everything else is the JSON 404. The workarounds in the deploy guide (`07-deploy-guide.md`, "Startup and health") are not real readiness checks. A route that answers 401 proves the process is up, not that MongoDB is reachable or that the live push bus is tailing. An instance that has lost MongoDB fails closed with 500 on auth and rate-limit paths (`GET /auth/me` does one MongoDB round trip for its limiter) and would keep receiving traffic.
+A load balancer in front of several instances cannot tell a healthy instance from a broken one. Today there is no health route at all: `routes.js` has only the dev routes and `/auth/*`, and everything else is the JSON 404. The workarounds in the deploy guide (`07-deploy-guide.md`, "Startup and health") are not real readiness checks. A route like `GET /devs` that answers 401 proves the process is up, not that MongoDB is reachable. `GET /auth/me`'s 401 does show that MongoDB answered (its rate limiter runs first), but every probe writes a rate-limit counter. Neither shows that the live push bus is tailing. An instance that has lost MongoDB fails closed with 500 on auth and rate-limit paths (`GET /auth/me` does one MongoDB round trip for its limiter) and would keep receiving traffic.
 
 ## 2. Decided behaviour
 
@@ -26,7 +26,7 @@ A load balancer in front of several instances cannot tell a healthy instance fro
 3. **Not ready** is 503 with the project's error body: `{ "error": "service is not ready", "code": "not_ready", "details": [] }`. The body is identical for every cause. The cause goes to the log only (rule 6). `Retry-After` is not sent.
 4. **MongoDB check:** one `admin ping` on the existing mongoose connection (no new connection, no new driver call type). It has a 1 s timeout, a single-flight guard and a 2 s result cache. A public caller therefore cannot turn the endpoint into a MongoDB load generator. A timeout counts as failure.
 5. **Auth, rate limit, leakage:**
-   - **No token** and no CORS dependency: load balancers cannot sign in. These are the only public routes besides `/auth/*`, so the "only `/auth/*` is public" statements in `CLAUDE.md` and `03-auth-spec.md` change.
+   - **No token** and no CORS dependency: load balancers cannot sign in. These are the only public routes besides `/auth/*`, so the "only `/auth/*` is public" statements in `CLAUDE.md` change. `03-auth-spec.md` Q1 already allows "a health check, if added". Its access table gains the two rows.
    - **Not behind the MongoDB rate limiters:** those fail closed with 500 when MongoDB is down (`utils/sharedStateError.js`), which would turn "MongoDB down" into 500 instead of the 503 the load balancer needs. They would also add a MongoDB round trip to every probe.
    - **No in-process limiter either.** The only cost of a probe is the cached check.
    - **Success body is exactly** `{ "status": "ok" }` for both endpoints.
