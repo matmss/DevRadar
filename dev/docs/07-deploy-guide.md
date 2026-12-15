@@ -523,7 +523,7 @@ vary.
 | warn | `JWT_SECRET is not set: using a random per-process secret (sessions reset on restart).` (at the first token signed or checked, not at startup) | Not production, no secret | With several instances this breaks sessions: set `JWT_SECRET` |
 | error | `Could not build the Dev indexes. If this is a duplicate key error, merge the developers whose github_username differs only in letter case, then restart: <driver message>` | Login uniqueness not enforced | `scripts/legacy-devs.js`, then restart |
 | error | `Could not build the auth_one_time / rate_limits / account_leases TTL indexes: <driver message>` | Expired documents are not cleaned up | Check DB rights. Correctness is not affected. |
-| error | `ValidationError` from express-rate-limit with `ERR_ERL_UNEXPECTED_X_FORWARDED_FOR` or `ERR_ERL_PERMISSIVE_TRUST_PROXY` | `TRUST_PROXY` unset behind a proxy, or `true` | Section 4. These come from the library; this guide read them in its source, not in a run. |
+| error | `ValidationError` from express-rate-limit with `ERR_ERL_UNEXPECTED_X_FORWARDED_FOR` or `ERR_ERL_PERMISSIVE_TRUST_PROXY` | `TRUST_PROXY` unset behind a proxy (and a request with `X-Forwarded-For`), or `true` | Section 4. Logged by the library once per limiter, at its first request, and only by the sign-in and session limiters (the profile limiter keys on the account). Seen in a run with 8.7.5 (QA, 2026-12-15). |
 
 **Live push bus** (`services/devEventBus.js`, `services/devEvents.js`)
 
@@ -559,7 +559,7 @@ vary.
 | Level | Text | Meaning | Action |
 |---|---|---|---|
 | warn | `Gave up on <METHOD> <path>: profile_busy (503)` | Contention, or a lease left by a stopped instance (up to 15 s) | Occasional: none. Sustained: investigate. |
-| error | `Unhandled error on <METHOD> <path>: <stack>` | Any 500. With MongoDB failing, the stack starts `SharedStateError: <operation> failed: <error class> (code ...)` | Check MongoDB, then the stack |
+| error | `Unhandled error on <METHOD> <path>: <stack>` | Any 500. With MongoDB failing, the stack starts `SharedStateError: <operation> failed: <error class>[ (code ...)]` (the code part only when the driver error has one) | Check MongoDB, then the stack |
 | warn | `Rejected request to <METHOD> <path>: <body-parser type> (<status>)` | Malformed or too-large JSON | None |
 | error | `Socket handshake verification failed: <error name>` | The token check itself failed (e.g. unusable `JWT_SECRET`) | Check `JWT_SECRET` |
 | error | `A developer login could not be refreshed: another developer still uses it` | Login refresh blocked by another profile | See architecture "Profile ownership" |
@@ -586,6 +586,11 @@ vary.
 - account ids (lease lines);
 - `_id`s, logins and account ids (the claim-guard line);
 - driver messages (the index-build lines; a duplicate-key message quotes the duplicated login);
+- the raw error message in `Could not refresh the developer login at sign-in: <message>`
+  (`devOwnership.js`), which can quote an E11000 key (a login) or a MongoDB `host:port`;
+- the HTTP client's message in `GitHub <call> failed: <message>` (`githubOAuth.js`);
+- the full error dump when the first MongoDB connection fails at startup, including the
+  MongoDB `host:port`;
 - the full stack of unexpected 500s.
 
 Shared-store errors are reduced to the operation, error class and code
@@ -691,5 +696,3 @@ Each item says what was checked and what was not.
 - **The drain wait in section 10.** It is derived from the code (a lease is released at most 2 s
   after its write's events were published), not measured.
 - **Mixed versions during a rolling deploy** (section 10).
-- **express-rate-limit's validation messages** (section 12). They were read in the library
-  source (8.7.x), not seen in a run.
