@@ -654,12 +654,8 @@ Short versions. The architecture sections have the reasoning.
 | F-3 | No metrics and no structured logs | Not planned yet |
 | F-4 | Old polling mobile builds need one instance or sticky sessions | Decide whether to drop polling once those builds age out |
 
-Also noted while writing this guide, all code-side:
-
-- A failed first MongoDB connection (unreachable, bad credentials, unresolvable host) crashes the
-  process instead of retrying.
-- `config/cors.js`'s comment says a client that bypasses the proxy cannot use
-  `X-Forwarded-Host`. That holds only for an address-list `TRUST_PROXY`, not a hop count.
+Also noted while writing this guide, and it needs code: a failed first MongoDB connection
+(unreachable, bad credentials, unresolvable host) crashes the process instead of retrying.
 
 ## 15. Not verified
 

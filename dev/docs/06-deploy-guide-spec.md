@@ -31,8 +31,9 @@ guide does not invent one.
   These are planned follow-ups: PR5 (`dev/docs/08-health-endpoint-spec.md`) and PR6
   (`dev/docs/09-graceful-shutdown-spec.md`). The guide's procedures work without them and get
   updated when they land.
-- **No code change.** Only docs and comments change: the guide, this spec, and links in
-  `CLAUDE.md`, `dev/docs/00-architecture.md`, `README.md` and `dev/backend/.env.example`.
+- **No code change.** Only docs and comments change: the guide, this spec, links in `CLAUDE.md`,
+  `dev/docs/00-architecture.md`, `README.md` and `dev/backend/.env.example`, and the accuracy
+  fixes of the AC-16 amendment (section 8).
 
 ## 3. User stories
 
@@ -266,8 +267,10 @@ And the guide opens with who it is for, what it assumes, and a numbered table of
 **AC-16 No regression**
 ```
 Given the change
-Then no *.js, *.jsx or package*.json file changes, so no suite needs a new run
-And CLAUDE.md stays accurate: its multi-instance paragraphs gain only a link
+Then no *.jsx or package*.json file changes, and a *.js file changes only in comments, so no
+     suite needs a new run
+And CLAUDE.md stays accurate: its multi-instance paragraphs gain a link, plus fixes to text that
+    the code contradicts (as do README.md and 00-architecture.md; amended 2026-12-15, section 8)
 ```
 
 ## 5. Docs to update (part of done)
@@ -352,4 +355,35 @@ The PO's draft asked for some claims to be checked first. The checks below chang
 - **Rate-limit maxima (AC-2).** An invalid value falls back to the default without a warning
   (`rateLimit.js` `limitFromEnv`).
 - **Bus backoff (AC-10).** The code resets the backoff only once a cursor has stayed open 5 s.
-  The architecture doc also says "after a delivery". The guide follows the code.
+  The architecture doc also said "after a delivery". The guide follows the code, and the
+  architecture doc is fixed (below).
+
+**Amendment to AC-16 (user decision, 2026-12-15, after QA's review of PR4).** Inaccuracies found
+while writing the guide are fixed in this PR instead of being left as follow-ups. Allowed:
+comment-only edits in `*.js` files, and accuracy fixes in `CLAUDE.md`, `README.md` and
+`00-architecture.md`. Still no code, `*.jsx` or `package*.json` change. Done:
+
+- `CLAUDE.md` "Push bus": a re-open starts from the last `ts` minus 5 s, not with a "1 s overlap"
+  (`OVERLAP_SECONDS = 5`).
+- `README.md` "How the pieces connect" and the GitHub integration line: GitHub sign-in,
+  token-protected routes including `/devs/me`, `POST /devs` from the token with no GitHub call,
+  live pushes over Socket.io and the bus.
+- `dev/backend/src/config/cors.js` comment: `X-Forwarded-Host` is honoured whenever Express trusts
+  the peer, so with a hop count or `true` a direct client can set it.
+- `00-architecture.md` "Live push bus": the backoff resets only after a cursor stayed open 5 s.
+
+**QA's review (2026-12-15)** confirmed the corrections above and added facts that are now in the
+guide:
+
+- every failed first connection exits with code 1, not only an unreachable server;
+- an empty `MOBILE_APP_SCHEME` disables mobile redirects silently;
+- the `JWT_SECRET` warning comes at first use, not at startup;
+- Node.js 20.19+, and the MongoDB versions tested;
+- MongoDB outages make reads fail too, with one measured case;
+- express-rate-limit's messages were seen in a run;
+- more lines that carry identifiers;
+- what the `GET /auth/github` probe shows;
+- the iOS `Origin` was inferred, not captured;
+- proxy re-sends of `PUT`/`DELETE`;
+- the lease watermark stays stored;
+- the login order under clock skew.
