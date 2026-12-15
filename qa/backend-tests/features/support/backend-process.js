@@ -24,7 +24,10 @@ const LOOPBACK = '127.0.0.1';
 // only once connected). Ports the OS hands out for listen(0) and outgoing connections come from
 // the ephemeral range (49152-65535 on macOS, 32768-60999 on Linux), so another process could take
 // one in between. Picking from below both ranges makes that unlikely.
+// MongoDB's usual ports (27017-27019, and around them) are skipped: a scenario whose MongoDB "is
+// not running yet" must never find a developer's own mongod there.
 const PORT_RANGE = { from: 20000, to: 30000 };
+const SKIPPED_PORTS = { from: 27000, to: 28999 };
 
 /** @param {number} port @returns {Promise<boolean>} whether 127.0.0.1:<port> can be bound now */
 function canBind(port) {
@@ -35,11 +38,18 @@ function canBind(port) {
   });
 }
 
-/** @returns {Promise<number>} a TCP port free on 127.0.0.1 right now, outside the ephemeral range */
+/**
+ * A TCP port free on 127.0.0.1 right now, outside the ephemeral range and MongoDB's ports. Binding
+ * 127.0.0.1 alone is not enough: on macOS it succeeds next to a wildcard (0.0.0.0 / [::]) listener
+ * on the same port, e.g. Docker or a mongod with --bind_ip_all, which would then answer
+ * 127.0.0.1. So a connection to 127.0.0.1:<port> must also be refused.
+ * @returns {Promise<number>}
+ */
 async function freePort() {
   for (let tries = 0; tries < 50; tries += 1) {
     const port = PORT_RANGE.from + Math.floor(Math.random() * (PORT_RANGE.to - PORT_RANGE.from));
-    if (await canBind(port)) return port;
+    if (port >= SKIPPED_PORTS.from && port <= SKIPPED_PORTS.to) continue;
+    if (await canBind(port) && await tcpProbe(port) === 'refused') return port;
   }
   throw new Error(`No free port in ${PORT_RANGE.from}-${PORT_RANGE.to} after 50 tries`);
 }
