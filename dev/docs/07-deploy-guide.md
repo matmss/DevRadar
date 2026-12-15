@@ -385,7 +385,7 @@ them is a real readiness check:**
 |---|---|---|---|
 | `GET /devs` | 401 `token_missing` (JSON) | The process is up and Express answers | Anything about MongoDB or the bus |
 | `GET /auth/me` | 401 `token_missing` | Its rate limiter has just made a MongoDB round trip, so MongoDB answered | Bus state. It also counts against the session rate limit of the caller's IP (600 per 15 min by default), and a 429 there also means MongoDB answered. 500 `internal_error` means MongoDB is failing. |
-| `GET /auth/github` | 503 `not_configured` | GitHub credentials are missing | Only possible outside production (production refuses to start without them) |
+| `GET /auth/github` (no query) | In production: 400 `redirect_invalid`. Outside production without GitHub credentials: 503 `not_configured`. | Its sign-in rate limiter runs first, so any of these answers also shows MongoDB answered. 503 means the credentials are missing (production refuses to start without them). | Bus state. Each call uses 1 of the 60 sign-in requests per IP per 15 minutes (`AUTH_RATE_LIMIT_MAX`), so it can lock that IP out of signing in. |
 
 Use `GET /auth/me` for a manual check after starting an instance, called on the instance's own
 address. It is a poor load-balancer probe: every call writes a rate-limit counter. To check the

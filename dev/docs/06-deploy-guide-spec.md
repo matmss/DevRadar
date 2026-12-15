@@ -175,8 +175,9 @@ And it states that "Server listening" comes before MongoDB is connected, and tha
 And it states that there is no health or readiness endpoint and gives stopgaps, each with its
     limit: a JSON 401 from GET /devs (process up, MongoDB not checked); a 401 from GET /auth/me
     (its rate limiter has just made a MongoDB round trip, so MongoDB answered; the bus is not
-    checked); a 503 not_configured from GET /auth/github (only possible outside production);
-    none of them is a readiness check
+    checked); GET /auth/github (its sign-in limiter also runs first; 400 redirect_invalid in
+    production, 503 not_configured only outside production; each call uses one sign-in request
+    of the IP's budget); none of them is a readiness check
 And no endpoint is added in PR4
 ```
 
@@ -330,8 +331,9 @@ The PO's draft asked for some claims to be checked first. The checks below chang
   run locally on 2026-12-14 (DEV) and 2026-12-15 (QA) with the lockfile's dependencies. So
   "Server listening" alone is not a sign that a new instance is good.
 - **Health stopgaps (AC-8).** `GET /auth/me` runs its MongoDB rate limiter before `requireAuth`,
-  so its 401 shows that MongoDB answered. A 401 from `GET /devs` does not. A 503 `not_configured`
-  from `GET /auth/github` can only happen outside production.
+  so its 401 shows that MongoDB answered. A 401 from `GET /devs` does not. `GET /auth/github`
+  also runs its (sign-in) limiter first. Its 503 `not_configured` can only happen outside
+  production; in production it answers 400 `redirect_invalid` without a query.
 - **TRUST_PROXY (AC-4).** With a hop count or `true`, Express trusts every peer at hop 0.
   This was checked with the lockfile's Express. So a client that reaches an instance directly
   can choose its rate-limit IP and its `X-Forwarded-Host`. Only an address list limits that to
