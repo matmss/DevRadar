@@ -502,7 +502,8 @@ server) is **not verified** (section 15).
   - `POST /devs`, `PUT`/`DELETE /devs/me`.
 - **Only answers that need no MongoDB keep working:** the 401s for requests without a valid
   token on routes that check the token first (every `/devs` route and `GET /search`; not
-  `GET /auth/me`, whose rate limiter runs first), and Socket.io handshakes.
+  `GET /auth/me`, whose rate limiter runs first), the JSON 404 for unknown paths, malformed-body
+  400s, and Socket.io handshakes.
 - **One exception:** a failure at the GitHub callback *after* the `state` was spent still sends
   the browser back to the client with `error=sign_in_failed&reason=sign_in_unavailable`.
 - A MongoDB error while taking an account lease is 500 `internal_error`. A lease held elsewhere
