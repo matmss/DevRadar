@@ -144,7 +144,8 @@ Three layers, one shared backend:
       blocking the ones after it. Skipped documents are logged rate limited: the first at once,
       then one line with the count at most once a minute.
     - Every re-open waits a backoff (100 ms doubling to 5 s, reset only after a cursor that stayed
-      open at least 5 s) and logs one warning: never a crash, never a spin.
+      open at least 5 s, or an attempt that took at least 5 s without opening one) and logs one
+      warning: never a crash, never a spin.
   - **Closing**: `context.close()` (called when the server closes; idempotent) closes the cursor,
     ends the loop and waits for queued publishes, all within **2 s** even with MongoDB unreachable
     (QA-MI2-5: what is still waiting on the driver then finishes on its own).
