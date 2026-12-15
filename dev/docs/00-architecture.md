@@ -143,8 +143,9 @@ Three layers, one shared backend:
       be read, keyed, matched or pushed is skipped and still advances the resume point, never
       blocking the ones after it. Skipped documents are logged rate limited: the first at once,
       then one line with the count at most once a minute.
-    - Every re-open waits a backoff (100 ms doubling to 5 s, reset after a delivery or a cursor
-      that lived 5 s) and logs one warning: never a crash, never a spin.
+    - Every re-open waits a backoff (100 ms doubling to 5 s, reset only after a cursor that stayed
+      open at least 5 s, or an attempt that took at least 5 s without opening one) and logs one
+      warning: never a crash, never a spin.
   - **Closing**: `context.close()` (called when the server closes; idempotent) closes the cursor,
     ends the loop and waits for queued publishes, all within **2 s** even with MongoDB unreachable
     (QA-MI2-5: what is still waiting on the driver then finishes on its own).
@@ -153,6 +154,8 @@ Three layers, one shared backend:
     sessions. HTTP long-polling spreads one Socket.io session over many requests that must all reach
     the same instance; the server still accepts polling, so older app builds keep working against a
     single instance. The web client has no socket. `scripts/legacy-devs.js` publishes no events.
+    Operator view (configuration, proxy, rolling deploys, logs, what is not verified):
+    [`07-deploy-guide.md`](07-deploy-guide.md).
   - **Limits**: an instance that misses events (socket down, fell behind, bus write failed) is not
     repaired; clients reconcile on their next search, as before for any missed push. Two writes of
     one account on two different instances are ordered by the account lease (PR3, next item),
@@ -301,7 +304,8 @@ Three layers, one shared backend:
     No timer of the lease module outlives `close()` (`qa/backend-tests/unit/accountLeasesClose.test.js`).
     A task still running at `close()` loses its lease early and finishes without it (accepted for
     now, QA). **A future graceful shutdown** should stop taking requests first and wait (bounded)
-    for running tasks, and only then release their leases.
+    for running tasks, and only then release their leases. What a stop costs today, and the
+    rolling-deploy procedure: [`07-deploy-guide.md`](07-deploy-guide.md) section 10.
   - **Tests:** lease times are options (`createServer({ accountLeases: { leaseMs, renewMs,
     acquireTimeoutMs, signInAcquireTimeoutMs, maxHoldMs, publishWaitMs, watermarkWaitMs, handoffMs,
     closeTimeoutMs } })`, tests only): `qa/backend-tests/features/account-lease.feature`, QA's

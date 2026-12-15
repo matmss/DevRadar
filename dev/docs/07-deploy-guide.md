@@ -1,0 +1,722 @@
+# DevRadar: running several backend instances (deploy guide)
+
+**Who this is for.** This guide is for whoever deploys and operates the DevRadar backend
+(`dev/backend/`) as two or more instances behind a load balancer. It also covers the web build
+and the mobile app builds that talk to it.
+
+**What it assumes.** You can run Node.js processes and a MongoDB server, and you can configure a
+reverse proxy or load balancer. It names no platform: the project has no deployment target
+(`.github/workflows/release.yml` publishes only the web build). The design behind every behaviour
+here is in [`00-architecture.md`](00-architecture.md) ("Live push bus", "Account leases",
+"Authentication"). This guide links to it and does not repeat it. The scope and acceptance
+criteria of this guide are in [`06-deploy-guide-spec.md`](06-deploy-guide-spec.md).
+
+**What it describes.** This is the code as of PR4 (December 2026). There is **no health endpoint
+and no graceful shutdown yet**. Both are planned (section 14), and this guide will change when
+they land. Anything it could not check is listed in section 15, "Not verified".
+
+## Contents
+
+1. [Topology and prerequisites](#1-topology-and-prerequisites)
+2. [Configuration](#2-configuration)
+3. [What is shared and what is per instance](#3-what-is-shared-and-what-is-per-instance)
+4. [Reverse proxy, TRUST_PROXY and WebSockets](#4-reverse-proxy-trust_proxy-and-websockets)
+5. [Sample nginx configuration (illustrative, not tested)](#5-sample-nginx-configuration-illustrative-not-tested)
+6. [Hosting the web client](#6-hosting-the-web-client)
+7. [Mobile app builds](#7-mobile-app-builds)
+8. [Clocks](#8-clocks)
+9. [Startup and health](#9-startup-and-health)
+10. [Shutdown and rolling deploys](#10-shutdown-and-rolling-deploys)
+11. [MongoDB outages](#11-mongodb-outages)
+12. [Logs to watch](#12-logs-to-watch)
+13. [Limits and residual risks](#13-limits-and-residual-risks)
+14. [Known gaps and planned follow-ups](#14-known-gaps-and-planned-follow-ups)
+15. [Not verified](#15-not-verified)
+
+## 1. Topology and prerequisites
+
+```
+ browsers ──▶ web host (static build/, SPA fallback)
+                 │ HTTPS API calls
+ browsers ───────┴─▶ reverse proxy / load balancer ──▶ backend instance A ─┐
+ mobile app ────────▶   (HTTP + WebSocket, no      ──▶ backend instance B ─┼─▶ one MongoDB
+                         sticky sessions)          ──▶ ...                 ─┘    (same database)
+```
+
+- **MongoDB 4.4 or later.** A standalone `mongod` is enough. No replica set, change streams,
+  Redis or transactions are needed: every shared operation is a single-document atomic update
+  or a capped-collection cursor (`dev/backend/.env.example`; architecture "Live push bus" and
+  "Account leases").
+  - 4.4 is the MongoDB driver's floor (`MIN_SUPPORTED_SERVER_VERSION` `'4.4'` in driver 7).
+  - The QA suites run against mongod 7.0.x (MongoMemoryServer's default). On 4.4.29 only a
+    startup smoke test was run (QA, 2026-12-15). See section 15.
+- **Every instance uses the same `MONGO_URI` and the same database.** That shared database is how
+  the instances act as one service. Two instances pointed at different databases are two
+  separate services.
+- **Shared collections** (all in that one database):
+
+  | Collection | Holds | Created by |
+  |---|---|---|
+  | `devs` | the developer profiles | Mongoose (model `Dev`) |
+  | `auth_one_time` | OAuth `state` (10 min) and one-time sign-in codes (60 s), stored by hash | Mongoose (model `AuthOneTime`) |
+  | `rate_limits` | rate-limit counters, 15-minute windows | Mongoose (model `RateLimit`) |
+  | `account_leases` | one lease per account whose write is running; a released lease stays stored (`owner` null) as the last-event watermark until the TTL index removes it | Mongoose (model `AccountLease`) |
+  | `dev_events` | the live push bus: **capped**, 16 MB / 50000 documents | the first instance that needs it, created capped |
+
+- **Indexes are built at startup** by `dev/backend/src/index.js`:
+  - `Dev.init()` builds the `devs` indexes: the `2dsphere` index on `location`, the partial
+    unique `github_id_unique`, and the unique case-insensitive `github_username_unique_ci`.
+  - `AuthOneTime.init()`, `RateLimit.init()` and `AccountLease.init()` build the three TTL
+    indexes. These only clean up. Expiry itself is checked on every read by MongoDB's clock,
+    so correctness never waits for them.
+  - Building an index that already exists does nothing, so **any number of instances can start
+    at the same time**. A failure is logged (section 12) and the server keeps running:
+    - A failed Dev index build usually means legacy developers whose logins differ only in
+      letter case. Merge them with `node scripts/legacy-devs.js` (runbook in
+      `00-architecture.md`), then restart.
+    - A failed TTL index build only means expired documents are not removed.
+  - The index builds are not awaited. On the very first start against an empty database, the
+    server can take requests for a moment before the unique indexes exist (`models/Dev.js`).
+- **`dev_events` must be capped:**
+  - **A `dev_events` that is not capped and holds other documents:** that instance logs an
+    error and runs **local-only**. Its pushes reach only its own sockets. Fix: drop the
+    collection (it only ever holds live events) or `convertToCapped`, then restart.
+  - **One that is not capped but holds only bus documents:** an insert re-created it after a
+    drop. It is dropped and created capped again automatically, with one warning.
+- **Database user rights.** Besides find, insert, update and delete (including
+  `findOneAndUpdate` and `findOneAndDelete`), the code calls `createIndex`, `createCollection`
+  (the capped `dev_events`), `listCollections` and `dropCollection` (the re-create case above).
+  MongoDB's built-in `readWrite` role on the database is documented to include all of these.
+  The tests run without access control, so a least-privilege user is **not verified**
+  (section 15).
+- **Node.js 20.19 or later.** Mongoose 9 and MongoDB driver 7 require it (their `engines`). CI
+  runs the current LTS (`lts/*`).
+- **Dependencies:** install with `npm ci` in `dev/backend` from the committed lockfile. The backend has no build step. Start it with `node src/index.js`. `npm run dev` is
+  nodemon and is meant for development.
+
+## 2. Configuration
+
+All backend settings are environment variables (`dev/backend/.env.example`).
+
+`index.js` loads a `.env` file from the **working directory** (dotenv), so either start the
+process from `dev/backend/` or set real environment variables. Variables already set in the
+environment win over `.env`.
+
+| Variable | Required? | Same on every instance? | Default | When it is wrong |
+|---|---|---|---|---|
+| `MONGO_URI` | Yes | **Yes**: same server and database | none | Missing: the process throws `Missing MONGO_URI environment variable...` and exits. Any failure of the first connection makes it exit with code 1 (section 9): unreachable or an unresolvable `mongodb://` host after about 30 s; bad credentials or an unresolvable `mongodb+srv://` SRV record within about a second. A different database per instance: the instances stop sharing anything. |
+| `NODE_ENV` | Set `production` | **Yes** | unset | Without `production`, missing GitHub credentials and `JWT_SECRET` are not caught at startup: each instance then makes up its own random secret, and tokens from one instance are `token_invalid` on another. |
+| `PORT` | No | No | `3333` | The instance listens on every network interface on this port (there is no host setting). Make it reachable only from the proxy (section 4). |
+| `JWT_SECRET` | Yes in production | **Yes** | random per process outside production | Different values: a token from one instance is `token_invalid` on another, so users get signed out at random. In production the server refuses to start without it, or with fewer than 32 characters (`config/auth.js`). Outside production it falls back to a random per-process secret and warns `JWT_SECRET is not set...` the first time a token is signed or checked (not at startup). That is fatal with several instances. Tokens last 7 days, and changing the secret signs everyone out. |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | Yes in production | **Yes** | empty | In production the server refuses to start without them. Outside production, `GET /auth/github` answers 503 `not_configured`. They are backend-only: never put them in a web or mobile build. |
+| `GITHUB_CALLBACK_URL` | Yes | **Yes** | `http://localhost:3333/auth/github/callback` | It must be the **public** URL of the load balancer (`https://<api host>/auth/github/callback`), not an instance's address, and it must equal the callback registered in the GitHub OAuth App. GitHub's redirect can land on any instance: the `state` lives in MongoDB. |
+| `CORS_ORIGINS` | Yes | **Yes** | `http://localhost:3000,http://127.0.0.1:3000,http://localhost:8081` | Comma-separated browser origins. List the web app's exact origin (scheme, host and port, no trailing slash). It is also the sign-in redirect allow-list, so a missing origin breaks both the API calls and sign-in for that site. **Do not list the API's own origin.** Requests without an `Origin` header (the mobile app's HTTP calls, curl) are not affected. |
+| `MOBILE_APP_SCHEME` | Yes, if you ship the app | **Yes** | `com.matmss.mobile` | Must equal `"scheme"` in `dev/mobile/app.json`. Allowed shape: lowercase letters and digits in dot- or hyphen-separated groups. Web and OS schemes (`http`, `https`, `intent`, `exp`, ...) are refused, so Expo Go cannot finish sign-in. A refused value disables mobile sign-in redirects and logs `Auth configuration warning: ...` at startup. **Unset means the default, but set and empty means disabled, with no log line** (`config/auth.js`). For every other variable here, empty is the same as unset. |
+| `TRUST_PROXY` | Yes behind a proxy | **Yes** | off | See section 4. An invalid address makes the process throw at startup (Express: `invalid IP address`). |
+| `AUTH_RATE_LIMIT_MAX` | No | Should be | `60` | Sign-in requests (`GET /auth/github`, the callback, `POST /auth/token`) per IP per 15 minutes. A sign-in uses 3. |
+| `AUTH_SESSION_RATE_LIMIT_MAX` | No | Should be | `600` | `GET /auth/me` per IP per 15 minutes. |
+| `PROFILE_RATE_LIMIT_MAX` | No | Should be | `30` | `PUT`/`DELETE /devs/me` per GitHub account per 15 minutes. |
+
+About the three rate limits:
+
+- The counters are **shared**: requests spread over any number of instances count once each.
+  Each instance compares the shared count with its **own** maximum, so set the same values
+  everywhere.
+- A value that is not a positive whole number silently falls back to the default (no warning).
+- If `TRUST_PROXY` is wrong, the per-IP limits count the wrong address (section 4).
+
+## 3. What is shared and what is per instance
+
+| Shared through MongoDB (any instance can serve the next step) | Per instance (in memory) |
+|---|---|
+| OAuth `state` and one-time sign-in codes (PR1) | Socket.io connections and their subscriptions |
+| Rate-limit counters (PR1) | The local per-account write queue |
+| Live push events, through the `dev_events` bus (PR2) | Bus cursor position and dedupe memory |
+| Per-account write leases (PR3) | Parked leases and "superseded" marks (seconds) |
+
+- **No sticky sessions are needed** for the current clients:
+  - **The mobile app is WebSocket-only** (`transports: ['websocket']`): one connection to one
+    instance. Pushes made on any instance reach it through the bus.
+  - **The web app has no socket.** It only makes HTTP calls.
+  - Sign-in can run each of its three steps on a different instance.
+- **Old mobile builds that use HTTP long-polling** (before multi-instance PR2) spread one
+  Socket.io session over many requests that must all reach the same instance. The server still
+  accepts polling. Behind a load balancer without sticky sessions those clients get broken live
+  updates. Either keep them on one instance, enable sticky sessions for `/socket.io/`, or wait
+  for those builds to age out (architecture "Live push bus", "Deployment"; follow-up F-4).
+- **The operator CLI** `dev/backend/scripts/legacy-devs.js`:
+  - It runs as a separate process, takes **no lease** and sends **no event**.
+  - Its single-document conditional writes cannot corrupt a write the API is making at the same
+    time. One of the two misses and is retried or reported.
+  - It reads `MONGO_URI` from the environment, else from `dev/backend/.env`. It is a dry run
+    unless you pass `--apply`.
+  - Connected clients see its changes on their next search or reconnect.
+  - Run it from any one host. It needs no instance to be stopped.
+
+## 4. Reverse proxy, TRUST_PROXY and WebSockets
+
+The backend speaks plain HTTP and WebSocket on `PORT`. It has no TLS settings: end TLS at the
+proxy.
+
+**`TRUST_PROXY`** (`config/proxy.js`) decides whether the client IP, and so the rate-limit key,
+comes from `X-Forwarded-For`:
+
+| Value | Meaning | Use |
+|---|---|---|
+| unset, empty, `false` | Use the TCP peer address | Only when clients connect directly (no proxy) |
+| `1`, `2`, ... | Trust that many proxy hops | Behind one proxy: `1`. A cloud load balancer in front of nginx: `2`. |
+| `loopback,10.0.0.0/8` | Trust these proxy addresses or subnets | When you know the proxies' addresses |
+| `true` | Trust every hop | Only if the proxy **overwrites** `X-Forwarded-For`. express-rate-limit also logs `ERR_ERL_PERMISSIVE_TRUST_PROXY` for it. |
+
+- **Unset behind a proxy:** every client has the proxy's IP. All users then share one sign-in
+  bucket (60 per 15 minutes by default) and one session-check bucket. express-rate-limit logs
+  `ERR_ERL_UNEXPECTED_X_FORWARDED_FOR` when it sees `X-Forwarded-For` with trust off.
+- **Too permissive:** a client can pick its own rate-limit bucket by sending `X-Forwarded-For`.
+- **Instances must only be reachable through the proxy.** With a hop count or `true`, Express
+  trusts *any* peer at the first hop. This was checked with the lockfile's Express. So a client
+  that reaches an instance directly can choose its IP (and its `X-Forwarded-Host`, below). Keep
+  the instances on a private network or behind a firewall. Or use an address list, which trusts
+  the header only from those addresses.
+
+**The WebSocket Origin check** (`config/cors.js`, architecture "Socket.io handshake", QA-MI2-1):
+
+- Browsers must come from an origin in `CORS_ORIGINS`. Requests without an `Origin` are
+  accepted.
+- The mobile app's WebSocket sends the **backend's own origin**: React Native sets it to the URL
+  the app dials, e.g. `https://api.devradar.example`. The Socket.io check accepts an `Origin`
+  whose host and port equal the host the request was made for:
+  - normally the `Host` header;
+  - the **first `X-Forwarded-Host` entry** instead, when `TRUST_PROXY` trusts the connecting
+    peer.
+- The scheme is ignored except to pick the default port (80 or 443). So an `http://` Origin also
+  matches a request that reached the proxy over TLS for the same host. This is by design.
+- **So the proxy must pass on the host the client dialled, with its port:**
+  - in `Host` (unchanged), or in `X-Forwarded-Host` with `TRUST_PROXY` set;
+  - if the proxy rewrites `Host` to an instance address and sends no `X-Forwarded-Host`, the
+    app's live updates are refused (`connect_error`).
+
+**WebSocket forwarding:**
+
+- Socket.io's path is the default `/socket.io/`: `websocket.js` does not change it.
+- The proxy must forward `Upgrade` and `Connection` (HTTP/1.1).
+- DevRadar sets no ping options, so Socket.io's defaults apply: the server pings every **25 s**
+  (`pingInterval`) and drops a client that does not answer within **20 s** (`pingTimeout`).
+- The proxy's idle or read timeout for WebSocket connections must be **longer than 25 s**.
+  60 s or more leaves a margin.
+- A handshake that does not complete is closed after 10 s (`connectTimeout`).
+
+## 5. Sample nginx configuration (illustrative, not tested)
+
+> **Illustrative only: this configuration was not run in this repo.** Adapt the names, addresses,
+> TLS and timeouts to your setup, and test it (section 15). It pairs with `TRUST_PROXY=1` on every
+> instance, with nginx as the only proxy hop.
+
+```nginx
+upstream devradar_api {
+    # Two or more instances. No ip_hash or other stickiness: the instances share state in MongoDB.
+    server 10.0.0.11:3333;
+    server 10.0.0.12:3333;
+}
+
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 443 ssl;
+    server_name api.devradar.example;
+    # ssl_certificate ...; ssl_certificate_key ...;
+
+    # Socket.io (default path). nginx does not inherit proxy_set_header into a location that sets
+    # its own, so every header is repeated here.
+    location /socket.io/ {
+        proxy_pass http://devradar_api;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade           $http_upgrade;
+        proxy_set_header Connection        $connection_upgrade;
+        # $http_host keeps the port the client dialled; $host would drop it, and the own-origin
+        # check compares ports.
+        proxy_set_header Host              $http_host;
+        proxy_set_header X-Forwarded-Host  $http_host;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # Longer than Socket.io's 25 s ping interval.
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+    }
+
+    # REST API and sign-in.
+    location / {
+        proxy_pass http://devradar_api;
+        # nginx's default retry. It also re-sends PUT and DELETE to another instance after an
+        # upstream error (e.g. an instance stopped mid-request). Use "off" to return the error
+        # instead (section 10).
+        proxy_next_upstream error timeout;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $http_host;
+        proxy_set_header X-Forwarded-Host  $http_host;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+- `$proxy_add_x_forwarded_for` appends the address nginx saw. With `TRUST_PROXY=1`, Express
+  reads the client IP from that last entry, so a value the client put in the header is ignored.
+- JSON request bodies are limited to 100 kb by the backend. nginx's default
+  `client_max_body_size` (1 MB) is above that.
+- The upstream has no health check. nginx's passive failover only notices refused connections
+  and errors. Section 9 explains what is missing.
+
+## 6. Hosting the web client
+
+- **Build:** `npm ci && npm run build` in `dev/web/` writes static files to `dev/web/build/`.
+  The release workflow zips that folder as `devradar-web-<tag>.zip` and attaches it to a GitHub
+  Release. **That is the only release artifact.** There is no backend artifact and no deploy
+  job. Serve the static files with any web server.
+- **`VITE_API_URL`** (`dev/web/.env.example`): the public API URL, e.g.
+  `https://api.devradar.example`. Vite **inlines it at build time**, so changing it means
+  rebuilding. Nothing secret goes in the web build.
+- **SPA fallback is required.** GitHub sign-in returns to `<web origin>/auth/callback`, so the web
+  server must answer unknown paths (at least `/auth/callback`) with `index.html`. Examples:
+  nginx `try_files $uri /index.html;`, Netlify `/* /index.html 200`, `serve -s build`. Without
+  it the callback is a 404 and sign-in cannot finish (`dev/web/.env.example`; architecture
+  "Web", "Deployment: SPA fallback required").
+- **Serve it over HTTPS.** The PKCE step uses Web Crypto, which needs a secure context
+  (architecture "Web", "Sign-in flow").
+- **Add the web origin to `CORS_ORIGINS`** on every instance (section 2).
+
+## 7. Mobile app builds
+
+- **`EXPO_PUBLIC_API_URL`** (`dev/mobile/.env.example`): the public API URL. Expo **inlines it
+  at build time**, so a new URL needs a new build.
+- **App scheme `com.matmss.mobile`.** These must all match: `dev/mobile/app.json` `"scheme"`,
+  the Android intent filter, the iOS `Info.plist` `CFBundleURLSchemes`, the bundle identifier,
+  and the backend's `MOBILE_APP_SCHEME`. `dev/tests/mobile/config.test.js` checks the app side.
+- **Expo Go cannot sign in:** its `exp://` scheme is refused. Use a development or release build.
+- **Android maps need `GOOGLE_MAPS_API_KEY`** in the build environment, or the map crashes.
+  BUG-016 is open: markers have not been checked with a real key (`qa/docs/05-bug-tracker.md`).
+- **iOS keeps the session in the Keychain**, which survives deleting the app. BUG-019 is open
+  and needs a product decision.
+- The app is WebSocket-only. Its WebSocket `Origin` is the API URL it dials (section 4).
+
+## 8. Clocks
+
+**MongoDB's clock (`$$NOW`)** decides, in the database, whatever instance runs the request:
+
+- expiry of the OAuth `state` (10 min) and of one-time codes (60 s);
+- the start and end of rate-limit windows (15 min);
+- lease expiry, renewal and the waiter reservation (architecture "Account leases");
+- the bus resume point. That is a BSON Timestamp that `mongod` fills in on insert, not a clock
+  reading from an instance (architecture "Live push bus").
+
+**The instances' own clocks are still used** for:
+
+- **Login order:**
+  - `login_read_at` is the instance's `Date.now()` when the sign-in callback read GitHub.
+  - It is compared with a profile's `github_username_seen_at`, which was written from another
+    session's `login_read_at`, possibly made on another instance.
+  - If one instance's clock is behind another's, a newer sign-in made on it can look older. Its
+    login change is then refused (409 `github_username_conflict` on `POST /devs`, or it keeps the
+    stored login) until the user signs in again, later than the other instance's reading by at
+    least the clock skew. Signing in again right away on the same slow instance does not help.
+    A clock step within one sign-in is clamped
+    (architecture "Session token", "Known architectural constraints: Login ordering trusts the
+    server clock").
+- **Session tokens:** `iat` is set by the instance that issues the token, and the 7-day `exp` is
+  checked by whichever instance verifies it.
+- The rate-limit `Retry-After` headers are converted to the instance's clock. They stay correct
+  under skew by design (architecture "Shared sign-in state and rate limits").
+
+**When the `mongod` clock steps:**
+
+- **Back:**
+  - A lease stored with a far-future expiry blocks its account for at most one more lease
+    length (15 s): each acquire attempt cuts it back to `$$NOW` + 15 s.
+  - The bus notices a marker older than its resume point and restarts from that marker. It
+    logs `Live event bus: the server clock went back ...`.
+  - Bus documents dated more than 2 s ahead of the server's "now" are skipped and logged, never
+    delivered. Residual: once the clock catches up, such a document can be delivered once
+    (architecture "Live push bus", "Untrusted `ts`").
+  - Codes, states and rate windows last longer by the size of the step.
+- **Forward by more than 10 s** (the 15 s lease minus the 5 s renew interval): live leases
+  expire early and can be taken over. This is the "lost lease" case (section 13). Codes and
+  states expire early, and users retry the sign-in.
+
+**Recommendation:** keep NTP running on the `mongod` host **and** on every instance host. This
+guide claims nothing beyond the behaviours above.
+
+## 9. Startup and health
+
+**What `node src/index.js` does, in order:**
+
+1. Loads `.env` from the working directory (dotenv may print a line of its own saying how many
+   variables it injected).
+2. Exits with an error if `MONGO_URI` is not set.
+3. `assertAuthConfig()`:
+   - logs `Auth configuration warning: ...` for an ignored setting;
+   - in production, exits with `Invalid auth configuration: ... See dev/backend/.env.example.` if
+     `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` or `JWT_SECRET` is missing, or if `JWT_SECRET` is
+     shorter than 32 characters. Only variable names are printed, never values.
+4. Builds the app and the HTTP server. `TRUST_PROXY` is parsed here, and an invalid address throws.
+5. Starts connecting to MongoDB (`mongoose.connect`, not awaited) and starts the index builds
+   (section 1).
+6. Listens on `PORT` and logs **`Server listening on port N`**.
+7. On `listening`, the bus starts. It waits for the MongoDB connection, creates `dev_events`
+   capped if needed, inserts its start marker and tails. Only events published after that
+   marker are delivered: nothing is replayed.
+
+**Important:**
+
+- **`Server listening on port N` comes before MongoDB is connected.** On its own it does not show
+  that the instance works.
+- **If the first MongoDB connection fails, for any reason, the process exits with code 1.**
+  Nothing handles that error. Seen locally on 2026-12-14 and 2026-12-15 with the lockfile's
+  dependencies:
+  - the server cannot be reached, or a `mongodb://` host does not resolve: after about 30 s (the
+    driver's default server selection timeout), with `MongooseServerSelectionError` (e.g.
+    `connect ECONNREFUSED <host:port>`, `getaddrinfo ENOTFOUND <host>`);
+  - bad credentials: within about a second, with `MongoServerError: Authentication failed.`;
+  - a `mongodb+srv://` SRV record that does not resolve: within about a second, with
+    `querySrv ENOTFOUND ...`.
+
+  A process supervisor (systemd, a container restart policy, ...) should restart it.
+- If MongoDB was reachable at start and goes away later, the process keeps running (section 11).
+
+**There is no health or readiness endpoint.** `routes.js` has only the API routes and `/auth/*`,
+and every other path answers the JSON 404. Until PR5 (section 14), these checks exist. **None of
+them is a real readiness check:**
+
+| Request (no token) | Answer | What it shows | What it does not show |
+|---|---|---|---|
+| `GET /devs` | 401 `token_missing` (JSON) | The process is up and Express answers | Anything about MongoDB or the bus |
+| `GET /auth/me` | 401 `token_missing` | Its rate limiter has just made a MongoDB round trip, so MongoDB answered | Bus state. It also counts against the session rate limit of the caller's IP (600 per 15 min by default), and a 429 there also means MongoDB answered. 500 `internal_error` means MongoDB is failing. |
+| `GET /auth/github` (no query) | In production: 400 `redirect_invalid`. Outside production without GitHub credentials: 503 `not_configured`. | Its sign-in rate limiter runs first, so any of these answers also shows MongoDB answered. 503 means the credentials are missing (production refuses to start without them). | Bus state. Each call uses 1 of the 60 sign-in requests per IP per 15 minutes (`AUTH_RATE_LIMIT_MAX`), so it can lock that IP out of signing in. |
+
+Use `GET /auth/me` for a manual check after starting an instance, called on the instance's own
+address. It is a poor load-balancer probe: every call writes a rate-limit counter. To check the
+bus, look for the absence of the bus lines of section 12, especially `Live event bus disabled`
+and `tailing stopped`.
+
+## 10. Shutdown and rolling deploys
+
+**Today `index.js` registers no `SIGTERM` or `SIGINT` handler.** A stop signal ends the process
+at once. `context.close()` exists: it stops the bus tailer, drains queued bus writes and
+releases this instance's leases. It is idempotent and bounded at 2 s even with MongoDB down.
+But it only runs when the HTTP server closes, and nothing closes it on a signal. So when an
+instance is stopped:
+
+- **Its WebSockets drop.** socket.io-client reconnects by itself, through the proxy, to another
+  instance. Pushes missed in the gap are not replayed: clients catch up on their next search.
+- **Leases it held are not released.** They expire within 15 s, by MongoDB's clock.
+  Until then, writes of those accounts on other instances (`POST /devs`, `PUT`/`DELETE
+  /devs/me`) wait up to 5 s from their arrival and may answer **503 `profile_busy`** with
+  `Retry-After: 1`. Web and mobile show "Perfil ocupado, tente novamente." and keep the
+  session. A sign-in waits at most 1 s for the lease and still succeeds.
+- **Writes in flight** may or may not have reached the database. Behind a proxy, their clients
+  get the proxy's error (e.g. 502).
+  - Proxies may re-send such a request to another instance. nginx's default
+    `proxy_next_upstream error timeout` re-sends idempotent methods, including `PUT` and
+    `DELETE`, after an upstream error, as long as nothing was sent to the client yet.
+  - A write that committed but got no answer was stopped while holding its account lease: the
+    answer goes out when the task settles, and the lease is released after that. So the re-sent
+    request usually finds the stopped instance's lease still held (10 to 15 s left), waits its
+    5 s and answers 503 `profile_busy` (`Retry-After: 1`).
+  - Only the client's retry after that can see the effect of the first attempt: a committed
+    `DELETE /devs/me` then answers 404 `dev_not_found`, and a `PUT /devs/me` is applied (and
+    pushed) again.
+  - A request that failed before its write started is simply served by the other instance.
+  - To get the error instead, set `proxy_next_upstream off;` (no failover at all), or keep the
+    default and accept the re-send.
+  - The nginx part comes from nginx's documentation and was not run, and the lease outcome is
+    derived from the code (section 15).
+- **Bus events still queued** on that instance are lost. Other instances' clients catch up on
+  their next search.
+
+Graceful shutdown is planned as PR6 (section 14). The architecture doc already notes that it
+"should stop taking requests first and wait (bounded) for running tasks, and only then release
+their leases" (architecture "Account leases", "Lifecycle").
+
+**Rolling deploy, one instance at a time** (keep at least one instance in the pool throughout):
+
+1. **Check the release** for changes to shared document shapes (see "Mixed versions" below). If
+   there are any, do not roll it.
+2. **Remove the instance from the proxy pool**, so it gets no new requests. Its open WebSockets
+   stay until it stops.
+3. **Drain.** Wait until the proxy shows no HTTP requests in flight to it, then a few more
+   seconds. After its last write, a lease is released once that write's bus events are written
+   (at most 2 s). This wait comes from the code and was not measured (section 15).
+4. **Stop it** (`SIGTERM`; it exits at once).
+5. **Start the new version** with the same configuration (section 2).
+6. **Check it** before it takes traffic:
+   - the log shows `Server listening on port N`;
+   - the process is still running more than 30 s later (a failed first MongoDB connection makes
+     it exit);
+   - `GET /auth/me` without a token, sent to the instance's own address, answers 401 (MongoDB
+     answered);
+   - none of these lines appeared: `Could not build ...`, `Live event bus disabled`,
+     `Live event bus: tailing stopped`, `Invalid auth configuration`.
+7. **Add it back to the pool.**
+8. Repeat for the next instance.
+
+**Mixed versions during the roll (not verified).** While old and new instances run together,
+they share every collection and accept each other's tokens (same `JWT_SECRET`). No shared
+document carries a format version: bus events, leases, one-time codes, rate-limit counters,
+profiles, and the token claims. No rolling upgrade between two DevRadar versions has been tested.
+Rule:
+
+- If a release changes the shape of any of those, or the event payloads, **do not roll it**.
+- Instead, stop all old instances before starting new ones (a short outage), or confirm in that
+  release's PR that both versions read each other's documents.
+
+**Restarting all instances at once** loses nothing stored in MongoDB. Only writes in flight and
+queued bus events are lost, as above. Sessions survive, since tokens are verified with
+`JWT_SECRET` and there is no server-side session. Sockets reconnect once an instance is back.
+
+## 11. MongoDB outages
+
+DevRadar sets no Mongoose or driver connection options, so everything is the defaults.
+Reconnecting after a drop is the MongoDB driver's own job. The app adds no retry of its own
+except the bus loop below.
+
+**One measured case** (QA, 2026-12-15, mongod stopped so the connection was refused):
+
+- `GET /auth/me` answered 500 `internal_error` after about 30 s (server selection timed out;
+  also QA-MI1-3).
+- The bus logged `Live event bus: tailing failed, re-opening (MongoNetworkError)` once, also
+  after about 30 s.
+- When mongod came back, the same request answered 401 again about 1.6 s later, with no
+  restart.
+
+How long requests wait in other failure modes (a network partition, a slow or overloaded
+server) is **not verified** (section 15).
+
+**While MongoDB is down or failing (fail closed):**
+
+- **Every route that touches MongoDB answers 500 `internal_error`**, reads included:
+  - sign-in (`GET /auth/github`, the callback before the `state` is spent, `POST /auth/token`)
+    and session checks (`GET /auth/me`): their rate limiters and the one-time-code store fail
+    closed, so the limits are never lifted;
+  - `GET /devs`, `GET /search`, `GET /devs/me`;
+  - `POST /devs`, `PUT`/`DELETE /devs/me`.
+- **Only answers that need no MongoDB keep working:** the 401s for requests without a valid
+  token on routes that check the token first (every `/devs` route and `GET /search`; not
+  `GET /auth/me`, whose rate limiter runs first), the JSON 404 for unknown paths, malformed-body
+  400s, and Socket.io handshakes.
+- **One exception:** a failure at the GitHub callback *after* the `state` was spent still sends
+  the browser back to the client with `error=sign_in_failed&reason=sign_in_unavailable`.
+- A MongoDB error while taking an account lease is 500 `internal_error`. A lease held elsewhere
+  for longer than the wait is **503 `profile_busy`** (`Retry-After: 1`).
+- Sign-in's login refresh catches both of these errors: it logs
+  `Could not refresh the developer login at sign-in: ...`, and the sign-in still succeeds
+  (`refreshLoginAtSignIn`).
+- **The bus:**
+  - re-opens with a backoff of 100 ms doubling to 5 s, with one warn line per failure; it never
+    crashes and never spins;
+  - a failed insert drops its batch with one warn line;
+  - more than 1000 queued events drops the oldest with one warn line;
+  - pushes to the instance's own sockets keep working, and other instances' clients catch up on
+    their next search.
+- Socket handshakes need no MongoDB, so clients stay connected, but no writes, and so no pushes,
+  succeed.
+
+**Recovery needs no restart** (the exception is a failed first connection at startup, section 9). Once
+the driver reconnects, requests succeed again. The bus re-opens from its resume point minus 5 s.
+If it fell further behind than the capped collection holds, it logs "capped position lost" and
+continues from a new marker (the latest point). Leases that expired during the outage can be
+taken again. A write whose lease was lost logs a warning and finishes (section 13).
+
+## 12. Logs to watch
+
+Everything goes to stdout and stderr as plain text (`console.log`, `.warn`, `.error`): no
+structured logs, no metrics. "Text" is quoted verbatim, and `...` or `<...>` mark the parts that
+vary.
+
+**Startup and configuration**
+
+| Level | Text | Meaning | Action |
+|---|---|---|---|
+| info | `Server listening on port <N>` | HTTP listener is up (MongoDB not yet confirmed) | Section 9 checks |
+| fatal | `Missing MONGO_URI environment variable. ...` | Not configured | Set `MONGO_URI` |
+| fatal | `Invalid auth configuration: <variable reasons>. See dev/backend/.env.example.` | Production without GitHub credentials or a 32+ character `JWT_SECRET` | Fix the variables named |
+| fatal | An unhandled MongoDB connection error, then exit code 1: `MongooseServerSelectionError ...` (about 30 s after start), or `MongoServerError: Authentication failed.` or `querySrv ENOTFOUND ...` (about a second) | The first MongoDB connection failed | Fix `MONGO_URI`, the credentials or connectivity. The supervisor restarts it. |
+| fatal | `TypeError: invalid IP address: ...` | Bad `TRUST_PROXY` address | Fix `TRUST_PROXY` |
+| warn | `Auth configuration warning: MOBILE_APP_SCHEME is not an allowed app scheme; mobile sign-in redirects are disabled` | Mobile sign-in disabled | Fix `MOBILE_APP_SCHEME` |
+| warn | `JWT_SECRET is not set: using a random per-process secret (sessions reset on restart).` (at the first token signed or checked, not at startup) | Not production, no secret | With several instances this breaks sessions: set `JWT_SECRET` |
+| error | `Could not build the Dev indexes. If this is a duplicate key error, merge the developers whose github_username differs only in letter case, then restart: <driver message>` | Login uniqueness not enforced | `scripts/legacy-devs.js`, then restart |
+| error | `Could not build the auth_one_time / rate_limits / account_leases TTL indexes: <driver message>` | Expired documents are not cleaned up | Check DB rights. Correctness is not affected. |
+| error | `ValidationError` from express-rate-limit with `ERR_ERL_UNEXPECTED_X_FORWARDED_FOR` or `ERR_ERL_PERMISSIVE_TRUST_PROXY` | `TRUST_PROXY` unset behind a proxy (and a request with `X-Forwarded-For`), or `true` | Section 4. Logged by the library once per limiter, at its first request, and only by the sign-in and session limiters (the profile limiter keys on the account). Seen in a run with 8.7.5 (QA, 2026-12-15). |
+
+**Live push bus** (`services/devEventBus.js`, `services/devEvents.js`)
+
+| Level | Text | Meaning | Action |
+|---|---|---|---|
+| error | `Live event bus disabled: the MongoDB collection "dev_events" exists but is not capped. ...` | This instance is local-only | Drop or `convertToCapped` `dev_events`, then restart |
+| warn | `Live event bus: the bus collection was created uncapped by a write after a drop; creating it capped again` | Self-repair | None |
+| warn | `Live event bus: the tailing cursor ended, re-opening` | Cursor ended (e.g. the collection was dropped) | None, unless it repeats |
+| warn | `Live event bus: tailing failed, re-opening (<error name and code>)` | MongoDB error while tailing | Repeating: check MongoDB |
+| warn | `Live event bus: this instance fell behind and missed events (capped position lost); its clients catch up on their next search. Continuing from the latest event.` | Reader more than the capped size behind | Check load and MongoDB latency |
+| warn | `Live event bus: the server clock went back (MongoDB restarted?); continuing from the latest event` | `mongod` clock stepped back | Check NTP on the `mongod` host |
+| warn | `Live event bus: skipped an event document this instance cannot read or push` (at most once a minute, then `(and <N> more since the last warning)`) | Malformed bus document | Investigate if it is frequent |
+| warn | `Live event bus: skipped an event document dated ahead of the server clock (written before MongoDB restarted with an earlier clock, or by hand)` (rate limited the same way) | See section 8 | Check NTP |
+| warn | `Live event bus: could not publish <N> event(s); other instances miss them until their clients search again (<error>)` | A bus insert failed | Check MongoDB |
+| warn | `Live event bus: dropped <N> unpublished event(s), MongoDB is not keeping up` | More than 1000 events queued | Check MongoDB |
+| error | `Live event bus: tailing stopped (<error>)` | Last resort: this instance receives **no more remote pushes** until restarted | Restart the instance |
+| warn | `Live events: could not push a deferred <event> event (<error name>)` | A fenced local push failed | Investigate if it repeats |
+| warn | `Live event bus: could not encode a <event> event (<error name>)` | Event not published to the bus | Investigate |
+
+**Account leases** (`utils/accountLeases.js`). They name only the account id.
+
+| Level | Text | Meaning | Action |
+|---|---|---|---|
+| warn | `Account lease: lost the lease of github_id <id> while its write was running (it expired or another instance took it over); this write may overlap another write of the account` | MongoDB slow or down beyond 15 s, or a clock step forward | Check MongoDB and NTP |
+| warn | `Account lease: could not renew the lease of github_id <id> (<driver error>)` | Renewal failed. The next 5 s tick retries | Check MongoDB |
+| warn | `Account lease: a write of github_id <id> has held its lease for over 60000 ms; no longer renewing it (it expires within 15000 ms)` | A stuck write | Check MongoDB and that request |
+| warn | `Account lease: the live events of a write of github_id <id> were not on the bus after 2000 ms; releasing its lease anyway` | Slow bus insert | Check MongoDB |
+| warn | `Account lease: the previous live event of github_id <id> had not reached this instance's sockets after 2000 ms; pushing anyway (<N> time(s) since the last line)` (at most once a minute) | This instance's tailer lags | Look for bus re-open lines |
+| warn | `Account lease: could not release the lease of github_id <id> (<driver error>); it expires within 15000 ms` | Release failed | Check MongoDB |
+
+**Requests and ownership**
+
+| Level | Text | Meaning | Action |
+|---|---|---|---|
+| warn | `Gave up on <METHOD> <path>: profile_busy (503)` | Contention, or a lease left by a stopped instance (up to 15 s) | Occasional: none. Sustained: investigate. |
+| error | `Unhandled error on <METHOD> <path>: <stack>` | Any 500. With MongoDB failing, the stack starts `SharedStateError: <operation> failed: <error class>[ (code ...)]` (the code part only when the driver error has one) | Check MongoDB, then the stack |
+| warn | `Rejected request to <METHOD> <path>: <body-parser type> (<status>)` | Malformed or too-large JSON | None |
+| error | `Socket handshake verification failed: <error name>` | The token check itself failed (e.g. unusable `JWT_SECRET`) | Check `JWT_SECRET` |
+| error | `A developer login could not be refreshed: another developer still uses it` | Login refresh blocked by another profile | See architecture "Profile ownership" |
+| error | `Could not refresh the developer login at sign-in: <message>` | Sign-in succeeded without the refresh (busy lease, MongoDB error) | Repeating: check MongoDB |
+| warn | `Legacy developer claim refused` or `Legacy developer displaced`, then `: its avatar names another GitHub account (dev <_id>, login <login>, account <id>, avatar id <id>)` | Claim guard (`05-claim-guard-spec.md`) | Operator CLI if needed |
+
+**Sign-in and GitHub**
+
+| Level | Text | Meaning | Action |
+|---|---|---|---|
+| error | `Could not store the one-time sign-in code: <operation> failed: ...` | MongoDB failed after the state was spent. The user is redirected with `sign_in_unavailable` | Check MongoDB |
+| error | `GitHub sign-in callback returned an error: <code>` | GitHub sent an error to the callback | Check the OAuth App |
+| error | `GitHub token exchange rejected: <code>` | E.g. a wrong client secret or callback URL | Check `GITHUB_*` against the OAuth App |
+| error | `GitHub user lookup returned no valid <id or login>` | Unexpected `GET /user` answer | Retry, check GitHub status |
+| error | `GitHub <call> failed: <message>` | Network error or 5xx at GitHub | Check outbound access to GitHub |
+
+**What is not logged:**
+
+- session tokens, the GitHub access token, secrets, request bodies, and bus payloads;
+- the raw `state` or code (`auth_one_time` stores only their hashes).
+
+**What some lines do contain:**
+
+- account ids (lease lines);
+- `_id`s, logins and account ids (the claim-guard line);
+- driver messages (the index-build lines; a duplicate-key message quotes the duplicated login);
+- the raw error message in `Could not refresh the developer login at sign-in: <message>`
+  (`devOwnership.js`), which can quote an E11000 key (a login) or a MongoDB `host:port`;
+- the HTTP client's message in `GitHub <call> failed: <message>` (`githubOAuth.js`);
+- the full error dump when the first MongoDB connection fails at startup, including the
+  MongoDB `host:port`;
+- the full stack of unexpected 500s.
+
+Shared-store errors are reduced to the operation, error class and code
+(`utils/sharedStateError.js`).
+
+**Missing signals:** no metrics endpoint, no structured or JSON logs, no request log, no health
+endpoint (F-1 and F-3, section 14).
+
+## 13. Limits and residual risks
+
+Short versions. The architecture sections have the reasoning.
+
+- **Missed pushes are not repaired.** A socket that was down, an instance that fell behind, or
+  a bus write that failed means some clients miss an event. They catch up on their next search
+  ("Live push bus", "Limits").
+- **Re-open overlap is 5 s.** Concurrent inserts reach the collection out of `ts` order: QA
+  measured about 85% out of order, by up to 1 s, under 8 writers. An event whose insert commits
+  more than 5 s after it got its `ts`, while an instance re-opens, is missed by that instance.
+  Dedupe memory is 10 s and at most 20000 ids ("Live push bus", "Re-open").
+- **Capped size.** A reader more than 16 MB or 50000 documents behind loses the events in
+  between ("capped position lost").
+- **Writes of one account across instances are serialized, not FIFO.** One live waiter gets the
+  next turn (500 ms reservation). Several waiting instances have no order among them ("Account
+  leases", "Guarantee").
+- **No fencing on a standalone `mongod`.** A holder that lost its lease can overlap the next
+  holder's write of the same account. Conditional writes keep the data consistent; only the
+  order of their live events is not guaranteed ("Lost lease").
+- **Bounded waits:**
+  - Lease: 15 s, renewed every 5 s, renewal stops after 60 s held.
+  - Acquire wait: 5 s from the request's arrival (1 s at sign-in), then 503 `profile_busy`.
+  - Publish wait before release: 2 s.
+  - Watermark wait for the next holder's local pushes: 2 s. Past that, the account is marked
+    superseded for up to 10 s (at most 10000 accounts) ("Account leases", "Event order").
+- **Input caps:** at most 30 techs of 50 characters each (`validateDevInput.js`). JSON bodies at
+  most 100 kb. Session tokens stay well under 2048 bytes (the `expo-secure-store` limit).
+- **Sockets are checked at connect only.** An open socket outlives its token's expiry
+  ("Socket.io handshake").
+- **`POST /devs` has no rate limit** ("Known architectural constraints").
+- **Legacy CLI writes send no live events.** Clients see them on their next search.
+
+## 14. Known gaps and planned follow-ups
+
+| Id | Gap | Plan |
+|---|---|---|
+| F-1 | No health or readiness endpoint: a load balancer cannot check MongoDB or the bus | **PR5**: [`08-health-endpoint-spec.md`](08-health-endpoint-spec.md) (proposed) |
+| F-2 | No graceful shutdown on `SIGTERM`/`SIGINT`: a stop costs up to 15 s of `profile_busy` for accounts mid-write, and drops queued events | **PR6**: [`09-graceful-shutdown-spec.md`](09-graceful-shutdown-spec.md) (proposed, depends on PR5) |
+| F-3 | No metrics and no structured logs | Not planned yet |
+| F-4 | Old polling mobile builds need one instance or sticky sessions | Decide whether to drop polling once those builds age out |
+
+Also noted while writing this guide, and it needs code: a failed first MongoDB connection
+(unreachable, bad credentials, unresolvable host) crashes the process instead of retrying.
+
+## 15. Not verified
+
+Each item says what was checked and what was not.
+
+- **Instances on separate hosts behind a real proxy.**
+  - Checked: the backend suites run two (and for event order three) `createServer()` instances in
+    one Node process on 127.0.0.1, sharing one MongoMemoryServer
+    (`qa/backend-tests/features/multi-instance.feature`, `push-bus.feature`,
+    `account-lease.feature`, `mi-pr*-review.feature`).
+  - Not checked: separate processes or hosts, real network latency, a real load balancer.
+- **Fairness with three or more instances under load.**
+  - Checked: lease contention between two instances, and event order with a third.
+  - Not checked: three or more instances competing under load.
+- **Mobile WebSocket and `Origin` on real phones.**
+  - Checked on 2026-12-08 against one E2E backend on 127.0.0.1, with no proxy and no TLS:
+    - on the iOS 26.3 simulator (Detox 7/7, Maestro 8/8): the app's WebSocket handshake was
+      accepted although `CORS_ORIGINS` did not list the backend's URL. The `Origin` value itself
+      was not captured. That it is the backend's own origin is inferred from React Native's
+      source (QA-MI2-1);
+    - on the Android emulator (Detox 3 passed, 4 marker scenarios skipped for BUG-017; Maestro
+      8/8).
+  - Not checked: phones, a proxy, TLS, or several instances.
+- **The nginx sample in section 5.** It was not run. The `$http_host`, header-inheritance and
+  `proxy_next_upstream` points come from nginx's documented behaviour, not from a test. That
+  includes the re-sent `PUT`/`DELETE` after an instance stops mid-request (section 10). What that
+  re-sent request then gets (usually 503 `profile_busy` from the stopped instance's lease) is
+  derived from the code, not run.
+- **TLS termination.** The backend has no TLS. Ending TLS at a proxy has not been tried with the
+  own-origin check.
+- **MongoDB Atlas, or any replica set.**
+  - The `.env.example` URI has the `mongodb+srv://` form, but everything was built and tested
+    against a standalone `mongod` (MongoMemoryServer).
+  - Whether a replica set (which every Atlas cluster is) behaves the same is not established.
+    This covers the server-filled bus `ts`, the capped collection, the tailable cursor across a
+    failover, and `$$NOW` across members.
+  - Whether any Atlas tier restricts capped collections is not established either.
+  - Do not assume it works without testing.
+- **MongoDB server versions.**
+  - Checked: the QA suites run on mongod 7.0.x (MongoMemoryServer's default).
+  - Checked on 4.4.29 (the oldest version the driver supports): only a startup smoke test (QA,
+    2026-12-15).
+  - Not checked: the suites on 4.4, 5.0 or 6.0, or on any version newer than 7.0.
+- **Database user rights.** The operations are listed in section 1. A least-privilege user was
+  not tried: the tests use no access control.
+- **Request timing during a MongoDB outage.** The driver's defaults decide how long requests
+  wait.
+  - Measured once (QA, 2026-12-15) with the connection refused: `GET /auth/me` answered 500
+    after about 30 s, and 401 again about 1.6 s after mongod came back, with no restart.
+  - Covered by tests: that 500 (QA-MI1-3) and the bus behaviour.
+  - Not measured: other failure modes (a network partition, a slow or overloaded server) and
+    other routes.
+- **The drain wait in section 10.** It is derived from the code (a lease is released at most 2 s
+  after its write's events were published), not measured.
+- **Mixed versions during a rolling deploy** (section 10).

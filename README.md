@@ -15,33 +15,46 @@ that owns all testing — the two top-level folders mirror each other: `dev/` is
 | Mobile | [`dev/mobile/`](dev/mobile/) | React Native / Expo SDK 57, `react-native-maps` | Map UI to search nearby devs by tech, view profiles, receive live updates |
 | QA | [`qa/`](qa/) | Cucumber.js, Playwright + BDD, Detox/Maestro | Docs, automated tests, and a unified test runner for all three layers above |
 
-Cross-cutting integration: the backend calls the public **GitHub Users API**
-(`GET https://api.github.com/users/:username`) to enrich a registration with `name`,
-`avatar_url`, and `bio`.
+Cross-cutting integration: **GitHub sign-in** (OAuth with PKCE). The backend calls GitHub only
+while someone signs in, to read their account id, login and public profile (`name`,
+`avatar_url`, `bio`). Registration makes no GitHub call.
 
 ## How the pieces connect
 
 [`dev/backend/src/index.js`](dev/backend/src/index.js) boots Express on top of a raw
-`http.Server` (so Socket.io can share the port), connects to MongoDB via `MONGO_URI`, and
-mounts two routes ([`routes.js`](dev/backend/src/routes.js)):
+`http.Server` (so Socket.io can share the port) and connects to MongoDB via `MONGO_URI`. The
+routes are in [`routes.js`](dev/backend/src/routes.js):
 
-- **`POST /devs`** ([`DevController.js`](dev/backend/src/controllers/DevController.js)) — registers
-  a developer. If the `github_username` isn't already stored, it calls the GitHub API to fill
-  in `name`/`avatar_url`/`bio`, persists a GeoJSON `Point` location, then pushes a `new-dev`
-  event over Socket.io to any nearby, tech-matching connected clients.
-- **`GET /search`** ([`SearchController.js`](dev/backend/src/controllers/SearchController.js)) —
+- **Sign-in** (`/auth/*`, the only public routes): GitHub OAuth with PKCE ends in a 7-day session
+  token. Every other route, and the Socket.io handshake, requires it.
+- **`POST /devs`** ([`DevController.js`](dev/backend/src/controllers/DevController.js)) registers
+  the signed-in developer. The identity and profile come from the token, and the location is
+  stored as a GeoJSON `Point`. **`GET`/`PUT`/`DELETE /devs/me`** read, update and delete your
+  own profile. **`GET /devs`** lists everyone.
+- **`GET /search`** ([`SearchController.js`](dev/backend/src/controllers/SearchController.js)) is a
   geospatial query (`$near` on a `2dsphere` index) filtered by tech.
-- [`websocket.js`](dev/backend/src/websocket.js) tracks each connected socket's coordinates and
-  techs in memory, and does the "who's nearby" matching that drives the real-time push.
+- **Live pushes:** after a write, [`websocket.js`](dev/backend/src/websocket.js) sends `new-dev`,
+  `dev-updated` or `dev-deleted` to the connected sockets whose position and techs match. A
+  MongoDB-backed bus carries the push to every backend instance.
 
-**Web** ([`App.jsx`](dev/web/src/App.jsx)) is a registration form plus a flat list — CRUD against
-`/devs`, no map.
+Details: [`CLAUDE.md`](CLAUDE.md) and [`dev/docs/00-architecture.md`](dev/docs/00-architecture.md).
 
-**Mobile** ([`Main.js`](dev/mobile/src/pages/Main.js)) is the map experience — reads device
-location via `expo-location`, calls `/search`, opens a Socket.io connection scoped to the
-visible region, and renders dev pins with a profile callout. Its backend URL is
+**Web** ([`App.jsx`](dev/web/src/App.jsx)) is GitHub sign-in, your own profile form (register,
+update, delete) and a flat list of `/devs`. It has no map.
+
+**Mobile** ([`Main.js`](dev/mobile/src/pages/Main.js)) is the map experience, after GitHub
+sign-in. It reads the device location via `expo-location`, calls `/search`, opens a Socket.io
+connection scoped to the visible region, and renders dev pins with a profile callout. Its backend URL is
 environment-configurable via `EXPO_PUBLIC_API_URL` (see [`mobile/.env.example`](dev/mobile/.env.example)),
 falling back to `localhost:3333`; web uses the equivalent `VITE_API_URL` (Vite) convention.
+
+## Dev docs
+
+[`dev/docs/`](dev/docs/) holds the dev-facing docs: the architecture
+([`00-architecture.md`](dev/docs/00-architecture.md), what the system is today), conventions, the
+feature specs (`03`-`06`, `08`, `09`), and the operator guide for running several backend instances
+([`07-deploy-guide.md`](dev/docs/07-deploy-guide.md): configuration, reverse proxy, rolling
+deploys, logs, known limits).
 
 ## QA workspace
 
