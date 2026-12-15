@@ -211,13 +211,27 @@ describe('connectWithRetry: classification (AC-4)', () => {
     ['connect ENETUNREACH', socketError('ENETUNREACH')],
   ];
 
-  it("retries every error code of node:dns (every DNS lookup failure; spec question 2)", () => {
-    const dnsCodes = Object.keys(dns)
-      .filter((key) => /^[A-Z]+$/.test(key) && typeof dns[key] === 'string')
-      .map((key) => dns[key]);
-    expect(dnsCodes).toEqual(expect.arrayContaining(['ETIMEOUT', 'ENODATA', 'EREFUSED', 'ENOTFOUND', 'ESERVFAIL']));
-    for (const code of dnsCodes) expect([code, isTransientConnectError(srvError(code))]).toEqual([code, true]);
-    for (const code of dnsCodes) expect(TRANSIENT_CODES.has(code)).toBe(true);
+  // The node:dns codes that mean "no usable answer right now" (spec rule 1, QA-F5-3): retried.
+  const RETRIED_DNS = ['NOTFOUND', 'NODATA', 'TIMEOUT', 'SERVFAIL', 'REFUSED', 'CONNREFUSED', 'CANCELLED',
+    'BADRESP', 'EOF', 'FORMERR', 'NOTIMP'];
+  // The others: the request can never work (a misformatted name, bad flags) or this process's
+  // resolver is broken. A malformed URI or an unknown error: fatal (spec rule 2).
+  const FATAL_DNS = ['BADNAME', 'BADFLAGS', 'BADFAMILY', 'BADHINTS', 'BADSTR', 'BADQUERY',
+    'NOTINITIALIZED', 'NOMEM', 'FILE', 'DESTRUCTION', 'NONAME', 'LOADIPHLPAPI', 'ADDRGETNETWORKPARAMS'];
+
+  it('retries exactly the node:dns codes of a lookup with no usable answer right now (spec question 2, QA-F5-3)', () => {
+    for (const key of RETRIED_DNS) {
+      expect(typeof dns[key]).toBe('string');
+      expect([dns[key], isTransientConnectError(srvError(dns[key]))]).toEqual([dns[key], true]);
+      expect(TRANSIENT_CODES.has(dns[key])).toBe(true);
+    }
+    for (const key of FATAL_DNS) {
+      expect(typeof dns[key]).toBe('string');
+      expect([dns[key], isTransientConnectError(srvError(dns[key]))]).toEqual([dns[key], false]);
+    }
+    // Every code node:dns exports is in one list or the other: a new one is a decision, not a default.
+    const exported = Object.keys(dns).filter((key) => /^[A-Z]+$/.test(key) && typeof dns[key] === 'string');
+    expect([...RETRIED_DNS, ...FATAL_DNS]).toEqual(expect.arrayContaining(exported));
   });
 
   let parseError;

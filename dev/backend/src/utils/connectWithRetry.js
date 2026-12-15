@@ -34,16 +34,30 @@ const TRANSIENT_NAMES = new Set([
   'MongoNetworkTimeoutError',
 ]);
 
-// Retried by code: socket errors, and every DNS lookup failure. A mongodb+srv:// URI makes the
-// driver resolve SRV and TXT records itself (c-ares, node:dns), and it rethrows Node's error as is
-// (`querySrv ETIMEOUT ...` for a DNS server that does not answer, QA-F5-1; `ENODATA`, `EREFUSED`,
-// ...). Decided (spec question 2): DNS errors are retried. All of node:dns's error codes, plus
-// getaddrinfo's. A malformed SRV URI is a MongoParseError, still fatal.
-const DNS_CODES = Object.keys(dns)
-  .filter((key) => /^[A-Z]+$/.test(key) && typeof dns[key] === 'string' && /^E[A-Z]+$/.test(dns[key]))
-  .map((key) => dns[key]);
+// Retried by code: socket errors, and DNS lookups that got no usable answer right now. A
+// mongodb+srv:// URI makes the driver resolve SRV and TXT records itself (c-ares, node:dns), and
+// it rethrows Node's error as is (`querySrv ETIMEOUT ...` for a DNS server that does not answer,
+// QA-F5-1; `ENODATA`, `EREFUSED`, ...). Decided (spec question 2): DNS errors are retried. Only
+// these node:dns codes, an explicit list (QA-F5-3): the others mean the request can never work,
+// e.g. EBADNAME for a misformatted host name such as `cluster0..example.net`, which the driver's
+// URI parser accepts and c-ares rejects without asking any server (a malformed URI: fatal, like
+// a MongoParseError), or that this process's resolver is broken (ENOMEM, EFILE, ...: unknown, so
+// fatal).
+const DNS_CODES = [
+  dns.NOTFOUND, // ENOTFOUND: no such name (yet), or a typo in a well-formed one
+  dns.NODATA, // ENODATA: the name has no SRV/TXT record
+  dns.TIMEOUT, // ETIMEOUT: the DNS server did not answer
+  dns.SERVFAIL, // ESERVFAIL
+  dns.REFUSED, // EREFUSED
+  dns.CONNREFUSED, // ECONNREFUSED: could not reach the DNS server
+  dns.CANCELLED, // ECANCELLED
+  dns.BADRESP, // EBADRESP: a garbled answer
+  dns.EOF, // EOF: the answer was cut short
+  dns.FORMERR, // EFORMERR: the server says the query was malformed (a server-side answer)
+  dns.NOTIMP, // ENOTIMP: the server does not implement the query (a server-side answer)
+];
 const TRANSIENT_CODES = new Set([
-  ...DNS_CODES, // ENOTFOUND, ETIMEOUT, ENODATA, EREFUSED, ESERVFAIL, ECONNREFUSED, ECANCELLED, ...
+  ...DNS_CODES,
   'EAI_AGAIN',
   'EAI_FAIL',
   'ECONNREFUSED',

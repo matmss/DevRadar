@@ -22,3 +22,12 @@ Feature: QA review of the startup MongoDB retry: real transient errors are retri
     Then the first retry line should be "MongoDB connection attempt 1 failed (MongoPoolClearedError); retrying in <s> s"
     And the backend process should still be running
     And the backend should not have logged "not retrying"
+
+  @regression @edge @P2
+  Scenario: A misformatted mongodb+srv:// host name is a malformed URI: one line and exit 1, not retried forever (QA-F5-3)
+    # The driver's URI parser accepts the empty label in "cluster0..example.net"; c-ares then
+    # rejects the name with EBADNAME before asking any DNS server (deterministic and offline).
+    # Fatal at 37bf7cc; retried forever since dc0d481 retries every node:dns code.
+    When the backend process is started with MONGO_URI "mongodb+srv://usr-9f3:pw-7q2x@cluster0..example.net/db"
+    Then the backend process should exit with code 1 within 10 seconds of starting and within 1 second of its first line
+    And the backend output should be exactly the line "MongoDB connection failed, not retrying (Error, code EBADNAME). Check MONGO_URI and the credentials."
