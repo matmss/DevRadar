@@ -51,7 +51,9 @@ Current facts the design depends on:
 8. **MongoDB unreachable.** Steps 6 to 8 are individually bounded and the hard ceiling covers the rest, so a down MongoDB cannot make shutdown hang. The process exits 1.
 9. **Configuration.** The three variables go in `.env.example`, with the rule that the orchestrator's grace period (Kubernetes `terminationGracePeriodSeconds`, Docker's stop timeout) must be at least `SHUTDOWN_TIMEOUT_MS` plus a margin (the sum of the defaults is about 23 s: 5 + 10 + 2 + 2 + 2 + 2; 25 s ceiling; recommend 30 s). An invalid or negative value falls back to the default with one startup warning, in the style of `config/auth.js`'s `Auth configuration warning:` lines. This differs from existing settings:
    - `config/auth.js` disables an invalid `MOBILE_APP_SCHEME` (with that warning) rather than falling back, and falls back silently for others (the default `GITHUB_CALLBACK_URL`; outside production, a random `JWT_SECRET`, warned at first use);
-   - the rate-limit maxima fall back to their defaults silently. `SHUTDOWN_TIMEOUT_MS` is never lower than the sum of the other bounds, or it is raised to it with a warning.
+   - the rate-limit maxima fall back to their defaults silently.
+
+   `SHUTDOWN_TIMEOUT_MS` is never lower than the sum of the other bounds, or it is raised to it with a warning.
 10. **Logging.** One line per step start for the first and last (start, done) plus one warn per hit bound. No ids, tokens or request data.
 11. **No change to** the lease, bus, queue or ownership algorithms, the lock order, the legacy CLI, or any API response.
 
