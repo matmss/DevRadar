@@ -356,8 +356,9 @@ The PO's draft asked for some claims to be checked first. The checks below chang
   claim-guard line names a login and ids.
 - **Rate-limit maxima (AC-2).** An invalid value falls back to the default without a warning
   (`rateLimit.js` `limitFromEnv`).
-- **Bus backoff (AC-10).** The code resets the backoff only once a cursor has stayed open 5 s.
-  The architecture doc also said "after a delivery". The guide follows the code, and the
+- **Bus backoff (AC-10).** The code resets the backoff only once a cursor has stayed open 5 s,
+  or an attempt took 5 s without opening one. It never resets after a delivery, which the
+  architecture doc used to say. The guide follows the code, and the
   architecture doc is fixed (below).
 
 **Amendment to AC-16 (user decision, 2026-12-15, after QA's review of PR4).** Inaccuracies found
@@ -372,7 +373,8 @@ comment-only edits in `*.js` files, and accuracy fixes in `CLAUDE.md`, `README.m
   live pushes over Socket.io and the bus.
 - `dev/backend/src/config/cors.js` comment: `X-Forwarded-Host` is honoured whenever Express trusts
   the peer, so with a hop count or `true` a direct client can set it.
-- `00-architecture.md` "Live push bus": the backoff resets only after a cursor stayed open 5 s.
+- `00-architecture.md` "Live push bus": the backoff resets only after a cursor stayed open 5 s
+  (or an attempt took 5 s without opening one), not after a delivery.
 
 **QA's review (2026-12-15)** confirmed the corrections above and added facts that are now in the
 guide:
