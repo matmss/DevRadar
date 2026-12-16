@@ -53,15 +53,16 @@ function createApp({ beforeRoutes, context = createServerContext() } = {}) {
  * Creates the app plus the HTTP server Socket.io shares (not listening yet), around one fresh
  * server context. The context receives other instances' live events while the server listens:
  * it starts tailing the push bus on `listening` (no socket can connect before) and stops on
- * `close` (call `context.close()` to also wait for it).
+ * `close` (call `context.close()` to also wait for it). GET /readyz answers 503 until that start
+ * (services/health.js).
  * @param {{ beforeRoutes?: (app: import('express').Express) => void }
- *   & import('./serverContext').ServerContextOptions} [options] - `eventBus`, `accountLeases`:
- *   serverContext.js options
+ *   & import('./serverContext').ServerContextOptions} [options] - `eventBus`, `accountLeases`,
+ *   `health`: serverContext.js options
  * @returns {{ app: import('express').Express, server: import('http').Server,
  *   context: import('./serverContext').ServerContext }}
  */
-function createServer({ beforeRoutes, eventBus, accountLeases } = {}) {
-  const context = createServerContext({ eventBus, accountLeases });
+function createServer({ beforeRoutes, eventBus, accountLeases, health } = {}) {
+  const context = createServerContext({ eventBus, accountLeases, health });
   const app = createApp({ beforeRoutes, context });
   const server = http.Server(app);
   // The Socket.io own-origin check trusts X-Forwarded-Host exactly when Express does (TRUST_PROXY).

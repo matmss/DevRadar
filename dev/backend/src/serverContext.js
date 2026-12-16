@@ -38,6 +38,10 @@
 //                    (dev/docs/00-architecture.md "Account leases").
 //   ownership        devOwnership's queued/announcing operations, bound to `writesByAccount` and
 //                    `events`.
+//   health           liveness and readiness (PR5, services/health.js, GET /healthz and
+//                    GET /readyz): per instance, from `bus`'s state, the MongoDB connection and
+//                    this instance's start and draining flags. beginDraining() makes /readyz 503
+//                    for good (graceful shutdown, PR6, will call it; nothing does yet).
 const { createRealtime } = require('./websocket');
 const { createDevEvents } = require('./services/devEvents');
 const { createDevEventBus } = require('./services/devEventBus');
@@ -48,6 +52,8 @@ const { createPublishTracker } = require('./utils/publishTracker');
 const { createRateLimiters } = require('./middleware/rateLimit');
 const { createSignInStores, createAuthController } = require('./controllers/AuthController');
 const { createDevController } = require('./controllers/DevController');
+const { createHealth } = require('./services/health');
+const { createHealthController } = require('./controllers/HealthController');
 
 /**
  * @typedef {{
@@ -59,15 +65,20 @@ const { createDevController } = require('./controllers/DevController');
  *   writesByAccount: ReturnType<typeof createKeyedQueue>,
  *   accountLeases: import('./utils/accountLeases').AccountLeases,
  *   ownership: ReturnType<typeof createDevOwnership>,
+ *   health: import('./services/health').Health,
  *   controllers: {
  *     auth: ReturnType<typeof createAuthController>,
  *     devs: ReturnType<typeof createDevController>,
+ *     health: ReturnType<typeof createHealthController>,
  *   },
  *   start: () => void,
+ *   beginDraining: () => void,
  *   close: () => Promise<void>,
  * }} ServerContext
  *   `start()` begins receiving other instances' events (tailing the bus; app.js createServer
- *   calls it when the server listens). `close()` stops that and waits (bounded) for this
+ *   calls it when the server listens) and marks the instance started for readiness.
+ *   `beginDraining()` makes GET /readyz answer 503 from now on (one-way, idempotent; GET /healthz
+ *   and every other route are unchanged). `close()` stops that and waits (bounded) for this
  *   instance's queued bus writes, and stops renewing and releases (bounded) the account leases
  *   this instance holds, refusing new ones; idempotent (app.js calls it when the server closes).
  */
@@ -76,11 +87,14 @@ const { createDevController } = require('./controllers/DevController');
  * @typedef {{
  *   eventBus?: { collectionName?: string },
  *   accountLeases?: Partial<typeof import('./utils/accountLeases').DEFAULTS>,
+ *   health?: import('./services/health').HealthOptions,
  * }} ServerContextOptions
  *   `eventBus.collectionName`: the bus collection (default `dev_events`); for tests.
  *   `accountLeases`: the lease times in ms (leaseMs, renewMs, acquireTimeoutMs,
  *   signInAcquireTimeoutMs, maxHoldMs, publishWaitMs, watermarkWaitMs, handoffMs, closeTimeoutMs;
  *   defaults in utils/accountLeases.js); for tests.
+ *   `health`: the readiness check seams (connection, ping, pingTimeoutMs, cacheMs, now; defaults in
+ *   services/health.js); for tests.
  */
 
 /**
@@ -89,7 +103,7 @@ const { createDevController } = require('./controllers/DevController');
  * @param {ServerContextOptions} [options]
  * @returns {ServerContext}
  */
-function createServerContext({ eventBus = {}, accountLeases: leaseTimes = {} } = {}) {
+function createServerContext({ eventBus = {}, accountLeases: leaseTimes = {}, health: healthOptions = {} } = {}) {
   const realtime = createRealtime();
   // `events` is looked up when an event arrives, so `context.events.receive` stays replaceable.
   const bus = createDevEventBus({ ...eventBus, onEvent: (doc) => events.receive(doc) });
@@ -110,6 +124,7 @@ function createServerContext({ eventBus = {}, accountLeases: leaseTimes = {} } =
   });
   const signInStores = createSignInStores();
   const rateLimits = createRateLimiters();
+  const health = createHealth({ ...healthOptions, bus });
 
   return {
     realtime,
@@ -120,11 +135,17 @@ function createServerContext({ eventBus = {}, accountLeases: leaseTimes = {} } =
     writesByAccount,
     accountLeases,
     ownership,
+    health,
     controllers: {
       auth: createAuthController({ signInStores, ownership }),
       devs: createDevController({ ownership, events }),
+      health: createHealthController(health),
     },
-    start: () => bus.start(),
+    start: () => {
+      bus.start();
+      health.started();
+    },
+    beginDraining: () => health.beginDraining(),
     close: () => Promise.all([bus.stop(), accountLeases.close()]).then(() => undefined),
   };
 }

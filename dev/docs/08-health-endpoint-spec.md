@@ -1,6 +1,6 @@
 # DevRadar: liveness and readiness endpoints for load balancers (multi-instance PR5, follow-up F-1)
 
-Status: proposed. Owner: PO. Implements: DEV. Depends on: nothing. Required by: PR6 (`09-graceful-shutdown-spec.md`).
+Status: decided (user decisions of 2026-12-16 in section 8). Owner: PO. Implements: DEV. Depends on: nothing. Required by: PR6 (`09-graceful-shutdown-spec.md`).
 
 ## 1. Problem
 
@@ -34,7 +34,7 @@ A load balancer in front of several instances cannot tell a healthy instance fro
    - **Header:** `Cache-Control: no-store` on every health response.
 6. **Logging:**
    - The probe itself logs nothing (load balancers poll every few seconds).
-   - On a ready-to-not-ready transition, one `console.warn` line names the failing check (`draining`, `not_started`, `bus_not_tailing`, `bus_disabled`, `mongodb_unreachable`). On the return to ready, one `console.log` line. The log is where the cause lives.
+   - On a ready-to-not-ready transition, one `console.warn` line names the failing check (`draining`, `bus_not_tailing`, `bus_disabled`, `mongodb_unreachable`). `not_started` also answers 503 but is never logged: an instance is not started only before it was ever ready, and started is one-way. On the return to ready, one `console.log` line. The log is where the cause lives.
    - No ids, URIs or error messages beyond the check name.
 7. **Draining input for PR6:** the context exposes `beginDraining()`. After it is called, `GET /readyz` is 503 and stays so (one-way). `GET /healthz` stays 200. PR5 ships this and its test. PR5 itself calls it from nowhere.
 8. **Placement:**
@@ -111,9 +111,21 @@ Given the existing backend Cucumber suite, then it passes unchanged. `/devs`, `/
 
 ## 7. Out of scope
 
-Metrics endpoint, structured logging, a version or build-info endpoint, per-check detail in the body (public route, rule 5), authenticated "deep health", GitHub reachability checks, a MongoDB write probe, a bus-lag measurement, load-balancer, orchestrator or nginx configuration beyond the guide's illustrative samples, and graceful shutdown itself (PR6). Gating readiness on the startup index builds is also out of scope (open question 3).
+Metrics endpoint, structured logging, a version or build-info endpoint, per-check detail in the body (public route, rule 5), authenticated "deep health", GitHub reachability checks, a MongoDB write probe, a bus-lag measurement, load-balancer, orchestrator or nginx configuration beyond the guide's illustrative samples, and graceful shutdown itself (PR6). Gating readiness on the startup index builds is also out of scope (question 3, decided: not gated).
 
 ## 8. Questions for the user (defaults chosen, reversible)
+
+**Decided 2026-12-16: the user took all three defaults.**
+
+1. Paths: `/healthz` and `/readyz`.
+2. A bus in the `disabled` state makes the instance **not ready** (503; the log names `bus_disabled`).
+3. The startup index builds are **not** part of readiness.
+
+Implementation notes (DEV, PR5): the `console.log` line of rule 6 is also written the first time
+an instance becomes ready, not only on a return; and the bus's last-resort catch
+(`Live event bus: tailing stopped`) now sets its state to `stopped`, so rule 2c holds there too.
+
+The questions as asked:
 
 1. **Paths.** `/healthz` and `/readyz` (Kubernetes-style, unlikely to collide with a future API route) versus `/health` and `/ready`. Default: `/healthz` and `/readyz`.
 2. **A bus in `disabled` state** (non-capped `dev_events`, local pushes only): fail readiness or stay ready? Default: fail it. An instance that does not deliver cross-instance events is misconfigured. The risk is that if every instance is misconfigured, the whole pool goes unready, but the error log from `devEventBus.js` already flags that case.

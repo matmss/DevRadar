@@ -134,9 +134,10 @@ raw `http.Server` (not `app.listen`) so Socket.io (`context.realtime.attach(serv
 tests. **No runtime state is a module singleton:** each `createApp()`/`createServer()` call builds a
 fresh server context (`src/serverContext.js`: Socket.io + `connections`, the push `bus`, the OAuth state and
 one-time code stores, the three rate limiters, the `writesByAccount` queue and its `accountLeases`, and the announcer /
-`devOwnership` queue operations bound to them, plus `start()`/`close()`; `createServer()` returns `{ app, server, context }`,
+`devOwnership` queue operations bound to them, the readiness state `health` (PR5, below), plus `start()`/`close()` and
+`beginDraining()` (one-way: `/readyz` answers 503 from then on; for graceful shutdown, PR6, nothing calls it yet); `createServer()` returns `{ app, server, context }`,
 also `app.locals.context`). Controllers and routes are factories over it (`createRoutes`,
-`createDevController`, `createAuthController`). Since multi-instance PR1 the stores and limiters
+`createDevController`, `createAuthController`, `createHealthController`). Since multi-instance PR1 the stores and limiters
 keep their data in MongoDB, shared by every instance (see Auth); since PR2 live pushes are shared
 too (**push bus**, below); since PR3 one account's writes are serialized across instances by a
 MongoDB lease per account under the local queue (**account leases**, below); sockets stay per
@@ -147,8 +148,31 @@ from one is `token_invalid` on another. `websocket.js` `SOCKET_OPTIONS` is one o
 every `io` (Socket.io writes `path` onto it): per-instance options go in a copy. Every error, including unknown routes, is JSON `{ error, code, details }`
 (`middleware/errorHandler.js`, BUG-012); it never returns stacks and never logs request bodies.
 Unknown errors are 500 `internal_error`, whatever `status` they carry; the only typed 5xx is
-`ProfileBusyError` (`utils/profileBusyError.js`) → 503 `profile_busy` + `Retry-After: 1`, one warn line.
+`ProfileBusyError` (`utils/profileBusyError.js`) → 503 `profile_busy` + `Retry-After: 1`, one warn line
+(`/readyz`'s 503 `not_ready` is the route's own answer, not an error).
 Routes (`dev/backend/src/routes.js`):
+
+- **Health** (multi-instance PR5, `services/health.js`, `controllers/HealthController.js`, spec
+  `dev/docs/08-health-endpoint-spec.md`, user decisions 2026-12-16; ops in
+  `dev/docs/07-deploy-guide.md` section 9): `GET /healthz` and `GET /readyz`, **public, behind no
+  rate limiter** (the MongoDB limiters would turn "MongoDB down" into 500), before the token routes,
+  `Cache-Control: no-store`, no `ETag` (written with `res.end`: never a 304); `HEAD` mirrors the
+  status with no body; `POST`/`PUT`/`DELETE`/`PATCH` get the JSON 404; `OPTIONS` is the CORS
+  preflight, as on every route; a trailing slash, other letter case or a query string
+  (`/readyz?x=1`) reaches the same route.
+  `/healthz` is always 200 `{ "status": "ok" }` (never MongoDB, bus or draining). `/readyz` is 200
+  `{ "status": "ok" }` only if, in this order: not draining, started (`context.start()` ran, i.e.
+  the server listens), the bus reached `tailing` since start (a latch: cursor re-opens never flip
+  it) and is not `disabled` (uncapped `dev_events`) or `stopped`, and MongoDB answers
+  (`readyState === 1` and one `admin().ping()` on the existing connection, bounded at 1 s by a
+  timer, single flight: an unanswered ping is reused, never doubled; result cached 2 s); else 503
+  `{ "error": "service is not ready", "code": "not_ready", "details": [] }`, identical for every
+  cause. Index builds are not part of it. The cause is only logged: one warn
+  `Readiness: not ready (<check>), GET /readyz answers 503` when a ready instance stops being ready
+  (so never `not_started`; the checks that need no MongoDB run again after the ping, QA-H-1),
+  one `Readiness: ready, GET /readyz answers 200` when it becomes ready (first time included), none
+  per probe; evaluated only when probed. Checks are injectable for tests via the `health` option of
+  `createServerContext`/`createServer` (`connection`, `ping`, `pingTimeoutMs`, `cacheMs`, `now`).
 
 - **Auth** (`AuthController`, spec in `dev/docs/03-auth-spec.md`, details in
   `dev/docs/00-architecture.md`): `GET /auth/github` (PKCE S256 required, redirect allow-listed)
@@ -169,7 +193,7 @@ Routes (`dev/backend/src/routes.js`):
   `error=sign_in_failed&reason=sign_in_unavailable` (no code). `utils/oneTimeStore.js` is
   the old in-memory store, kept for its unit tests only. Env: see `dev/backend/.env.example`.
   **Every dev-facing surface requires a token: `POST /devs`, `GET /devs`, `GET /search`,
-  `GET`/`PUT`/`DELETE /devs/me` and the Socket.io handshake** (only `/auth/*` is public). Backend and web tests
+  `GET`/`PUT`/`DELETE /devs/me` and the Socket.io handshake** (only `/auth/*`, `/healthz` and `/readyz` are public). Backend and web tests
   must sign in first (use the harnesses' test sign-in helpers). The JWT carries a sanitized, size-capped `profile` claim
   (`utils/githubProfile.js`; keep tokens well under 2048 bytes, the `expo-secure-store` limit).
   **Identity is GitHub's numeric user id, not the login** (spec Q10): token `sub` = the id (decimal

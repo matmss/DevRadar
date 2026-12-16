@@ -655,6 +655,8 @@ function createDevEventBus({ onEvent, collectionName = DEFAULT_COLLECTION, conne
     state = 'starting';
     loop = tail().catch((err) => {
       // tail() handles its own errors; this is a last resort so nothing can crash the process.
+      // The tailer is gone: say so in status() (readiness, PR5, and whenPushed read it).
+      if (state !== 'disabled') state = 'stopped';
       console.error(`Live event bus: tailing stopped (${errorLabel(err)})`);
     });
   }

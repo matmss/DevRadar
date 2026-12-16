@@ -395,14 +395,17 @@ Then(
 );
 
 Then(
-  /^GET "([^"]*)" (?:without a token )?on the backend process should answer (\d+) with code "([^"]*)"(?: within (\d+) seconds)?$/,
+  /^GET "([^"]*)" (?:without a token )?on the backend process should answer (\d+)(?: with code "([^"]*)")?(?: within (\d+) seconds)?$/,
   { timeout: 30000 },
   async function (path, status, code, seconds) {
     const { port } = backend(this);
     const check = async () => {
       const res = await call(port, path);
       const body = await jsonBody(res);
-      return res.status === Number(status) && body && body.code === code ? { status: res.status, body } : { status: res.status, body, message: `got ${res.status} ${JSON.stringify(body)}` };
+      // Without a code (e.g. the health routes' { status: "ok" }), the status alone is checked.
+      // (Cucumber passes an unmatched optional group as null.)
+      const codeMatches = !code || (body && body.code === code);
+      return res.status === Number(status) && codeMatches ? { status: res.status, body } : { status: res.status, body, message: `got ${res.status} ${JSON.stringify(body)}` };
     };
     if (seconds) {
       await eventually(async () => {

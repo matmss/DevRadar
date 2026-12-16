@@ -25,8 +25,10 @@ while someone signs in, to read their account id, login and public profile (`nam
 `http.Server` (so Socket.io can share the port) and connects to MongoDB via `MONGO_URI`. The
 routes are in [`routes.js`](dev/backend/src/routes.js):
 
-- **Sign-in** (`/auth/*`, the only public routes): GitHub OAuth with PKCE ends in a 7-day session
-  token. Every other route, and the Socket.io handshake, requires it.
+- **Sign-in** (`/auth/*`, public): GitHub OAuth with PKCE ends in a 7-day session token. Every
+  other route, and the Socket.io handshake, requires it, except the two health checks.
+- **Health checks** (`GET /healthz`, `GET /readyz`, public, for load balancers): liveness and
+  readiness, see [`dev/docs/07-deploy-guide.md`](dev/docs/07-deploy-guide.md) section 9.
 - **`POST /devs`** ([`DevController.js`](dev/backend/src/controllers/DevController.js)) registers
   the signed-in developer. The identity and profile come from the token, and the location is
   stored as a GeoJSON `Point`. **`GET`/`PUT`/`DELETE /devs/me`** read, update and delete your
