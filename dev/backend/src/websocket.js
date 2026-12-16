@@ -43,6 +43,8 @@
 // `connections` (services/devEvents.js, services/devEventBus.js). Both transports stay accepted;
 // several instances behind a load balancer need WebSocket-only clients (no sticky sessions), as
 // the mobile app is; HTTP long-polling only works against a single instance (or sticky sessions).
+// The graceful shutdown (shutdown.js, PR6) ends every socket with realtime.close(), a transport
+// close, so socket.io-client reconnects by itself, to another instance.
 const socketio = require('socket.io');
 const parseStringAsArray = require('./utils/parseStringAsArray');
 const { isNearby } = require('./utils/nearby');
@@ -137,6 +139,8 @@ function authenticateHandshake(socket, next) {
  *   findConnections: (coordinates: { latitude: number, longitude: number }, techs: string[]) => Connection[],
  *   sendMessage: (to: Connection[], message: string, data: unknown) => void,
  *   connectionCount: () => number,
+ *   ownsRequest: (req: import('http').IncomingMessage) => boolean,
+ *   close: () => Promise<void>,
  * }} Realtime
  */
 
@@ -150,6 +154,8 @@ function createRealtime() {
   let io = null;
   /** @type {Connection[]} */
   const connections = [];
+  /** @type {Promise<void> | null} */
+  let closing = null;
 
   return {
     /**
@@ -199,6 +205,39 @@ function createRealtime() {
     /** @returns {number} sockets connected to this instance (for tests) */
     connectionCount() {
       return connections.length;
+    },
+
+    /**
+     * @param {import('http').IncomingMessage} req
+     * @returns {boolean} whether the request is Socket.io's own (its path, e.g. HTTP long-polling),
+     *   not an API request (the graceful shutdown does not wait for those, shutdown.js)
+     */
+    ownsRequest(req) {
+      if (!io || typeof req.url !== 'string') return false;
+      return req.url.startsWith(`${io.path()}/`);
+    },
+
+    /**
+     * Disconnects every socket and closes the Socket.io server (graceful shutdown, shutdown.js
+     * step 5). Socket.io's own close: each socket's `disconnect` handler runs (so `connections` is
+     * emptied) and the engine ends every transport without sending a DISCONNECT packet, so
+     * socket.io-client sees "transport close" and reconnects by itself (to another instance once
+     * this one no longer listens), never "io server disconnect", after which it would not. Socket.io
+     * also closes the HTTP server and settles only once that server has closed (every connection
+     * ended): that part is not waited for here, the server is the caller's. Settles once the
+     * sockets are disconnected and the engine closed (a WebSocket's TCP connection ends after the
+     * closing handshake, a moment later). Idempotent; a hub never attached has nothing to close.
+     * @returns {Promise<void>}
+     */
+    close() {
+      if (!io) return Promise.resolve();
+      if (!closing) {
+        io.close().catch(() => {});
+        // io.close() disconnects the sockets synchronously and closes the engine a few microtasks
+        // later (after its adapters close, in memory here): both are done by the next macrotask.
+        closing = new Promise((resolve) => { setImmediate(resolve); });
+      }
+      return closing;
     },
   };
 }

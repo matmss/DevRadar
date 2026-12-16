@@ -115,9 +115,10 @@
 // still holds or has parked (best effort, at most `closeTimeoutMs`, 2 s), wakes waiting acquirers
 // (which drop their waiter registration) and refuses new acquisitions with ProfileBusyError (a
 // client retries, e.g. on another instance). No timer outlives close(). A task still running then
-// loses its lease early (it finishes without it); QA accepted that for now. A future graceful
-// shutdown should first stop taking requests and wait (bounded) for running tasks, and only then
-// release their leases.
+// loses its lease early (it finishes without it); QA accepted that. The graceful shutdown (PR6,
+// shutdown.js) therefore calls close() last: it stops taking requests, waits (bounded) for the
+// running tasks, then for idle() (every finished write's lease handed back with its watermark,
+// after its bus publishes; close() would release parked leases without it), and only then closes.
 const crypto = require('crypto');
 const { performance } = require('perf_hooks');
 const AccountLease = require('../models/AccountLease');
@@ -200,6 +201,7 @@ function settingsFrom(options) {
  *     => { result: Promise<T>, settled: Promise<void> },
  *   isSuperseded: (githubId: unknown, doc: { _id?: unknown, ts?: unknown }) => boolean,
  *   close: () => Promise<void>,
+ *   idle: () => Promise<void>,
  *   status: () => { closed: boolean, held: string[], parked: string[] },
  *   settings: typeof DEFAULTS,
  * }} AccountLeases
@@ -240,6 +242,19 @@ function createAccountLeases({
   const wakers = new Set();
   let unloggedWatermarks = 0;
   let lastWatermarkWarning = -Infinity;
+  /** releases whose MongoDB update has not settled yet */
+  let releasing = 0;
+  /** @type {Set<() => void>} idle() callers waiting */
+  const idleWaiters = new Set();
+
+  /** @returns {boolean} no lease parked and no release in flight (running writes' leases aside) */
+  function isIdle() {
+    return parked.size === 0 && releasing === 0;
+  }
+
+  function checkIdle() {
+    if (isIdle()) [...idleWaiters].forEach((done) => done());
+  }
 
   /**
    * @param {number} ms
@@ -425,6 +440,7 @@ function createAccountLeases({
   async function release(lease, lastEventId = null) {
     if (lease.released) return;
     lease.released = true;
+    releasing += 1;
     stopRenewing(lease);
     held.delete(lease.owner);
     const set = { owner: null, expiresAt: '$$NOW' };
@@ -438,6 +454,9 @@ function createAccountLeases({
         `Account lease: could not release the lease of github_id ${accountIdOf(lease.key)} `
         + `(${describeDriverError(err)}); it expires within ${settings.leaseMs} ms`
       );
+    } finally {
+      releasing -= 1;
+      checkIdle();
     }
   }
 
@@ -761,6 +780,7 @@ function createAccountLeases({
     closed = true;
     [...wakers].forEach((wake) => wake());
     parked.clear();
+    checkIdle();
     superseded.clear();
     const leases = [...held.values()];
     leases.forEach(stopRenewing);
@@ -776,6 +796,24 @@ function createAccountLeases({
     hold,
     isSuperseded,
     close,
+    /**
+     * Settles once no lease is parked and no release is in flight: every write that finished has
+     * handed its lease back, with its watermark, after its bus publishes settled (each bounded by
+     * publishWaitMs). Leases of writes still running are not waited for. For the graceful shutdown
+     * (shutdown.js step 6), before close(), which releases parked leases without their watermark.
+     * Unbounded: the caller bounds it.
+     * @returns {Promise<void>}
+     */
+    idle() {
+      if (isIdle()) return Promise.resolve();
+      return new Promise((resolve) => {
+        const done = () => {
+          idleWaiters.delete(done);
+          resolve();
+        };
+        idleWaiters.add(done);
+      });
+    },
     /**
      * @returns {{ closed: boolean, held: string[], parked: string[] }} the keys this instance holds
      *   a lease of (running or parked), and the parked ones (tests)

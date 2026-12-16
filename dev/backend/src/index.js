@@ -1,3 +1,9 @@
+// The backend process: checks the configuration, builds the server (app.js), connects to MongoDB
+// (retrying the first connection, dev/docs/10-startup-mongo-retry-spec.md), and only then listens.
+// It is the only place that installs signal handlers: SIGTERM and SIGINT start the graceful
+// shutdown (shutdown.js, dev/docs/09-graceful-shutdown-spec.md), whatever the phase. The test
+// harnesses build servers with createServer() and never run this file (startup-retry.feature and
+// graceful-shutdown.feature run it as a child process).
 require('dotenv').config();
 
 const mongoose = require('mongoose');
@@ -9,6 +15,8 @@ const AuthOneTime = require('./models/AuthOneTime');
 const RateLimit = require('./models/RateLimit');
 const AccountLease = require('./models/AccountLease');
 const { parsePort } = require('./config/port');
+const { shutdownTimings } = require('./config/shutdown');
+const { createShutdown } = require('./shutdown');
 const { connectWithRetry, isAbortError, describeError } = require('./utils/connectWithRetry');
 
 if (!process.env.MONGO_URI) {
@@ -28,11 +36,17 @@ try {
   process.exit(1);
 }
 
+// The graceful shutdown timings (SHUTDOWN_DRAIN_DELAY_MS, SHUTDOWN_REQUEST_WAIT_MS,
+// SHUTDOWN_TIMEOUT_MS; config/shutdown.js): an invalid value falls back to its default, and a
+// ceiling below the sum of the steps' bounds is raised to it, each with one warning line.
+const { timings: shutdownTimingsMs, warnings: shutdownWarnings } = shutdownTimings(process.env);
+shutdownWarnings.forEach((warning) => console.warn(`Shutdown configuration warning: ${warning}`));
+
 // Express app (CORS, JSON body, routes, error handler) plus the HTTP server Socket.io shares.
 // Once listening (so connected to MongoDB, below), the server tails the live push bus, the capped
 // collection `dev_events` (multi-instance PR2, services/devEventBus.js): created capped on first
 // use; a non-capped one is logged and this instance runs with local pushes only.
-const { server } = createServer();
+const { server, context } = createServer();
 
 // Builds the Dev indexes (models/Dev.js): the partial unique github_id index (one dev per GitHub
 // account; legacy devs without an id are not in it, so it always builds and no document is
@@ -41,6 +55,9 @@ const { server } = createServer();
 // still runs and mongoose still builds the other indexes, but then two devs could share a login.
 // Logged so it gets fixed.
 Dev.init().catch((err) => {
+  // A build cut short by the graceful shutdown closing the connection is not a failure: the next
+  // start builds the index again (createIndex is idempotent).
+  if (context.isShuttingDown()) return;
   console.error(
     'Could not build the Dev indexes. If this is a duplicate key error, merge the developers '
     + 'whose github_username differs only in letter case, then restart:',
@@ -54,6 +71,7 @@ Dev.init().catch((err) => {
 // so any number of instances can start at once. A failure only means expired documents are not
 // removed: logged, the server keeps running.
 Promise.all([AuthOneTime.init(), RateLimit.init(), AccountLease.init()]).catch((err) => {
+  if (context.isShuttingDown()) return; // cut short by the shutdown, as above
   console.error('Could not build the auth_one_time / rate_limits / account_leases TTL indexes:', err.message);
 });
 
@@ -70,8 +88,16 @@ Promise.all([AuthOneTime.init(), RateLimit.init(), AccountLease.init()]).catch((
 //
 // `startup` stops the retrying: a shutdown before the first connection (graceful shutdown, PR6,
 // dev/docs/09-graceful-shutdown-spec.md rule 8) calls startup.abort(), and then nothing listens.
-// No signal handler is installed here yet.
 const startup = new AbortController();
+
+// Graceful shutdown (PR6, shutdown.js): the first SIGTERM or SIGINT makes GET /readyz 503, waits
+// SHUTDOWN_DRAIN_DELAY_MS (not for SIGINT), closes the listener, waits for requests and running
+// profile writes (SHUTDOWN_REQUEST_WAIT_MS), disconnects the sockets (clients reconnect elsewhere),
+// waits for the last bus events and lease hand-backs, closes the context and the MongoDB connection,
+// and exits 0 (1 if a wait was cut short), within SHUTDOWN_TIMEOUT_MS. A second signal exits 1 at
+// once. Before the first MongoDB connection it aborts the retry: nothing listens, nothing to drain.
+createShutdown({ server, context, mongoose, startup, signals: process, timings: shutdownTimingsMs });
+
 connectWithRetry({
   uri: process.env.MONGO_URI,
   connect: (uri) => mongoose.connect(uri),
