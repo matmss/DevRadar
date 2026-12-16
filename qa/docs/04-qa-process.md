@@ -25,7 +25,7 @@ Defines how functional, regression, integration, and exploratory testing are run
    - `@wip` — excluded from CI until stabilized.
    - `@multi-instance` — backend scenarios that start a second backend instance in-process (`support/testApp.js` `startTestInstance`); `multi-instance.feature`.
    - `@startup-retry` — backend scenarios that run the real `dev/backend/src/index.js` as a child process with a MongoMemoryServer of their own (`support/backend-process.js`); `startup-retry.feature` (spec 10, F-5).
-   - `@health` — backend scenarios of the liveness and readiness routes `/healthz` and `/readyz` (`health.feature`, spec 08, multi-instance PR5); `@smoke` on AC-1, AC-2 and AC-13, `@edge` on AC-5, AC-6, AC-7 and the AC-9 404 outline, all `@regression`.
+   - `@health` — backend scenarios of the liveness and readiness routes `/healthz` and `/readyz` (`health.feature`, spec 08, multi-instance PR5); `@smoke` on AC-1, AC-2 and AC-13, `@edge` on AC-5, AC-6, AC-7, the AC-9 404 outline and the `ETag`, path-variant and `OPTIONS` scenarios, all `@regression`; `@health-review` on QA's `health-review.feature` (QA-H-1).
 
 ## 3. Functional testing
 - Scope: one layer at a time, dependencies faked (GitHub API via `nock`/mock server, Mongo via `mongodb-memory-server`, browser geolocation mocked via Playwright, device location/permissions mocked via Detox).

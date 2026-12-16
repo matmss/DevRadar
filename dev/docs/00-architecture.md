@@ -321,7 +321,11 @@ Three layers, one shared backend:
   user decisions of 2026-12-16). Two public `GET` routes (Express answers `HEAD` with them: same
   status, no body), registered in `routes.js` before the token-protected ones, behind **no rate
   limiter** (the MongoDB-backed limiters fail closed with 500 when MongoDB is down, which must be
-  readiness's 503) and with `Cache-Control: no-store`:
+  readiness's 503), with `Cache-Control: no-store` and no `ETag` (the answer is written with
+  `res.end`, so Express never answers 304 to an `If-None-Match`). `POST`/`PUT`/`DELETE`/`PATCH`
+  get the JSON 404; `OPTIONS` is the CORS preflight, as on every route; Express's routing is not
+  strict, not case-sensitive and ignores the query string, so `/healthz/`, `/READYZ` and
+  `/readyz?x=1` reach the same routes:
   - `GET /healthz` (liveness): 200 `{ "status": "ok" }` whenever the event loop answers. It never
     looks at MongoDB, the bus or draining, so a MongoDB outage does not get every instance restarted.
   - `GET /readyz` (readiness): 200 `{ "status": "ok" }` only if every check passes, checked in this
@@ -330,7 +334,9 @@ Three layers, one shared backend:
     1. `draining`: `context.beginDraining()` was called (one-way, idempotent; nothing calls it yet,
        graceful shutdown PR6 will);
     2. `not_started`: `context.start()` has not run, i.e. the server is not listening yet
-       (`createServer` starts it on `listening`), or the app was built with `createApp()` alone;
+       (`createServer` starts it on `listening`), or the app was built with `createApp()` alone
+       (never logged: `started` is one-way, so an instance is not started only before it was
+       ever ready);
     3. `bus_disabled`: the push bus is `disabled` (`dev_events` exists uncapped: local pushes only,
        a misconfiguration; user decision 2);
     4. `bus_not_tailing`: the bus has not reached `tailing` since start, or is `stopped`. A
@@ -349,7 +355,10 @@ Three layers, one shared backend:
   - **Logging:** readiness is evaluated when probed; probes log nothing, a change logs one line:
     `Readiness: not ready (<check>), GET /readyz answers 503` (warn, the first failing check) when a
     ready instance stops being ready, `Readiness: ready, GET /readyz answers 200` (log) when it
-    becomes ready, the first time included. No id, URI or error message.
+    becomes ready, the first time included. No id, URI or error message. The checks that need no
+    MongoDB run again after the ping is awaited and win over it (QA-H-1), so a probe that was
+    waiting for its ping when the instance began draining, or its bus stopped, answers 503 and
+    logs nothing more.
   - **Per instance:** the state lives in the server context (`context.health`), so two instances
     in one process answer each from their own. The checks are injectable through the `health`
     option of `createServerContext`/`createServer` (`connection`, `ping`, `pingTimeoutMs`,

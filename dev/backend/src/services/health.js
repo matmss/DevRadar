@@ -169,6 +169,8 @@ function createHealth({
   }
 
   /** @param {string | null} check */
+  // A warn needs an instance that was ready, so `not_started` is never logged: `started` is
+  // one-way, and an instance is not started only before it was ever ready (QA-H-4).
   function logChange(check) {
     const ready = check === null;
     if (ready && wasReady !== true) {

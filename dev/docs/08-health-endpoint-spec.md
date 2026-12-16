@@ -34,7 +34,7 @@ A load balancer in front of several instances cannot tell a healthy instance fro
    - **Header:** `Cache-Control: no-store` on every health response.
 6. **Logging:**
    - The probe itself logs nothing (load balancers poll every few seconds).
-   - On a ready-to-not-ready transition, one `console.warn` line names the failing check (`draining`, `not_started`, `bus_not_tailing`, `bus_disabled`, `mongodb_unreachable`). On the return to ready, one `console.log` line. The log is where the cause lives.
+   - On a ready-to-not-ready transition, one `console.warn` line names the failing check (`draining`, `bus_not_tailing`, `bus_disabled`, `mongodb_unreachable`). `not_started` also answers 503 but is never logged: an instance is not started only before it was ever ready, and started is one-way. On the return to ready, one `console.log` line. The log is where the cause lives.
    - No ids, URIs or error messages beyond the check name.
 7. **Draining input for PR6:** the context exposes `beginDraining()`. After it is called, `GET /readyz` is 503 and stays so (one-way). `GET /healthz` stays 200. PR5 ships this and its test. PR5 itself calls it from nowhere.
 8. **Placement:**

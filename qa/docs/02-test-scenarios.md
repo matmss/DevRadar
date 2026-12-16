@@ -761,8 +761,9 @@ Feature: QA review of the startup MongoDB retry: real transient errors are retri
 ## Feature: Liveness and readiness endpoints for load balancers (Backend) — covers NFR-9, NFR-5, F-1
 
 Automated in `qa/backend-tests/features/health.feature` (`@health`; `@smoke` for AC-1, AC-2 and
-AC-13, `@edge` for AC-5, AC-6, AC-7 and AC-9's 404 outline, all `@regression`; AC-12 also
-`@multi-instance`) and `qa/backend-tests/unit/health.test.js`, spec
+AC-13, `@edge` for AC-5, AC-6, AC-7, AC-9's 404 outline, the `ETag`, path-variant and `OPTIONS`
+scenarios, all `@regression`; AC-12 also `@multi-instance`), `qa/backend-tests/unit/health.test.js`,
+QA's review `health-review.feature` and `unit/healthReview.test.js` (QA-H-1), spec
 `dev/docs/08-health-endpoint-spec.md` AC-1 to AC-13. Two more steps in `startup-retry.feature`
 check the routes on the real `index.js` (200 once listening; `/readyz` 503 against a MongoDB with
 access control and no credentials).
@@ -774,7 +775,8 @@ Feature: Liveness and readiness endpoints for load balancers (multi-instance PR5
   Scenario: An instance is not ready before it listens, and ready once its bus tails (AC-3)
   Scenario: A disabled bus (dev_events exists uncapped) makes the instance not ready (AC-4, decision 2)
   Scenario: A stopped bus makes the instance not ready (AC-4)
-  Scenario: Re-opening a dead bus cursor does not flip readiness (start-up latch, AC-4)
+  Scenario: Re-opening a dead bus cursor does not flip readiness (AC-4)
+    (end-to-end only: the real bus stays `tailing` while it re-opens; the latch itself is unit-tested)
   Scenario Outline: A failing MongoDB check makes readiness 503 within about 1 s plus the cache window, and it recovers without a restart (AC-5)
     (connection not open, ping failing, ping slower than 1 s, ping hanging)
   Scenario: A real MongoDB server that stops makes readiness 503, and its return makes it 200 again (AC-5)
@@ -782,13 +784,21 @@ Feature: Liveness and readiness endpoints for load balancers (multi-instance PR5
   Scenario: Concurrent probes share one ping, and probes within 2 s of its result send none (AC-6)
   Scenario: Every cause answers the same 503 bytes, and no answer reveals anything about the deployment (AC-7)
   Scenario: Exhausted rate limiters leave both routes alone (AC-8)
+  Scenario Outline: A health answer carries no ETag and is never a 304, whatever If-None-Match says (rule 5)
+  Scenario: A not-ready answer carries no ETag either (rule 5)
   Scenario Outline: Other methods and paths get the JSON 404, not a health answer (AC-9)
-    (POST /healthz, POST /readyz, PUT /readyz, DELETE /healthz, GET /health, GET /ready)
+    (POST /healthz, POST /readyz, PUT /readyz, PATCH /readyz, PATCH /healthz, DELETE /healthz, GET /health, GET /ready)
+  Scenario Outline: A trailing slash, other letter case or a query string reaches the same health route
+  Scenario: OPTIONS on a health route is the CORS preflight, as on every route
   Scenario: HEAD mirrors GET's status with no body (AC-9)
   Scenario: Draining makes readiness 503 for good while liveness stays 200 and requests are still served (AC-10)
   Scenario: One warn line when readiness is lost, one line when it returns, none per probe (AC-11)
   Scenario: Each instance answers from its own context (AC-12)
   Scenario: The health routes are the only new public routes; every dev-facing surface still needs a token (AC-13)
+
+Feature: QA review of multi-instance PR5 (health-review.feature)
+  Scenario Outline: A probe still waiting for its MongoDB ping when the instance stops being ready answers 503, and the log has one warn line (QA-H-1)
+    (instance begins draining; its push bus stops)
 ```
 
 ## Cross-cutting / Integration Scenarios — covers FR-4, NFR-3

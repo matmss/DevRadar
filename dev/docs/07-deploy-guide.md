@@ -436,8 +436,11 @@ guide claims nothing beyond the behaviours above.
 **Health endpoints** (multi-instance PR5, spec
 [`08-health-endpoint-spec.md`](08-health-endpoint-spec.md); architecture "Health"). Two public
 routes: no token, no CORS requirement (a probe sends no `Origin`), **no rate limiter**, and
-`Cache-Control: no-store` on every answer. `HEAD` answers the same status with no body. Any other
-method or path is the JSON 404.
+`Cache-Control: no-store` and no `ETag` on every answer (never a 304, whatever `If-None-Match`
+says). `HEAD` answers the same status with no body. `POST`, `PUT`, `DELETE` and `PATCH` get the
+JSON 404, as does any other path (`/health`, `/ready`). `OPTIONS` is the CORS preflight, as on
+every route. A trailing slash or other letter case (`/healthz/`, `/READYZ`) and a query string
+(`/readyz?x=1`) reach the same route.
 
 | Route | Answers | Use it for |
 |---|---|---|
@@ -466,7 +469,7 @@ method or path is the JSON 404.
 a version, uptime, host name, id or collection name. The cause is in the log, one line per
 change (section 12):
 `Readiness: not ready (<check>), GET /readyz answers 503` (warn), where `<check>` is `draining`,
-`not_started`, `bus_disabled`, `bus_not_tailing` or `mongodb_unreachable`, and
+`bus_disabled`, `bus_not_tailing` or `mongodb_unreachable`, and
 `Readiness: ready, GET /readyz answers 200` when it becomes ready, the first time included.
 Readiness is worked out when `/readyz` is called, so these lines appear only on an instance that
 is being probed. A probe itself logs nothing.
@@ -693,7 +696,6 @@ called; no id, URI or error message.
 |---|---|---|---|
 | info | `Readiness: ready, GET /readyz answers 200` | The instance became ready (the first time, or again) | None |
 | warn | `Readiness: not ready (draining), GET /readyz answers 503` | `beginDraining()` was called (PR6) | None: it is leaving the pool |
-| warn | `Readiness: not ready (not_started), GET /readyz answers 503` | Not listening yet, or built without a server (not seen on a deployed instance, which listens before it can answer) | None |
 | warn | `Readiness: not ready (bus_disabled), GET /readyz answers 503` | `dev_events` is not capped (the `Live event bus disabled` error line says more) | Fix `dev_events` (section 1), then restart |
 | warn | `Readiness: not ready (bus_not_tailing), GET /readyz answers 503` | The bus has stopped (`tailing stopped`, or the instance is closing) | Look for bus lines; restart if `tailing stopped` |
 | warn | `Readiness: not ready (mongodb_unreachable), GET /readyz answers 503` | The MongoDB connection is closed, or a ping failed or took more than 1 s | Check MongoDB (section 11) |
