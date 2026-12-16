@@ -162,7 +162,11 @@ adb shell settings delete secure anr_show_background
 adb shell cmd location providers remove-test-provider gps
 adb shell cmd location providers remove-test-provider network
 adb shell appops set com.android.shell android:mock_location default
+adb shell appops write-settings                           # save it now: Android writes app-ops lazily
 ```
+
+Run the last line before stopping the emulator: Android saves app-ops to disk with a delay, so an
+emulator stopped right after the `appops set` boots with mock locations still allowed.
 
 **Markers on Android (BUG-017):** Google Maps draws markers and callouts itself, so their testIDs
 are no views Detox or Maestro can find, and no marker showed with the placeholder key (BUG-016).

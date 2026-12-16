@@ -77,6 +77,9 @@ function restoreEmulatorSettings() {
       adb('shell', 'appops', 'set', 'com.android.shell', 'android:mock_location', 'default');
     }
   });
+  // Android writes app-ops to disk with a delay: an emulator stopped soon after the run would
+  // boot with the mock location still allowed. Save them now.
+  attempt('app-ops on disk', () => adb('shell', 'appops', 'write-settings'));
 }
 
 /**
