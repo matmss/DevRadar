@@ -40,6 +40,9 @@ Feature: The first MongoDB connection at startup is retried, and the backend lis
     And the backend is listening
     Then GET "/no-such-route" on the backend process should answer 404 with code "not_found"
     And GET "/auth/me" without a token on the backend process should answer 401 with code "token_missing"
+    # PR5 (dev/docs/08-health-endpoint-spec.md rule 2d): the health routes answer only from here on.
+    And GET "/healthz" on the backend process should answer 200
+    And GET "/readyz" on the backend process should answer 200 within 5 seconds
     And the backend process should still be running
 
   @regression @P2
@@ -157,8 +160,11 @@ Feature: The first MongoDB connection at startup is retried, and the backend lis
   Scenario: Without credentials, a MongoDB with access control is connected but not authorized: it listens, and MongoDB routes answer 500 (gap 5)
     # Not a connect error (the handshake needs no authentication), so nothing is retried and
     # "Server listening" is printed; the deploy guide's check GET /auth/me (section 10) catches it.
+    # Since PR5 readiness does too: the ping needs no authentication, but the push bus cannot insert
+    # its start marker, so it never tails (bus_not_tailing).
     Given MongoDB with access control is running on the port the backend will use, with user "usr-9f3" and password "pw-7q2x"
     When the backend process is started without credentials
     And the backend is listening
     Then GET "/auth/me" without a token on the backend process should answer 500 with code "internal_error"
+    And GET "/readyz" on the backend process should answer 503 with code "not_ready"
     And the backend should not have logged "MongoDB connect"
