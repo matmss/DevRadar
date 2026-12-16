@@ -123,7 +123,7 @@ environment win over `.env`.
 | `PROFILE_RATE_LIMIT_MAX` | No | Should be | `30` | `PUT`/`DELETE /devs/me` per GitHub account per 15 minutes. |
 | `SHUTDOWN_DRAIN_DELAY_MS` | No | Should be | `5000` | After the first `SIGTERM`, how long `/readyz` answers 503 while everything is still served, before the port closes (section 10). Make it longer than your load balancer's readiness polling needs to take the instance out (interval times failure threshold). `0`: no delay. `SIGINT` always skips it. |
 | `SHUTDOWN_REQUEST_WAIT_MS` | No | Should be | `10000` | How long requests in flight and running profile writes get to finish once the port is closed (section 10). |
-| `SHUTDOWN_TIMEOUT_MS` | No | Should be | `25000` | The hard ceiling of the whole shutdown: exit code 1 when reached. Never lower than `SHUTDOWN_DRAIN_DELAY_MS` + `SHUTDOWN_REQUEST_WAIT_MS` + 8000 (the four 2 s steps): a lower value is raised to that sum, with a warning at startup. **The orchestrator's grace period** (Kubernetes `terminationGracePeriodSeconds`, Docker's `--stop-timeout`, systemd `TimeoutStopSec`) **must be at least this plus a margin: 30 s with the defaults** (Docker's default is 10 s: raise it). |
+| `SHUTDOWN_TIMEOUT_MS` | No | Should be | `25000` | The hard ceiling of the whole shutdown: exit code 1 when reached. Never lower than `SHUTDOWN_DRAIN_DELAY_MS` + `SHUTDOWN_REQUEST_WAIT_MS` + 8000 (the four 2 s steps): a lower value is raised to that sum, with a warning at startup, but never past 2147483647 (the largest timer delay; with such values the ceiling can cut the last steps short). **The orchestrator's grace period** (Kubernetes `terminationGracePeriodSeconds`, Docker's `--stop-timeout`, systemd `TimeoutStopSec`) **must be at least this plus a margin: 30 s with the defaults** (Docker's default is 10 s: raise it). |
 
 About the three rate limits:
 
@@ -438,8 +438,8 @@ guide claims nothing beyond the behaviours above.
   then exit 1.
 - A signal (`SIGTERM`, `SIGINT`) while retrying stops the retry and the process exits with code
   0 (the graceful shutdown, section 10, with nothing to drain): the port never opens and nothing
-  is held yet. A signal during a connection attempt waits for that attempt (at most 2 s, then
-  exit code 1).
+  is held yet. A connection attempt in flight is ended at once (the driver's client is closed),
+  so the exit code is 0 there too.
 - If MongoDB was reachable at start and goes away later, the process keeps running and the
   driver reconnects by itself (section 11): no retry lines then.
 
@@ -545,13 +545,17 @@ architecture "Shutdown"). `index.js` handles `SIGTERM` and `SIGINT`. On the firs
    takes the instance out of its pool meanwhile.
 2. **It waits `SHUTDOWN_DRAIN_DELAY_MS` (5 s).** `SIGINT` (Ctrl-C) skips this wait.
 3. **The port closes**: new connections are refused, idle keep-alive connections are closed, and
-   every answer still to come carries `Connection: close`, so no new request starts on it.
+   the last answer still to come on each connection carries `Connection: close`, so no new
+   request starts on it (a request already pipelined behind an earlier answer is answered too).
 4. **Requests in flight and running profile writes finish**, at most `SHUTDOWN_REQUEST_WAIT_MS`
-   (10 s), and get their normal answers.
+   (10 s), and get their normal answers. A request whose client hung up is still waited for until
+   its handler is done, so its write is announced and hands its lease back like any other.
 5. **Every socket is disconnected** with a plain transport close (at most 2 s): socket.io-client
    (the mobile app uses its default reconnection) reconnects by itself, through the proxy, to
    another instance, since this one no longer listens. Pushes missed in the gap (about a second)
-   are not replayed: clients catch up on their next search.
+   are not replayed: clients catch up on their next search. A client that has not answered the
+   close after 2 s (a phone gone silent) is dropped, with one info line; that does not make the
+   exit code 1, since nothing is lost.
 6. **The last live events are written to the bus and the account leases are handed back** (at
    most 2 s), with their watermark, so the next write of those accounts, on any instance, runs at
    once and its events follow in database order. No `profile_busy` for them.
@@ -789,10 +793,10 @@ logs `Live event bus: tailing failed, re-opening (...)`).
 | warn | `Shutdown configuration warning: SHUTDOWN_TIMEOUT_MS=<N>[ (the default)] is lower than the sum of the shutdown steps' bounds (<M>); using <M>` (at startup) | The ceiling was raised | Raise `SHUTDOWN_TIMEOUT_MS`, and the grace period with it |
 | info | `Shutting down (SIGTERM)` or `(SIGINT)` | The first signal: the shutdown began | None |
 | warn | `Shutdown: requests or profile writes still running after <N> ms (their account leases are released next); continuing` | The request wait was cut short: those writes lose their lease; exit code 1 | Look for slow MongoDB or stuck requests; maybe raise `SHUTDOWN_REQUEST_WAIT_MS` |
-| warn | `Shutdown: sockets still open after 2000 ms; continuing` | Some WebSocket connections did not finish closing | None, unless it repeats |
+| info | `Shutdown: dropped <N> socket connection(s) still open after 2000 ms; continuing` | Clients that never answered the WebSocket close (gone silent) were disconnected; not counted as cut short (exit code unaffected) | None |
 | warn | `Shutdown: live events or account lease hand-backs still pending after 2000 ms; continuing` | The bus or the lease releases were slow: other instances may see a write's events late, or wait for a lease | Check MongoDB |
 | warn | `Shutdown: closing the bus and account leases took 2000 ms or more; continuing` | Same, at the context close | Check MongoDB |
-| warn | `Shutdown: the MongoDB connection did not close within 2000 ms; continuing` | MongoDB unresponsive, or (before the first connection) a connection attempt still running | Check MongoDB |
+| warn | `Shutdown: the MongoDB connection did not close within 2000 ms; continuing` | MongoDB unresponsive | Check MongoDB |
 | warn | `Shutdown: the <step> step failed (<error class>); continuing` | A step threw | Report it |
 | warn | `Shutdown: not done after <N> ms (SHUTDOWN_TIMEOUT_MS); exiting with code 1` | The ceiling ended it | Look at the lines before |
 | warn | `Shutdown: second signal (<signal>); exiting now with code 1` | A second signal forced the exit | None, if you meant it |
@@ -991,10 +995,15 @@ Each item says what was checked and what was not.
     instance, its lease stored free with its watermark before the exit; a third instance getting
     the account's events in database order across the shutdown; new connections refused, idle
     keep-alive connections closed and the last answers sent with `Connection: close`; a stuck
-    write cut by the request wait (exit 1); the ceiling and a second signal (exit 1 at once); and
-    a real `socket.io-client` (WebSocket only, default reconnection) behind a small TCP balancer
+    write cut by the request wait (exit 1); the ceiling and a second signal (exit 1 at once); a
+    real `socket.io-client` (WebSocket only, default reconnection) behind a small TCP balancer
     in the test, disconnected with `transport close`, reconnecting by itself to the other
-    instance and getting its next push. With the real `index.js` as a child process (real
+    instance and getting its next push; a raw WebSocket client that never answers the close,
+    dropped after 2 s with exit 0; a lease hand-back written 500 ms late, waited for. After QA's
+    review (`graceful-shutdown-review.feature`): two pipelined `PUT`s both answered; a `PUT`
+    whose client hung up before its write was queued, still waited for and written; a signal
+    during a first-connection attempt (exit 0 at once); and (unit) a ceiling raised past the
+    largest timer delay. With the real `index.js` as a child process (real
     signals, default timings): exit 0 with the listener closing no sooner than 5 s after
     `SIGTERM`, the mongoose connection closed before the exit, no lease held, data and bus
     untouched; `SIGINT` at once; a second signal; a paused (`SIGSTOP`) MongoDB with a request

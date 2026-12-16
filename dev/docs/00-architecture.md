@@ -413,26 +413,34 @@ Three layers, one shared backend:
   1. `context.beginShutdown()`: `/readyz` 503 (draining), and `app.js` stops closing the context
      on the server's `close` event (that would release leases before step 6);
   2. wait `SHUTDOWN_DRAIN_DELAY_MS` (5 s; `SIGINT` skips it), everything still served;
-  3. `server.close()`; every response still to come (and any request still arriving on an open
-     connection) gets `Connection: close`, since Node keeps serving a busy keep-alive connection
-     after `close()`;
-  4. wait until no API request is in flight (tracked on the server's `request` event; Socket.io's
-     own requests, `realtime.ownsRequest`, aside) and `writesByAccount.size()` is 0, at most
-     `SHUTDOWN_REQUEST_WAIT_MS` (10 s); then `closeIdleConnections()`;
+  3. `server.close()`; the last response still to come on each connection (and any request still
+     arriving on an open connection) gets `Connection: close`, since Node keeps serving a busy
+     keep-alive connection after `close()`. Only the last one: with HTTP/1.1 pipelining an earlier
+     answer with it would make Node destroy the connection before the later answer (QA-S-1);
+  4. wait until no API request is in flight (tracked on the server's `request` event until its
+     handler ended the response and the response closed, so a client that hung up does not end
+     the wait early, QA-S-3; Socket.io's own requests, `realtime.ownsRequest`, aside) and
+     `writesByAccount.size()` is 0, at most `SHUTDOWN_REQUEST_WAIT_MS` (10 s); then
+     `closeIdleConnections()`;
   5. `realtime.close()` (Socket.io's `io.close()`: each socket ends with `transport close`, so
      clients reconnect by themselves, to another instance; never `io server disconnect`, after
      which socket.io-client does not reconnect), then wait for the upgraded TCP connections to
-     end; at most 2 s;
+     end, at most 2 s; those still open then (a client that never answers the WebSocket close; ws
+     would wait 30 s) are destroyed with one info line, and that does not count as cut short;
   6. `bus.idle()` and `accountLeases.idle()` ("Account leases", "Lifecycle"), at most 2 s;
   7. `context.close()`, at most 2 s (armed before it starts);
-  8. `mongoose.connection.close()`, at most 2 s;
-  9. exit 0, or 1 if any bound was hit or a step failed (one warn line each, the step only).
+  8. `mongoose.connection.close()`, at most 2 s; before the server ever listened, with an attempt
+     in flight, the driver's client is force-closed first, so the attempt ends at once (QA-S-4);
+  9. exit 0, or 1 if any bound (but step 5's) was hit or a step failed (one warn line each, the
+     step only).
   The ceiling or a second signal exits 1 at once. Before the first MongoDB connection it aborts
-  `index.js`'s `startup` controller and runs steps 1, 7 and 8 only. Settings: whole milliseconds
-  from 0 to 2147483647, else the default with one warning; the ceiling is raised to the sum of the
-  bounds (drain + request + 8 s). Tests: `qa/backend-tests/features/graceful-shutdown.feature`
-  (in process with injected signals, exit and short bounds; and `index.js` as a child process with
-  real signals and the default timings), `unit/shutdown.test.js`, `unit/shutdownConfig.test.js`.
+  `index.js`'s `startup` controller and runs steps 1, 7 and 8 only (exit 0). Settings: whole
+  milliseconds from 0 to 2147483647, else the default with one warning; the ceiling is raised to
+  the sum of the bounds (drain + request + 8 s), at most 2147483647 (QA-S-2). Tests:
+  `qa/backend-tests/features/graceful-shutdown.feature` (in process with injected signals, exit
+  and short bounds; and `index.js` as a child process with real signals and the default timings),
+  QA's `graceful-shutdown-review.feature`, `unit/shutdown.test.js`, `unit/shutdownConfig.test.js`,
+  `unit/shutdownReview.test.js`.
 - **Server context** (`backend/src/serverContext.js`): every call builds its own runtime state,
   so two servers in one process share only MongoDB: the realtime hub (Socket.io and its
   `connections`, `websocket.js` `createRealtime`), the announcer (`services/devEvents.js`), the

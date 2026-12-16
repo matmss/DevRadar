@@ -804,9 +804,10 @@ Feature: QA review of multi-instance PR5 (health-review.feature)
 
 Automated in `qa/backend-tests/features/graceful-shutdown.feature` (`@graceful-shutdown`, all
 `@regression`; the in-process scenarios `@multi-instance`, the child-process ones
-`@backend-process`; `@smoke` on AC-10; `@edge` on AC-3, AC-5, AC-6 and AC-8),
-`qa/backend-tests/unit/shutdown.test.js`, `unit/shutdownConfig.test.js` and the `idle()` tests of
-`unit/accountLeases.test.js`, spec `dev/docs/09-graceful-shutdown-spec.md` AC-1 to AC-13. The
+`@backend-process`; `@smoke` on AC-10; `@edge` on AC-3, AC-5, AC-6, AC-8, the silent socket and the slow lease
+hand-back), QA's `graceful-shutdown-review.feature` (`@graceful-shutdown-review`),
+`qa/backend-tests/unit/shutdown.test.js`, `unit/shutdownConfig.test.js`, QA's `unit/shutdownReview.test.js`
+and the `idle()` tests of `unit/accountLeases.test.js`, spec `dev/docs/09-graceful-shutdown-spec.md` AC-1 to AC-13. The
 signal scenario of `startup-retry.feature` now expects exit code 0 (spec 09 rule 8).
 
 ```gherkin
@@ -817,9 +818,11 @@ Feature: Graceful shutdown on SIGTERM and SIGINT (multi-instance PR6)
   Scenario: Past the listener close, new connections are refused, idle keep-alive connections are closed, and the last answers close theirs (AC-3)
   Scenario: A write in flight at the signal is on the bus before its lease is released, so a third instance gets the account's events in database order (AC-4)
   Scenario: A request stuck past the request wait is cut short with one warning; its lease is released by the close and the exit code is 1 (AC-5)
+  Scenario: Step 6 waits for a lease hand-back still being written: the lease is free, with its watermark, before the exit (AC-2, rule 6)
   Scenario Outline: The ceiling ends a stuck shutdown with code 1, and nothing runs after the exit (AC-6)
     (a profile update that never gets past the database; a MongoDB connection that never closes)
   Scenario: A socket connected through the load balancer moves to the other instance by itself and gets its pushes (AC-7)
+  Scenario: A socket that never answers the close is dropped after 2 s, with one line, and the exit code stays 0 (AC-7, step 5)
   Scenario Outline: A second signal while the shutdown waits exits at once with code 1 (AC-8)
     (SIGTERM then SIGTERM or SIGINT during the drain delay; SIGINT then SIGINT, SIGTERM then SIGTERM during the request wait)
   Scenario: The shutdown is harmless after the test hooks' context close, and calling it never exits the test process (AC-11)
@@ -830,6 +833,11 @@ Feature: Graceful shutdown on SIGTERM and SIGINT (multi-instance PR6)
   Scenario: Invalid shutdown settings fall back to their defaults with one startup warning each; a drain delay of 0 is skipped (AC-12)
   Scenario: A ceiling below the sum of the bounds is raised to it, with one startup warning (AC-12)
   Scenario: A signal while the first MongoDB connection is retried stops the retry: nothing listens, exit 0 (spec rule 8)
+
+Feature: QA review of multi-instance PR6 (graceful-shutdown-review.feature; unit twin unit/shutdownReview.test.js, QA-S-2)
+  Scenario: A request pipelined behind an answer that gets "Connection: close" still gets its own answer (QA-S-1)
+  Scenario: A profile write whose client hung up before it reached the account queue is still waited for (QA-S-3)
+  Scenario: A signal during the first MongoDB connection attempt exits at once with code 0 (QA-S-4)
     (instance begins draining; its push bus stops)
 ```
 
