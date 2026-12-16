@@ -54,22 +54,35 @@ function fakeMongoose(context) {
   return mongoose;
 }
 
-/** An API request (or Socket.io's, by its URL) in flight: `finish()` closes its response. */
-function sendRequest(server, url = '/devs/me') {
-  const req = { url };
+/**
+ * An API request (or Socket.io's, by its URL) in flight, on its own connection unless `socket` is
+ * given (pipelining). `finish()`: the handler ends the response and it closes. `hangUp()`: the
+ * client goes away (the response closes, not ended). `end()`: the handler ends it afterwards.
+ */
+function sendRequest(server, url = '/devs/me', { socket = {} } = {}) {
+  const req = { url, socket };
   const res = new EventEmitter();
   res.headersSent = false;
+  res.writableEnded = false;
   res.headers = {};
   res.setHeader = jest.fn((name, value) => { res.headers[name.toLowerCase()] = value; });
+  res.removeHeader = jest.fn((name) => { delete res.headers[name.toLowerCase()]; });
   server.emit('request', req, res);
-  return { req, res, finish: () => res.emit('close') };
+  return {
+    req,
+    res,
+    finish: () => { res.writableEnded = true; res.emit('close'); },
+    hangUp: () => res.emit('close'),
+    end: () => { res.writableEnded = true; },
+  };
 }
 
-/** A WebSocket upgrade: `end()` closes its TCP connection. */
+/** A WebSocket upgrade: `end()` closes its TCP connection; `destroy()` is recorded. */
 function upgrade(server) {
   const socket = new EventEmitter();
+  socket.destroy = jest.fn(() => socket.emit('close'));
   server.emit('upgrade', { url: '/socket.io/?EIO=4&transport=websocket' }, socket);
-  return { end: () => socket.emit('close') };
+  return { socket, end: () => socket.emit('close') };
 }
 
 /** Builds a shutdown over fresh stand-ins; `lines` records [level, text]. */
@@ -251,7 +264,6 @@ describe('graceful shutdown sequence', () => {
   });
 
   it.each([
-    ['sockets', 'sockets still open after 2000 ms', (s) => { upgrade(s.server); }],
     ['bus', 'live events or account lease hand-backs still pending after 2000 ms', (s) => { s.context.busIdle = new Promise(() => {}); }],
     ['bus', 'live events or account lease hand-backs still pending after 2000 ms', (s) => { s.context.leasesIdle = new Promise(() => {}); }],
     ['context', 'closing the bus and account leases took 2000 ms or more', (s) => { s.context.closed = new Promise(() => {}); }],
@@ -284,6 +296,70 @@ describe('graceful shutdown sequence', () => {
     await jest.advanceTimersByTimeAsync(20);
     expect(context.bus.idle).toHaveBeenCalled();
     expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it('sockets still open after 2 s are dropped with one info line; that does not make the exit code 1', async () => {
+    const s = setup({ timings: { drainDelayMs: 0 } });
+    const dead = [upgrade(s.server), upgrade(s.server)];
+    const answering = upgrade(s.server);
+    s.signals.emit('SIGTERM');
+    await jest.advanceTimersByTimeAsync(100);
+    answering.end(); // this one answered the close
+    await jest.advanceTimersByTimeAsync(1850);
+    expect(s.context.bus.idle).not.toHaveBeenCalled();
+    dead.forEach(({ socket }) => expect(socket.destroy).not.toHaveBeenCalled());
+    await jest.advanceTimersByTimeAsync(100);
+    dead.forEach(({ socket }) => expect(socket.destroy).toHaveBeenCalledTimes(1));
+    expect(answering.socket.destroy).not.toHaveBeenCalled();
+    expect(s.lines).toEqual([
+      ['info', 'Shutting down (SIGTERM)'],
+      ['info', 'Shutdown: dropped 2 socket connection(s) still open after 2000 ms; continuing'],
+      ['info', 'Shutdown complete; exiting with code 0'],
+    ]);
+    expect(s.exit).toHaveBeenCalledWith(0);
+    expect(stepNames(s.shutdown)).toContain('sockets:done');
+    expect(s.shutdown.status().upgradedSockets).toBe(0);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('a request whose client hung up is waited for until its handler ends the response (QA-S-3)', async () => {
+    const { server, context, signals, exit, shutdown } = setup({ timings: { drainDelayMs: 0 } });
+    const gone = sendRequest(server);
+    gone.hangUp(); // the response closed, the handler still runs
+    expect(shutdown.status().requestsInFlight).toBe(1);
+    signals.emit('SIGTERM');
+    await jest.advanceTimersByTimeAsync(3000);
+    expect(context.realtime.close).not.toHaveBeenCalled();
+    gone.end();
+    await jest.advanceTimersByTimeAsync(20);
+    expect(shutdown.status().requestsInFlight).toBe(0);
+    expect(context.realtime.close).toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(20);
+    expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it('only the last response of a connection gets Connection: close, also when a pipelined request arrives later (QA-S-1)', async () => {
+    const { server, signals } = setup({ timings: { drainDelayMs: 0 } });
+    const connection = {};
+    const first = sendRequest(server, '/devs/me', { socket: connection });
+    const second = sendRequest(server, '/devs/me', { socket: connection });
+    const alone = sendRequest(server, '/devs');
+    signals.emit('SIGTERM');
+    await flush();
+    expect(first.res.headers.connection).toBeUndefined();
+    expect(second.res.headers.connection).toBe('close');
+    expect(alone.res.headers.connection).toBe('close');
+    // A third request pipelined on the same connection after the listener closed takes it over.
+    const third = sendRequest(server, '/devs/me', { socket: connection });
+    expect(second.res.removeHeader).toHaveBeenCalledWith('Connection');
+    expect(second.res.headers.connection).toBeUndefined();
+    expect(third.res.headers.connection).toBe('close');
+    // ... unless the previous answer was already written: its header stays.
+    third.res.headersSent = true;
+    const fourth = sendRequest(server, '/devs/me', { socket: connection });
+    expect(third.res.removeHeader).not.toHaveBeenCalled();
+    expect(fourth.res.headers.connection).toBe('close');
+    [first, second, third, fourth, alone].forEach((r) => r.finish());
   });
 
   it('a context close that needs its whole 2 s bound counts as cut short (its own timers are armed later)', async () => {
@@ -376,7 +452,35 @@ describe('graceful shutdown sequence', () => {
     expect(stepNames(shutdown)).toEqual(['readiness:done', 'context:done', 'mongodb:done']);
   });
 
-  it('before listening, a connect attempt in flight is waited for at most 2 s (step 8), then exit 1', async () => {
+  it('before listening, a connect attempt in flight is ended by force-closing the driver client, then exit 0 (QA-S-4)', async () => {
+    const startup = new AbortController();
+    const { mongoose, context, signals, exit, lines } = setup({ listening: false, startup });
+    // connection.close() alone would wait for the attempt; the forced client close ends it.
+    const attempt = deferred();
+    mongoose.connection.readyState = 2;
+    mongoose.closed = attempt.promise;
+    const client = { close: jest.fn(async (force) => { context.calls.push(`client.close(${force})`); attempt.resolve(); }) };
+    mongoose.connection.getClient = () => client;
+    signals.emit('SIGINT');
+    await jest.advanceTimersByTimeAsync(20);
+    expect(context.calls).toEqual(['beginShutdown', 'context.close', 'client.close(true)', 'mongoose.close']);
+    expect(warnings(lines)).toEqual([]);
+    expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it('once listening (connected), step 8 never force-closes the client', async () => {
+    const { mongoose, signals, exit } = setup({ timings: { drainDelayMs: 0 } });
+    mongoose.connection.readyState = 2; // reconnecting after the first connection
+    const client = { close: jest.fn(async () => {}) };
+    mongoose.connection.getClient = () => client;
+    signals.emit('SIGTERM');
+    await jest.advanceTimersByTimeAsync(50);
+    expect(client.close).not.toHaveBeenCalled();
+    expect(mongoose.connection.close).toHaveBeenCalledTimes(1);
+    expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it('before listening, a MongoDB close that still hangs is bounded at 2 s (step 8), then exit 1', async () => {
     const startup = new AbortController();
     const { mongoose, signals, exit, lines } = setup({ listening: false, startup });
     mongoose.closed = new Promise(() => {});

@@ -14,7 +14,9 @@
 // (fixtures/shutdown/mongoose-close-probe.js). Every connection dials 127.0.0.1 (BUG-013).
 const { After, Given, When, Then } = require('@cucumber/cucumber');
 const { EventEmitter } = require('events');
+const crypto = require('crypto');
 const http = require('http');
+const net = require('net');
 const path = require('path');
 const { expect } = require('chai');
 const request = require('supertest');
@@ -49,6 +51,13 @@ async function waitFor(check, ms) {
 After({ tags: '@graceful-shutdown' }, async function () {
   for (const record of Object.values(this.shutdowns || {})) record.shutdown.dispose();
   this.shutdowns = {};
+  for (const socket of this.silentSockets || []) socket.destroy();
+  this.silentSockets = [];
+  // A delayed lease release must land in this scenario, before hooks.js empties the collection.
+  for (const wake of this.leaseReleaseWakers || []) wake();
+  this.leaseReleaseWakers = [];
+  if (this.restoreLeaseUpdateOne) this.restoreLeaseUpdateOne();
+  this.restoreLeaseUpdateOne = null;
   for (const agent of this.keepAliveAgents || []) agent.destroy();
   this.keepAliveAgents = [];
   if (this.balancer) await this.balancer.close();
@@ -397,6 +406,144 @@ Then('when instance {string} exited, no account lease was held', async function 
 Then('when instance {string} exited, it had {int} sockets connected', function (name, count) {
   expect(snapshotOf(this, name).connectionCount).to.equal(count);
 });
+
+// --- In process: the lease hand-back of step 6 ----------------------------------------------------------
+
+Given('instance {string} has handed its account leases back', async function (name) {
+  await instanceNamed(this, name).context.accountLeases.idle();
+});
+
+// The next release that stores a watermark (a finished write handing its lease back) is written
+// `ms` late. Shared by every instance (one collection), so only for scenarios where one instance
+// writes. Woken and restored by the After hook.
+Given('the next account lease hand-back takes {int} ms', function (ms) {
+  const world = this;
+  const { collection } = AccountLease;
+  const real = collection.updateOne;
+  let delayed = false;
+  collection.updateOne = function updateOne(filter, update, ...rest) {
+    const set = Array.isArray(update) && update[0] && update[0].$set;
+    if (!delayed && set && set.owner === null && set.lastEvent) {
+      delayed = true;
+      return new Promise((resolve) => {
+        const timer = setTimeout(resolve, ms);
+        world.leaseReleaseWakers = [...(world.leaseReleaseWakers || []), () => { clearTimeout(timer); resolve(); }];
+      }).then(() => real.call(this, filter, update, ...rest));
+    }
+    return real.call(this, filter, update, ...rest);
+  };
+  world.restoreLeaseUpdateOne = () => { collection.updateOne = real; };
+});
+
+// --- In process: a WebSocket client that never answers the close (step 5) -------------------------------
+
+/**
+ * Reads the server's WebSocket frames (unmasked) from `buffer`; returns their opcodes and the
+ * bytes left over (an incomplete frame).
+ * @param {Buffer} buffer
+ * @returns {{ opcodes: number[], rest: Buffer }}
+ */
+function readFrames(buffer) {
+  const opcodes = [];
+  let offset = 0;
+  for (;;) {
+    if (buffer.length - offset < 2) break;
+    const opcode = buffer[offset] & 0x0f;
+    let length = buffer[offset + 1] & 0x7f;
+    let header = 2;
+    if (length === 126) {
+      if (buffer.length - offset < 4) break;
+      length = buffer.readUInt16BE(offset + 2);
+      header = 4;
+    } else if (length === 127) {
+      if (buffer.length - offset < 10) break;
+      length = Number(buffer.readBigUInt64BE(offset + 2));
+      header = 10;
+    }
+    if (buffer.length - offset < header + length) break;
+    opcodes.push(opcode);
+    offset += header + length;
+  }
+  return { opcodes, rest: buffer.subarray(offset) };
+}
+
+// A raw TCP client that completes Socket.io's WebSocket upgrade (engine.io level, no token needed:
+// the token is checked at the Socket.io CONNECT packet, which it never sends) and then never writes
+// again: it does not answer the server's close frame, like a phone that went silent. ws would wait
+// 30 s for its answer.
+Given('a WebSocket client that never answers the close frame is connected to instance {string}', async function (name) {
+  const port = portOf(this, name);
+  const client = { opcodes: [], closedAt: null, socket: null };
+  await new Promise((resolve, reject) => {
+    const socket = net.connect(port, LOOPBACK);
+    client.socket = socket;
+    let head = Buffer.alloc(0);
+    let upgraded = false;
+    let frames = Buffer.alloc(0);
+    socket.on('data', (chunk) => {
+      if (!upgraded) {
+        head = Buffer.concat([head, chunk]);
+        const end = head.indexOf('\r\n\r\n');
+        if (end === -1) return;
+        const status = head.subarray(0, head.indexOf('\r\n')).toString();
+        if (!/^HTTP\/1\.1 101 /.test(status)) {
+          reject(new Error(`The WebSocket upgrade was refused: ${status}`));
+          return;
+        }
+        upgraded = true;
+        chunk = head.subarray(end + 4);
+        resolve();
+      }
+      frames = Buffer.concat([frames, chunk]);
+      const { opcodes, rest } = readFrames(frames);
+      client.opcodes.push(...opcodes);
+      frames = rest;
+    });
+    socket.on('error', () => {});
+    socket.on('close', () => {
+      client.closedAt = Date.now();
+      if (!upgraded) reject(new Error('The connection closed before the WebSocket upgrade'));
+    });
+    socket.on('connect', () => {
+      socket.write([
+        'GET /socket.io/?EIO=4&transport=websocket HTTP/1.1',
+        `Host: ${LOOPBACK}:${port}`,
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        `Sec-WebSocket-Key: ${crypto.randomBytes(16).toString('base64')}`,
+        'Sec-WebSocket-Version: 13',
+        '',
+        '',
+      ].join('\r\n'));
+    });
+  });
+  // Engine.io's open packet arrives first (a text frame).
+  expect(await waitFor(() => client.opcodes.includes(1), 2000), 'the engine.io open packet should arrive').to.equal(true);
+  this.silentClient = client;
+  this.silentSockets = [...(this.silentSockets || []), client.socket];
+});
+
+Then(
+  'the silent WebSocket client should have got a close frame and still be connected {int} ms after the signal',
+  async function (ms) {
+    const record = shutdownOf(this, 'A');
+    const client = this.silentClient;
+    await sleep(Math.max(0, record.firstSignalAt + ms - Date.now()));
+    expect(client.opcodes, 'the server should have sent a close frame (opcode 8)').to.include(8);
+    expect(client.closedAt, 'the connection should still be open').to.equal(null);
+  }
+);
+
+Then(
+  'the silent WebSocket client should be disconnected between {int} and {int} ms after the signal',
+  async function (from, to) {
+    const record = shutdownOf(this, 'A');
+    const client = this.silentClient;
+    const closed = await waitFor(() => client.closedAt !== null, Math.max(0, record.firstSignalAt + to - Date.now()));
+    expect(closed, `the connection should be closed within ${to} ms of the signal`).to.equal(true);
+    expect(client.closedAt - record.firstSignalAt).to.be.at.least(from);
+  }
+);
 
 // --- In process: keep-alive connections (AC-3) ---------------------------------------------------------
 

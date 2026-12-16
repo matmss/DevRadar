@@ -98,6 +98,19 @@ describe('shutdown timings (AC-12)', () => {
     ]);
   });
 
+  it('the raised ceiling never passes setTimeout\'s maximum (said so in the warning, QA-S-2)', () => {
+    const { timings, warnings } = shutdownTimings({ SHUTDOWN_REQUEST_WAIT_MS: String(MAX_TIMER_MS) });
+    expect(timings.timeoutMs).toBe(MAX_TIMER_MS);
+    expect(warnings).toEqual([
+      `SHUTDOWN_TIMEOUT_MS=25000 (the default) is lower than the sum of the shutdown steps' bounds (${MAX_TIMER_MS + 13000}); `
+      + `using ${MAX_TIMER_MS}, the largest timer delay`,
+    ]);
+    // Already at the maximum: nothing to raise, no warning.
+    const atMax = shutdownTimings({ SHUTDOWN_REQUEST_WAIT_MS: String(MAX_TIMER_MS), SHUTDOWN_TIMEOUT_MS: String(MAX_TIMER_MS) });
+    expect(atMax.timings.timeoutMs).toBe(MAX_TIMER_MS);
+    expect(atMax.warnings).toEqual([]);
+  });
+
   it('an invalid value and a raised ceiling: two warnings', () => {
     const { timings, warnings } = shutdownTimings({
       SHUTDOWN_DRAIN_DELAY_MS: '0',

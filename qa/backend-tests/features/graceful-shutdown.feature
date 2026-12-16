@@ -142,6 +142,27 @@ Feature: Graceful shutdown on SIGTERM and SIGINT (multi-instance PR6)
     And instance "A" should have run the steps "readiness, drain delay, listener, requests (cut short), sockets, bus, context, mongodb"
     And when instance "A" exited, no account lease was held
 
+  # Step 6 waits for accountLeases.idle(): a hand-back still being written (here 500 ms late) is
+  # waited for, so the lease is stored free with its watermark before the exit. If step 6 only
+  # waited for the bus, the exit would come first and the lease would stay held (up to 15 s).
+  @multi-instance @regression @P2 @edge
+  Scenario: Step 6 waits for a lease hand-back still being written: the lease is free, with its watermark, before the exit (AC-2, rule 6)
+    Given backend instances "A" and "B" share the database
+    And instance "A" shuts down gracefully, with a drain delay of 0 ms and a request wait of 5000 ms
+    And I am signed in as "gaearon"
+    And I registered on instance "A" with techs "ReactJS", latitude "-23.5510" and longitude "-46.6330"
+    And instance "A" has written its events to the bus
+    And instance "A" has handed its account leases back
+    And the next account lease hand-back takes 500 ms
+    And the next profile write is held at the database
+    When I start updating my profile on instance "A" with techs "Go", latitude "-23.5512" and longitude "-46.6331"
+    And the held write has reached the database
+    And instance "A" receives SIGTERM
+    And the held write is released
+    Then my update should be answered 200 with techs "Go"
+    And instance "A" should exit with code 0 within 3000 ms of the signal
+    And when instance "A" exited, the lease of my account was stored free, its watermark naming instance "A"'s "dev-updated" bus event
+
   # --- AC-6, AC-7, AC-8, AC-11 ---------------------------------------------------------------------
 
   @multi-instance @regression @P1 @edge
@@ -180,6 +201,24 @@ Feature: Graceful shutdown on SIGTERM and SIGINT (multi-instance PR6)
     When I am signed in as "gaearon"
     And I register on instance "B" with techs "ReactJS", latitude "-23.5510" and longitude "-46.6330"
     Then client "mobile" should receive a "new-dev" event within 3 seconds
+
+  # A client that never answers the WebSocket close (a phone gone silent; ws would wait 30 s) is
+  # dropped when step 5's 2 s bound ends. Nothing is lost by that, so the exit code stays 0
+  # (coordinator's decision for the user, 2026-12-16; spec section 8).
+  @multi-instance @regression @P1 @edge
+  Scenario: A socket that never answers the close is dropped after 2 s, with one line, and the exit code stays 0 (AC-7, step 5)
+    Given backend instances "A" and "B" share the database
+    And instance "A" shuts down gracefully, with a drain delay of 0 ms and a request wait of 1000 ms
+    And a WebSocket client that never answers the close frame is connected to instance "A"
+    When instance "A" receives SIGTERM
+    Then the silent WebSocket client should have got a close frame and still be connected 1500 ms after the signal
+    And the silent WebSocket client should be disconnected between 1900 and 3000 ms after the signal
+    And instance "A" should exit with code 0 within 3500 ms of the signal
+    And instance "A" should have logged exactly:
+      | info | Shutting down (SIGTERM)                                                            |
+      | info | Shutdown: dropped 1 socket connection(s) still open after 2000 ms; continuing |
+      | info | Shutdown complete; exiting with code 0                                            |
+    And instance "A" should have run the steps "readiness, drain delay (skipped), listener, requests, sockets, bus, context, mongodb"
 
   @multi-instance @regression @P1 @edge
   Scenario Outline: A second signal while the shutdown waits exits at once with code 1 (AC-8: <first>, then <second>, during <where>)
