@@ -145,16 +145,27 @@ function createHealth({
     return checking;
   }
 
-  /** @returns {Promise<string | null>} the first failing check, or null when ready */
-  async function failingCheck() {
+  /** @returns {string | null} the first failing check that needs no MongoDB, or null */
+  function localFailingCheck() {
     if (draining) return CHECKS.DRAINING;
     if (!started) return CHECKS.NOT_STARTED;
     latchIfTailing();
     const { state } = bus.status();
     if (state === 'disabled') return CHECKS.BUS_DISABLED;
     if (!busLatched || state === 'stopped') return CHECKS.BUS_NOT_TAILING;
-    if (!(await mongoReachable())) return CHECKS.MONGODB_UNREACHABLE;
     return null;
+  }
+
+  /** @returns {Promise<string | null>} the first failing check, or null when ready */
+  async function failingCheck() {
+    const before = localFailingCheck();
+    if (before !== null) return before;
+    const reachable = await mongoReachable();
+    // The ping can take up to pingTimeoutMs: draining or a bus that stopped meanwhile wins over
+    // the reading taken before it (QA-H-1), so a probe never answers or logs from a stale state.
+    const after = localFailingCheck();
+    if (after !== null) return after;
+    return reachable ? null : CHECKS.MONGODB_UNREACHABLE;
   }
 
   /** @param {string | null} check */
