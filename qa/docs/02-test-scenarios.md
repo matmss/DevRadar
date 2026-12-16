@@ -806,7 +806,7 @@ Automated in `qa/backend-tests/features/graceful-shutdown.feature` (`@graceful-s
 `@regression`; the in-process scenarios `@multi-instance`, the child-process ones
 `@backend-process`; `@smoke` on AC-10; `@edge` on AC-3, AC-5, AC-6, AC-8, the silent socket and the slow lease
 hand-back), QA's `graceful-shutdown-review.feature` (`@graceful-shutdown-review`),
-`qa/backend-tests/unit/shutdown.test.js`, `unit/shutdownConfig.test.js`, QA's `unit/shutdownReview.test.js`
+`qa/backend-tests/unit/shutdown.test.js`, `unit/shutdownConfig.test.js`, QA's `unit/shutdownReview.test.js` and `unit/shutdownRecheck.test.js` (QA-S-5)
 and the `idle()` tests of `unit/accountLeases.test.js`, spec `dev/docs/09-graceful-shutdown-spec.md` AC-1 to AC-13. The
 signal scenario of `startup-retry.feature` now expects exit code 0 (spec 09 rule 8).
 
