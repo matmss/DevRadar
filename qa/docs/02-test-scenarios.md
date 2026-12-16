@@ -758,6 +758,39 @@ Feature: QA review of the startup MongoDB retry: real transient errors are retri
   Scenario: A misformatted mongodb+srv:// host name is a malformed URI: one line and exit 1, not retried forever (QA-F5-3)
 ```
 
+## Feature: Liveness and readiness endpoints for load balancers (Backend) — covers NFR-9, NFR-5, F-1
+
+Automated in `qa/backend-tests/features/health.feature` (`@health`; `@smoke` for AC-1, AC-2 and
+AC-13, `@edge` for AC-5, AC-6, AC-7 and AC-9's 404 outline, all `@regression`; AC-12 also
+`@multi-instance`) and `qa/backend-tests/unit/health.test.js`, spec
+`dev/docs/08-health-endpoint-spec.md` AC-1 to AC-13. Two more steps in `startup-retry.feature`
+check the routes on the real `index.js` (200 once listening; `/readyz` 503 against a MongoDB with
+access control and no credentials).
+
+```gherkin
+Feature: Liveness and readiness endpoints for load balancers (multi-instance PR5)
+  Scenario: Liveness answers 200 with no credentials, even while the MongoDB check fails (AC-1)
+  Scenario: A started instance with a tailing bus and a reachable MongoDB is ready (AC-2)
+  Scenario: An instance is not ready before it listens, and ready once its bus tails (AC-3)
+  Scenario: A disabled bus (dev_events exists uncapped) makes the instance not ready (AC-4, decision 2)
+  Scenario: A stopped bus makes the instance not ready (AC-4)
+  Scenario: Re-opening a dead bus cursor does not flip readiness (start-up latch, AC-4)
+  Scenario Outline: A failing MongoDB check makes readiness 503 within about 1 s plus the cache window, and it recovers without a restart (AC-5)
+    (connection not open, ping failing, ping slower than 1 s, ping hanging)
+  Scenario: A real MongoDB server that stops makes readiness 503, and its return makes it 200 again (AC-5)
+  Scenario: A real MongoDB server that stops answering makes readiness 503 after the 1 s ping timeout (AC-5)
+  Scenario: Concurrent probes share one ping, and probes within 2 s of its result send none (AC-6)
+  Scenario: Every cause answers the same 503 bytes, and no answer reveals anything about the deployment (AC-7)
+  Scenario: Exhausted rate limiters leave both routes alone (AC-8)
+  Scenario Outline: Other methods and paths get the JSON 404, not a health answer (AC-9)
+    (POST /healthz, POST /readyz, PUT /readyz, DELETE /healthz, GET /health, GET /ready)
+  Scenario: HEAD mirrors GET's status with no body (AC-9)
+  Scenario: Draining makes readiness 503 for good while liveness stays 200 and requests are still served (AC-10)
+  Scenario: One warn line when readiness is lost, one line when it returns, none per probe (AC-11)
+  Scenario: Each instance answers from its own context (AC-12)
+  Scenario: The health routes are the only new public routes; every dev-facing surface still needs a token (AC-13)
+```
+
 ## Cross-cutting / Integration Scenarios — covers FR-4, NFR-3
 
 ```gherkin
@@ -785,3 +818,4 @@ Feature: End-to-end real-time propagation across layers
 | Explore GitHub sign-in failure modes (rate limit, consent denied, renamed account between sign-in and registration, stale sign-in profile) | Backend + Web | 30 min |
 | Explore profile update/delete (auth slice 5): two tabs or devices editing and deleting the same profile, updating with an old token whose sign-in profile is stale, moving a profile out of a watcher's region (stale marker until the next search), and markers on a real device after `dev-updated`/`dev-deleted` | Web + Mobile + Backend | 45 min |
 | Explore renamed GitHub logins (auth slice 6, Q10) with two real GitHub test accounts: rename A away, give its login to B, then B signs in (A's profile displaced, nothing of A's reachable, B can register), A signs in under the new login (A's login back); swaps and cycles of logins between three accounts; old tokens on another device during and after the rename; a legacy profile claimed from two browsers at once, and how the mobile map shows a renamed dev | Web + Mobile + Backend | 45 min |
+| Explore the health endpoints (multi-instance PR5) behind a real load balancer or orchestrator: two instances, poll `/readyz` while stopping, pausing (`kill -STOP`) and restarting MongoDB, dropping `dev_events` and re-creating it uncapped, and flooding the probes; watch which instance leaves and rejoins the pool, how fast, the `Readiness:` log lines, and that no probe answer reveals anything about the deployment | Backend | 45 min |

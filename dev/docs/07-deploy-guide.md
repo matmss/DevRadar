@@ -11,9 +11,10 @@ here is in [`00-architecture.md`](00-architecture.md) ("Live push bus", "Account
 "Authentication"). This guide links to it and does not repeat it. The scope and acceptance
 criteria of this guide are in [`06-deploy-guide-spec.md`](06-deploy-guide-spec.md).
 
-**What it describes.** This is the code as of PR4 (December 2026). There is **no health endpoint
-and no graceful shutdown yet**. Both are planned (section 14), and this guide will change when
-they land. Anything it could not check is listed in section 15, "Not verified".
+**What it describes.** This is the code as of PR5 (December 2026). It has liveness and
+readiness endpoints, `GET /healthz` and `GET /readyz` (section 9). There is **no graceful
+shutdown yet**. It is planned (section 14), and this guide will change when it lands. Anything
+the guide could not check is listed in section 15, "Not verified".
 
 ## Contents
 
@@ -76,17 +77,20 @@ they land. Anything it could not check is listed in section 15, "Not verified".
       letter case. Merge them with `node scripts/legacy-devs.js` (runbook in
       `00-architecture.md`), then restart.
     - A failed TTL index build only means expired documents are not removed.
-  - The index builds are not awaited. On the very first start against an empty database, the
-    server can take requests for a moment before the unique indexes exist (`models/Dev.js`).
+  - The index builds are not awaited, and readiness does not wait for them either (section 9).
+    On the very first start against an empty database, the server can take requests for a moment
+    before the unique indexes exist (`models/Dev.js`).
 - **`dev_events` must be capped:**
   - **A `dev_events` that is not capped and holds other documents:** that instance logs an
-    error and runs **local-only**. Its pushes reach only its own sockets. Fix: drop the
+    error and runs **local-only**. Its pushes reach only its own sockets, and `GET /readyz`
+    answers 503 (section 9). Fix: drop the
     collection (it only ever holds live events) or `convertToCapped`, then restart.
   - **One that is not capped but holds only bus documents:** an insert re-created it after a
     drop. It is dropped and created capped again automatically, with one warning.
 - **Database user rights.** Besides find, insert, update and delete (including
   `findOneAndUpdate` and `findOneAndDelete`), the code calls `createIndex`, `createCollection`
-  (the capped `dev_events`), `listCollections` and `dropCollection` (the re-create case above).
+  (the capped `dev_events`), `listCollections` and `dropCollection` (the re-create case above),
+  plus the `ping` command for readiness (section 9), which needs no privilege.
   MongoDB's built-in `readWrite` role on the database is documented to include all of these.
   The tests run without access control, so a least-privilege user is **not verified**
   (section 15).
@@ -267,8 +271,11 @@ server {
   reads the client IP from that last entry, so a value the client put in the header is ignored.
 - JSON request bodies are limited to 100 kb by the backend. nginx's default
   `client_max_body_size` (1 MB) is above that.
-- The upstream has no health check. nginx's passive failover only notices refused connections
-  and errors. Section 9 explains what is missing.
+- This upstream block has no active health check: nginx open source only fails over
+  passively, on refused connections, errors and timeouts (`max_fails`/`fail_timeout`), so an
+  instance that answers HTTP but has lost MongoDB keeps getting requests. For that you need a
+  load balancer that polls `GET /readyz` (section 9), for example nginx Plus's `health_check`
+  or the orchestrator's readiness probe.
 
 ## 6. Hosting the web client
 
@@ -380,8 +387,10 @@ guide claims nothing beyond the behaviours above.
   credentials in `MONGO_URI`, the connection succeeds (the handshake needs no authentication),
   the instance listens, and then the index builds log `Could not build ... requires
   authentication` lines, the bus logs `Live event bus: tailing failed, re-opening (MongoServerError
-  Unauthorized)` repeatedly, and every MongoDB route answers 500 `internal_error`. The
-  rolling-deploy check `GET /auth/me` (section 10, check 6: 401 expected) catches it.
+  Unauthorized)` repeatedly, and every MongoDB route answers 500 `internal_error`. `GET /readyz`
+  answers 503 then: the ping needs no authentication, but the bus never inserts its start marker,
+  so it never tails (`qa/backend-tests/features/startup-retry.feature`). The rolling-deploy checks
+  of section 10 catch it.
 - **The first MongoDB connection is retried** when the error is transient: MongoDB unreachable,
   a server selection timeout, a network error (also MongoDB going away during the handshake), or
   a DNS lookup with no usable answer: a host that does not resolve (`ENOTFOUND`, `EAI_AGAIN`), or
@@ -424,20 +433,92 @@ guide claims nothing beyond the behaviours above.
 - If MongoDB was reachable at start and goes away later, the process keeps running and the
   driver reconnects by itself (section 11): no retry lines then.
 
-**There is no health or readiness endpoint.** `routes.js` has only the API routes and `/auth/*`,
-and every other path answers the JSON 404. Until PR5 (section 14), these checks exist. **None of
-them is a real readiness check:**
+**Health endpoints** (multi-instance PR5, spec
+[`08-health-endpoint-spec.md`](08-health-endpoint-spec.md); architecture "Health"). Two public
+routes: no token, no CORS requirement (a probe sends no `Origin`), **no rate limiter**, and
+`Cache-Control: no-store` on every answer. `HEAD` answers the same status with no body. Any other
+method or path is the JSON 404.
 
-| Request (no token) | Answer | What it shows | What it does not show |
-|---|---|---|---|
-| `GET /devs` | 401 `token_missing` (JSON) | The process is up and Express answers, so its first MongoDB connection succeeded (it listens only then) | Whether MongoDB answers now, or the bus |
-| `GET /auth/me` | 401 `token_missing` | Its rate limiter has just made a MongoDB round trip, so MongoDB answered | Bus state. It also counts against the session rate limit of the caller's IP (600 per 15 min by default), and a 429 there also means MongoDB answered. 500 `internal_error` means MongoDB is failing. |
-| `GET /auth/github` (no query) | In production: 400 `redirect_invalid`. Outside production without GitHub credentials: 503 `not_configured`. | Its sign-in rate limiter runs first, so any of these answers also shows MongoDB answered. 503 means the credentials are missing (production refuses to start without them). | Bus state. Each call uses 1 of the 60 sign-in requests per IP per 15 minutes (`AUTH_RATE_LIMIT_MAX`), so it can lock that IP out of signing in. |
+| Route | Answers | Use it for |
+|---|---|---|
+| `GET /healthz` (liveness) | 200 `{"status":"ok"}` whenever the process answers HTTP. It never looks at MongoDB, the bus or draining. | Restarting a hung process. A MongoDB outage never makes it fail, so it does not get every instance restarted at once. |
+| `GET /readyz` (readiness) | 200 `{"status":"ok"}`, or 503 `{"error":"service is not ready","code":"not_ready","details":[]}` | Taking the instance in and out of the load balancer's pool |
 
-Use `GET /auth/me` for a manual check after starting an instance, called on the instance's own
-address. It is a poor load-balancer probe: every call writes a rate-limit counter. To check the
-bus, look for the absence of the bus lines of section 12, especially `Live event bus disabled`
-and `tailing stopped`.
+`GET /readyz` is 200 only if all of these hold, checked in this order:
+
+1. The instance is not draining. Nothing turns this on yet: it is the switch graceful shutdown
+   (PR6) will use. Once on, it stays on until the process ends.
+2. It has started: the server listens and the push bus was started.
+3. The push bus has reached `tailing` since start, and is neither `disabled` (a `dev_events` that
+   is not capped, section 1: this instance would push to its own sockets only) nor `stopped`.
+   After that first `tailing`, the bus's short cursor re-opens (100 ms to 5 s backoff) do not
+   make the instance unready.
+4. MongoDB answers: the connection is open and a `ping` on it answered within **1 s**. One ping
+   at a time per instance (a ping still unanswered after its 1 s is waited for by the next
+   checks, never sent again), and its result is reused for **2 s**. So `/readyz` turns 503
+   within about 1 s plus those 2 s after MongoDB stops answering (at once when the driver
+   already reports the connection closed), and comes back to 200 by itself, with no restart,
+   once the driver is connected again and a ping answers (plus up to 2 s of the cached failure).
+   A single call answers within about 1 s. However often it is polled, it sends MongoDB at most
+   one ping per 2 s.
+
+**The answer never says why.** The 503 body is the same for every cause, and no answer carries
+a version, uptime, host name, id or collection name. The cause is in the log, one line per
+change (section 12):
+`Readiness: not ready (<check>), GET /readyz answers 503` (warn), where `<check>` is `draining`,
+`not_started`, `bus_disabled`, `bus_not_tailing` or `mongodb_unreachable`, and
+`Readiness: ready, GET /readyz answers 200` when it becomes ready, the first time included.
+Readiness is worked out when `/readyz` is called, so these lines appear only on an instance that
+is being probed. A probe itself logs nothing.
+
+**What readiness does not cover:**
+
+- The startup index builds (section 1). An instance is ready before they finish (user decision
+  of 2026-12-16).
+- Whether the configured MongoDB user may read and write: the `ping` needs no authentication. A
+  user without rights still shows up, through the bus (step 3 never happens), and then the 500s
+  of section 11.
+- GitHub, and whether the other instances receive this one's events.
+
+**Startup.** Nothing listens until the first MongoDB connection succeeds (above), so before
+that neither route answers: the connection is refused. An orchestrator's liveness probe must
+allow for that wait, which has no upper bound while MongoDB is down (for example a Kubernetes
+`startupProbe` on `/healthz`, or a long initial delay), or it restarts an instance that is only
+waiting for MongoDB. A readiness probe needs no such allowance: refused is "not ready".
+
+**Sample probe settings (illustrative, not tested).** Use the instance's own address, not the
+public one. These values are a starting point, not a recommendation measured on a deployment.
+
+nginx Plus active check. nginx open source has no `health_check` and never calls `/readyz`: its
+`proxy_next_upstream` (section 5) only moves a request to another instance after an error or a
+timeout of that request, so an instance whose `/readyz` is 503 keeps getting requests there.
+
+```nginx
+# nginx Plus only. The upstream block of section 5 also needs a shared memory zone:
+#     upstream devradar_api { zone devradar_api 64k; server ...; }
+# Then, inside its "location /" block:
+health_check uri=/readyz interval=3s fails=2 passes=2;
+```
+
+Kubernetes (each pod is one instance; `PORT` 3333):
+
+```yaml
+startupProbe:            # covers the wait for the first MongoDB connection
+  httpGet: { path: /healthz, port: 3333 }
+  periodSeconds: 5
+  failureThreshold: 120  # 10 minutes; pick what your MongoDB start can take
+livenessProbe:
+  httpGet: { path: /healthz, port: 3333 }
+  periodSeconds: 10
+  failureThreshold: 3
+readinessProbe:
+  httpGet: { path: /readyz, port: 3333 }
+  periodSeconds: 3
+  failureThreshold: 2
+```
+
+Without an active check, a manual one after starting an instance is `GET /readyz` on its own
+address (200 expected).
 
 ## 10. Shutdown and rolling deploys
 
@@ -483,7 +564,9 @@ their leases" (architecture "Account leases", "Lifecycle").
 1. **Check the release** for changes to shared document shapes (see "Mixed versions" below). If
    there are any, do not roll it.
 2. **Remove the instance from the proxy pool**, so it gets no new requests. Its open WebSockets
-   stay until it stops.
+   stay until it stops. Nothing makes `/readyz` fail on purpose yet (the draining switch is for
+   PR6), so with a load balancer that polls it, take the instance out by the load balancer's own
+   means.
 3. **Drain.** Wait until the proxy shows no HTTP requests in flight to it, then a few more
    seconds. After its last write, a lease is released once that write's bus events are written
    (at most 2 s). This wait comes from the code and was not measured (section 15).
@@ -494,12 +577,16 @@ their leases" (architecture "Account leases", "Lifecycle").
      MongoDB connection succeeded (section 9). `MongoDB connection attempt <n> failed (...)` warn
      lines mean it is not connected yet (its port is closed): do not add it back while they go
      on. `MongoDB connection failed, not retrying (...)` means it exited: fix the configuration;
-   - `GET /auth/me` without a token, sent to the instance's own address, answers 401 (MongoDB
-     answered). A 500 `internal_error` here although `Server listening` was printed means
-     connected but not authorized, typically credentials missing from `MONGO_URI` (section 9);
+   - **wait for `GET /readyz` on the instance's own address to answer 200** (section 9). While
+     it answers 503, the `Readiness: not ready (<check>)` line, if any, and the bus lines say
+     why. It stays 503 when connected but not authorized (credentials missing from `MONGO_URI`);
+   - `GET /auth/me` without a token, on the same address, answers 401 (MongoDB answered for a
+     real request, a rate-limit write). A 500 `internal_error` here although `/readyz` answers
+     200 means MongoDB writes are failing: check the user's rights (section 1);
    - none of these lines appeared: `Could not build ...`, `Live event bus disabled`,
      `Live event bus: tailing stopped`, `Invalid auth configuration`.
-7. **Add it back to the pool.**
+7. **Add it back to the pool** (a load balancer that polls `/readyz` does this by itself once
+   it answers 200).
 8. Repeat for the next instance.
 
 **Mixed versions during the roll (not verified).** While old and new instances run together,
@@ -545,7 +632,12 @@ server) is **not verified** (section 15).
 - **Only answers that need no MongoDB keep working:** the 401s for requests without a valid
   token on routes that check the token first (every `/devs` route and `GET /search`; not
   `GET /auth/me`, whose rate limiter runs first), the JSON 404 for unknown paths, malformed-body
-  400s, and Socket.io handshakes.
+  400s, Socket.io handshakes, and the health routes: `GET /healthz` stays 200 and `GET /readyz`
+  answers 503 `not_ready` (never 500) within about 1 s plus its 2 s cache, so a load balancer
+  that polls it takes the instance out of the pool (section 9). With every instance on the same
+  MongoDB, that is every instance at once: the load balancer then has no ready instance, and
+  what it does depends on it (some answer with their own error, some send traffic to every
+  instance anyway). Either way clients cannot use the service until MongoDB is back.
 - **One exception:** a failure at the GitHub callback *after* the `state` was spent still sends
   the browser back to the client with `error=sign_in_failed&reason=sign_in_unavailable`.
 - A MongoDB error while taking an account lease is 500 `internal_error`. A lease held elsewhere
@@ -563,7 +655,8 @@ server) is **not verified** (section 15).
 - Socket handshakes need no MongoDB, so clients stay connected, but no writes, and so no pushes,
   succeed.
 
-**Recovery needs no restart.** Once the driver reconnects, requests succeed again. The bus re-opens from its resume point minus 5 s.
+**Recovery needs no restart.** Once the driver reconnects, requests succeed again and
+`GET /readyz` answers 200 again (after at most 2 s of its cached failure). The bus re-opens from its resume point minus 5 s.
 If it fell further behind than the capped collection holds, it logs "capped position lost" and
 continues from a new marker (the latest point). Leases that expired during the outage can be
 taken again. A write whose lease was lost logs a warning and finishes (section 13).
@@ -593,11 +686,27 @@ vary.
 | error | `Could not build the auth_one_time / rate_limits / account_leases TTL indexes: <driver message>` | Expired documents are not cleaned up | Check DB rights. Correctness is not affected. |
 | error | `ValidationError` from express-rate-limit with `ERR_ERL_UNEXPECTED_X_FORWARDED_FOR` or `ERR_ERL_PERMISSIVE_TRUST_PROXY` | `TRUST_PROXY` unset behind a proxy (and a request with `X-Forwarded-For`), or `true` | Section 4. Logged by the library once per limiter, at its first request, and only by the sign-in and session limiters (the profile limiter keys on the account). Seen in a run with 8.7.5 (QA, 2026-12-15). |
 
+**Readiness** (`services/health.js`). One line per change, only while `/readyz` is being
+called; no id, URI or error message.
+
+| Level | Text | Meaning | Action |
+|---|---|---|---|
+| info | `Readiness: ready, GET /readyz answers 200` | The instance became ready (the first time, or again) | None |
+| warn | `Readiness: not ready (draining), GET /readyz answers 503` | `beginDraining()` was called (PR6) | None: it is leaving the pool |
+| warn | `Readiness: not ready (not_started), GET /readyz answers 503` | Not listening yet, or built without a server (not seen on a deployed instance, which listens before it can answer) | None |
+| warn | `Readiness: not ready (bus_disabled), GET /readyz answers 503` | `dev_events` is not capped (the `Live event bus disabled` error line says more) | Fix `dev_events` (section 1), then restart |
+| warn | `Readiness: not ready (bus_not_tailing), GET /readyz answers 503` | The bus has stopped (`tailing stopped`, or the instance is closing) | Look for bus lines; restart if `tailing stopped` |
+| warn | `Readiness: not ready (mongodb_unreachable), GET /readyz answers 503` | The MongoDB connection is closed, or a ping failed or took more than 1 s | Check MongoDB (section 11) |
+
+Only a ready instance that stops being ready logs the warn line. An instance that was never
+ready logs nothing until it becomes ready: then look at the other lines (a bus that never tails
+logs `Live event bus: tailing failed, re-opening (...)`).
+
 **Live push bus** (`services/devEventBus.js`, `services/devEvents.js`)
 
 | Level | Text | Meaning | Action |
 |---|---|---|---|
-| error | `Live event bus disabled: the MongoDB collection "dev_events" exists but is not capped. ...` | This instance is local-only | Drop or `convertToCapped` `dev_events`, then restart |
+| error | `Live event bus disabled: the MongoDB collection "dev_events" exists but is not capped. ...` | This instance is local-only; `/readyz` answers 503 (`bus_disabled`) | Drop or `convertToCapped` `dev_events`, then restart |
 | warn | `Live event bus: the bus collection was created uncapped by a write after a drop; creating it capped again` | Self-repair | None |
 | warn | `Live event bus: the tailing cursor ended, re-opening` | Cursor ended (e.g. the collection was dropped) | None, unless it repeats |
 | warn | `Live event bus: tailing failed, re-opening (<error name and code>)` | MongoDB error while tailing | Repeating: check MongoDB |
@@ -607,7 +716,7 @@ vary.
 | warn | `Live event bus: skipped an event document dated ahead of the server clock (written before MongoDB restarted with an earlier clock, or by hand)` (rate limited the same way) | See section 8 | Check NTP |
 | warn | `Live event bus: could not publish <N> event(s); other instances miss them until their clients search again (<error>)` | A bus insert failed | Check MongoDB |
 | warn | `Live event bus: dropped <N> unpublished event(s), MongoDB is not keeping up` | More than 1000 events queued | Check MongoDB |
-| error | `Live event bus: tailing stopped (<error>)` | Last resort: this instance receives **no more remote pushes** until restarted | Restart the instance |
+| error | `Live event bus: tailing stopped (<error>)` | Last resort: this instance receives **no more remote pushes** until restarted; `/readyz` answers 503 (`bus_not_tailing`) | Restart the instance |
 | warn | `Live events: could not push a deferred <event> event (<error name>)` | A fenced local push failed | Investigate if it repeats |
 | warn | `Live event bus: could not encode a <event> event (<error name>)` | Event not published to the bus | Investigate |
 
@@ -666,8 +775,9 @@ message.
 Shared-store errors are reduced to the operation, error class and code
 (`utils/sharedStateError.js`).
 
-**Missing signals:** no metrics endpoint, no structured or JSON logs, no request log, no health
-endpoint (F-1 and F-3, section 14).
+**Missing signals:** no metrics endpoint, no structured or JSON logs, no request log (F-3,
+section 14). The health endpoints of section 9 say whether an instance is ready, not why: the
+cause is only in the `Readiness:` lines.
 
 ## 13. Limits and residual risks
 
@@ -705,8 +815,8 @@ Short versions. The architecture sections have the reasoning.
 
 | Id | Gap | Plan |
 |---|---|---|
-| F-1 | No health or readiness endpoint: a load balancer cannot check MongoDB or the bus | **PR5**: [`08-health-endpoint-spec.md`](08-health-endpoint-spec.md) (proposed) |
-| F-2 | No graceful shutdown on `SIGTERM`/`SIGINT`: a stop costs up to 15 s of `profile_busy` for accounts mid-write, and drops queued events | **PR6**: [`09-graceful-shutdown-spec.md`](09-graceful-shutdown-spec.md) (proposed, depends on PR5) |
+| F-1 | No health or readiness endpoint: a load balancer could not check MongoDB or the bus | **Done** (PR5): [`08-health-endpoint-spec.md`](08-health-endpoint-spec.md). `GET /healthz` and `GET /readyz`, public and not rate limited (section 9) |
+| F-2 | No graceful shutdown on `SIGTERM`/`SIGINT`: a stop costs up to 15 s of `profile_busy` for accounts mid-write, and drops queued events | **PR6**: [`09-graceful-shutdown-spec.md`](09-graceful-shutdown-spec.md) (proposed; its readiness input, `context.beginDraining()`, shipped with PR5) |
 | F-3 | No metrics and no structured logs | Not planned yet |
 | F-4 | Old polling mobile builds need one instance or sticky sessions | Decide whether to drop polling once those builds age out |
 | F-5 | A failed first MongoDB connection crashed the process instead of retrying | **Done**: [`10-startup-mongo-retry-spec.md`](10-startup-mongo-retry-spec.md). Transient errors are retried without limit, fatal ones exit 1 with one line, and the port opens only once connected (section 9) |
@@ -788,6 +898,20 @@ Each item says what was checked and what was not.
     orchestrator or supervisor (liveness probes against a closed port, restart policies), and
     transient `MongoServerError` codes at connect (for example `ShutdownInProgress`, which count
     as fatal).
+- **The health endpoints (section 9, F-1).**
+  - Checked (`qa/backend-tests/features/health.feature`, in-process instances on 127.0.0.1,
+    and `unit/health.test.js`): every acceptance criterion of the spec, with the MongoDB check
+    failed through a test seam (connection closed, ping failing, slower than 1 s, or hanging);
+    against a MongoMemoryServer of the scenario's own, stopped then restarted (503 within 4 s,
+    200 again with no restart) and paused with `SIGSTOP` (503 after the 1 s timeout, 200 again
+    after `SIGCONT`); the real bus disabled, stopped and re-opening a killed cursor; and, with the
+    real `index.js` as a child process (`startup-retry.feature`), `/healthz` and `/readyz`
+    answering 200 once it listens, and `/readyz` 503 against a MongoDB with access control and no
+    credentials.
+  - Not checked: a real load balancer or orchestrator polling them (the nginx Plus and
+    Kubernetes samples were not run), separate processes or hosts, MongoDB failures other than a
+    stopped or paused mongod (a network partition, a replica set failover), and how long the
+    driver takes to report a dead connection on a real network.
 - **The drain wait in section 10.** It is derived from the code (a lease is released at most 2 s
   after its write's events were published), not measured.
 - **Mixed versions during a rolling deploy** (section 10).

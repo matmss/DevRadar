@@ -9,7 +9,7 @@ owner. This is the source of truth for DEV and QA on this feature; how it is bui
 
 | # | Decision |
 |---|---|
-| Q1 | **Everything that shows devs requires sign-in**: `GET /devs`, `GET /search` and the Socket.io subscription. No anonymous browsing. Only auth endpoints (and a health check, if added) are public. |
+| Q1 | **Everything that shows devs requires sign-in**: `GET /devs`, `GET /search` and the Socket.io subscription. No anonymous browsing. Only auth endpoints (and a health check, if added) are public. *(Health checks added in multi-instance PR5: `GET /healthz` and `GET /readyz`, access matrix below.)* |
 | Q2 | **Mobile sign-in ships in the same release as gated reads** (otherwise the map breaks). |
 | Q3 | **Session = signed token valid 7 days, no refresh token.** After expiry the user signs in again. |
 | Q4 | **Profile updates are broadcast live** as a new `dev-updated` Socket.io event to nearby, tech-matching subscribers (same `isNearby` + techs rule as `new-dev`, evaluated against the *new* location/techs). Mobile updates/moves the marker. |
@@ -25,6 +25,8 @@ owner. This is the source of truth for DEV and QA on this feature; how it is bui
 | Surface | Auth |
 |---|---|
 | `GET /auth/github`, `GET /auth/github/callback`, token exchange endpoint | Public (rate limited) |
+| `GET /healthz` (liveness, multi-instance PR5, `08-health-endpoint-spec.md`) | Public, not rate limited; fixed body, no data |
+| `GET /readyz` (readiness, PR5) | Public, not rate limited; fixed body, no data |
 | `POST /devs` | Required, identity (GitHub id and login) from token |
 | `PUT /devs/me`, `DELETE /devs/me` (new) | Required |
 | `GET /devs`, `GET /search` | Required |

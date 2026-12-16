@@ -50,7 +50,9 @@ Three layers, one shared backend:
   `$$NOW` (update pipelines, an expression projection): a standalone mongod 4.4+ is enough, no
   replica set or transactions. See Authentication, "Shared sign-in state and rate limits".
 - **Routes** (`backend/src/routes.js`). Everything that shows or changes devs needs a session
-  token (see Authentication); only `/auth/*` is public.
+  token (see Authentication); only `/auth/*`, `/healthz` and `/readyz` are public.
+  - `GET /healthz`, `GET /readyz` — liveness and readiness for load balancers (public, no rate
+    limiter; see "Health" below)
   - `GET /devs` — list all devs (`DevController.index`, session token required)
   - `POST /devs` — register the signed-in dev (session token required, see
     Authentication); on first registration creates the dev from the profile
@@ -303,8 +305,10 @@ Three layers, one shared backend:
     refuses new acquisitions with `ProfileBusyError` (a client retries, e.g. on another instance).
     No timer of the lease module outlives `close()` (`qa/backend-tests/unit/accountLeasesClose.test.js`).
     A task still running at `close()` loses its lease early and finishes without it (accepted for
-    now, QA). **A future graceful shutdown** should stop taking requests first and wait (bounded)
-    for running tasks, and only then release their leases. What a stop costs today, and the
+    now, QA). **A future graceful shutdown** (PR6, `09-graceful-shutdown-spec.md`) should first
+    call `context.beginDraining()` (PR5, "Health" below: `/readyz` answers 503, so a load balancer
+    stops routing), then stop taking requests and wait (bounded) for running tasks, and only then
+    release their leases. What a stop costs today, and the
     rolling-deploy procedure: [`07-deploy-guide.md`](07-deploy-guide.md) section 10.
   - **Tests:** lease times are options (`createServer({ accountLeases: { leaseMs, renewMs,
     acquireTimeoutMs, signInAcquireTimeoutMs, maxHoldMs, publishWaitMs, watermarkWaitMs, handoffMs,
@@ -312,6 +316,46 @@ Three layers, one shared backend:
     `mi-pr3-review.feature`, the queue scenario of `multi-instance.feature`,
     `qa/backend-tests/unit/accountLeases.test.js`. `status()` lists the leases held (running or
     parked) and the parked ones.
+- **Health** (multi-instance PR5, `backend/src/services/health.js`,
+  `controllers/HealthController.js`, spec [`08-health-endpoint-spec.md`](08-health-endpoint-spec.md),
+  user decisions of 2026-12-16). Two public `GET` routes (Express answers `HEAD` with them: same
+  status, no body), registered in `routes.js` before the token-protected ones, behind **no rate
+  limiter** (the MongoDB-backed limiters fail closed with 500 when MongoDB is down, which must be
+  readiness's 503) and with `Cache-Control: no-store`:
+  - `GET /healthz` (liveness): 200 `{ "status": "ok" }` whenever the event loop answers. It never
+    looks at MongoDB, the bus or draining, so a MongoDB outage does not get every instance restarted.
+  - `GET /readyz` (readiness): 200 `{ "status": "ok" }` only if every check passes, checked in this
+    order; else 503 `{ "error": "service is not ready", "code": "not_ready", "details": [] }`, the
+    same bytes for every cause, no `Retry-After`:
+    1. `draining`: `context.beginDraining()` was called (one-way, idempotent; nothing calls it yet,
+       graceful shutdown PR6 will);
+    2. `not_started`: `context.start()` has not run, i.e. the server is not listening yet
+       (`createServer` starts it on `listening`), or the app was built with `createApp()` alone;
+    3. `bus_disabled`: the push bus is `disabled` (`dev_events` exists uncapped: local pushes only,
+       a misconfiguration; user decision 2);
+    4. `bus_not_tailing`: the bus has not reached `tailing` since start, or is `stopped`. A
+       start-up latch: once it has tailed (set when `bus.ready()` resolves in `tailing`, or when a
+       probe sees `tailing`), its cursor re-opens (backoff 100 ms to 5 s) never flip readiness;
+    5. `mongodb_unreachable`: the connection's `readyState` is not 1, or the MongoDB ping failed:
+       one `admin().ping()` on the existing mongoose connection, bounded at **1 s** by a timer (a
+       timeout is a failure), **single flight** (concurrent probes share one ping; a ping still
+       unanswered after its 1 s is reused by later checks, never doubled, so at most one is in
+       flight), its result **cached 2 s**. The driver's own timeouts are left as configured (a
+       ping sent to a paused mongod failed only after about 90 s, even with the driver's
+       `timeoutMS: 1000`, measured once; the timer answers after 1 s). The answer comes back
+       to 200 by itself once a ping succeeds (no restart).
+  - The startup index builds are not part of readiness (user decision 3). Since `index.js` listens
+    only after the first MongoDB connection, neither route answers before it (the port is closed).
+  - **Logging:** readiness is evaluated when probed; probes log nothing, a change logs one line:
+    `Readiness: not ready (<check>), GET /readyz answers 503` (warn, the first failing check) when a
+    ready instance stops being ready, `Readiness: ready, GET /readyz answers 200` (log) when it
+    becomes ready, the first time included. No id, URI or error message.
+  - **Per instance:** the state lives in the server context (`context.health`), so two instances
+    in one process answer each from their own. The checks are injectable through the `health`
+    option of `createServerContext`/`createServer` (`connection`, `ping`, `pingTimeoutMs`,
+    `cacheMs`, `now`; tests only): `qa/backend-tests/features/health.feature`,
+    `qa/backend-tests/unit/health.test.js`. How a load balancer or orchestrator uses them:
+    [`07-deploy-guide.md`](07-deploy-guide.md) section 9.
 - **External dependency:** GitHub is only called during sign-in (OAuth token
   exchange, then `GET https://api.github.com/user` with the user's access
   token). Registration makes no GitHub call, so the unauthenticated 60 req/hr
@@ -348,8 +392,11 @@ Three layers, one shared backend:
   `connections`, `websocket.js` `createRealtime`), the announcer (`services/devEvents.js`), the
   OAuth `state` and one-time code stores, the three rate limiters, the per-account write queue
   `writesByAccount` and the `devOwnership` operations bound to it (`createDevOwnership`:
-  `inAccountOrder`, `inLoginOrder`, displacements, the sign-in login refresh). Routes and
-  controllers are built over it. `createServer()` returns `{ app, server, context }`.
+  `inAccountOrder`, `inLoginOrder`, displacements, the sign-in login refresh), and the readiness
+  state (`health`, PR5: started, draining, the bus latch and the cached MongoDB ping; "Health"
+  above), with `context.beginDraining()`, the one-way switch that makes `/readyz` 503 for graceful
+  shutdown (PR6). Routes and controllers are built over it. `createServer()` returns
+  `{ app, server, context }`.
   Multi-instance phases: PR0 (this split, no behaviour change); PR1 (done) keeps the one-time
   stores' and the rate limiters' data in MongoDB (the context's objects are per instance, their
   data is shared); PR2 adds a cross-instance push bus (each instance still matches its own
@@ -431,7 +478,8 @@ Three layers, one shared backend:
 ## Authentication
 
 GitHub sign-in, per `dev/docs/03-auth-spec.md` (delivered; BUG-006 closed). Everything that
-shows or changes devs needs a session token; only `/auth/*` is public. A user is a **GitHub
+shows or changes devs needs a session token; only `/auth/*` is public, plus the health routes
+`/healthz` and `/readyz` (Backend, "Health"). A user is a **GitHub
 account, identified by its numeric id** (GitHub `GET /user` `id`, auth spec Q10), never by its
 login: logins can be renamed and later registered by someone else. The login is display data,
 refreshed from GitHub at every sign-in, and is how a legacy profile (created before sign-in
