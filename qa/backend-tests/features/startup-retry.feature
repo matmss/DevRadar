@@ -86,13 +86,16 @@ Feature: The first MongoDB connection at startup is retried, and the backend lis
     And the backend output should contain none of "usr-9f3", "pw-7q2x", "mongodb://", the MongoDB address or a stack frame
     And GET "/auth/me" without a token on the backend process should answer 401 with code "token_missing"
 
+  # Before PR6 no handler was installed and the signal killed the process (`should end by <signal>`).
+  # Since PR6 (graceful shutdown, spec 09 rule 8) the handler aborts the retry and exits with code 0.
   @regression @P2 @edge
   Scenario Outline: <signal> while the first connection is retried ends the process within 1 second (AC-8)
     Given MongoDB is not running yet on the port the backend will use
     When the backend process is started
     And the backend has logged 1 failed MongoDB connection attempt
     And the backend process gets <signal>
-    Then the backend process should end by <signal> within 1 second
+    Then the backend process should exit with code 0 within 1000 ms of the signal
+    And the backend should not have logged "Server listening"
 
     Examples:
       | signal  |

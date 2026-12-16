@@ -623,6 +623,80 @@ describe('createAccountLeases', () => {
     releaseTask();
   });
 
+  // Graceful shutdown (PR6, shutdown.js step 6): what idle() waits for before close() runs.
+  describe('idle(): every finished write has handed its lease back (PR6)', () => {
+    /** @returns {Promise<boolean>} whether `promise` settled within `ms` */
+    const settlesWithin = (promise, ms) => Promise.race([promise.then(() => true), sleep(ms).then(() => false)]);
+
+    it('settles at once when nothing is parked or being released', async () => {
+      const leases = leasesOver(fakeCollection());
+      await expect(settlesWithin(leases.idle(), 20)).resolves.toBe(true);
+      await leases.close();
+    });
+
+    it('waits for a parked lease to be released with its watermark, after the publish', async () => {
+      const collection = fakeCollection();
+      const publishes = createPublishTracker();
+      const bus = fakeBus();
+      const leases = leasesOver(collection, { publishes, bus });
+      const eventId = new ObjectId();
+      let publishDone;
+      await holdAndAnswer(leases, [KEY], async () => {
+        publishes.track(new Promise((resolve) => { publishDone = resolve; }));
+      });
+      expect(leases.status().parked).toEqual([KEY]);
+      const idle = leases.idle();
+      await expect(settlesWithin(idle, 50)).resolves.toBe(false);
+      publishDone(eventId);
+      await expect(settlesWithin(idle, 500)).resolves.toBe(true);
+      // Released by then, by its owner, with the watermark naming the event.
+      expect(isHeld(collection, KEY)).toBe(false);
+      expect(collection.docs.get(KEY).lastEvent).toMatchObject({ origin: bus.origin, id: eventId });
+      await leases.close();
+    });
+
+    it('waits for a release in flight (the MongoDB update), not only for the parked map', async () => {
+      const collection = fakeCollection();
+      const leases = leasesOver(collection);
+      const realUpdate = collection.updateOne;
+      let answer;
+      collection.updateOne = (...args) => new Promise((resolve) => { answer = () => resolve(realUpdate(...args)); });
+      await holdAndAnswer(leases, [KEY], async () => {});
+      await sleep(10);
+      expect(leases.status().parked).toEqual([]); // the release is on its way
+      const idle = leases.idle();
+      await expect(settlesWithin(idle, 50)).resolves.toBe(false);
+      answer();
+      await expect(settlesWithin(idle, 500)).resolves.toBe(true);
+      expect(isHeld(collection, KEY)).toBe(false);
+      await leases.close();
+    });
+
+    it('does not wait for the lease of a write still running (close() releases it)', async () => {
+      const collection = fakeCollection();
+      const leases = leasesOver(collection);
+      let finish;
+      const running = leases.hold([KEY], () => new Promise((resolve) => { finish = resolve; })).result;
+      await sleep(10);
+      expect(leases.status().held).toEqual([KEY]);
+      await expect(settlesWithin(leases.idle(), 50)).resolves.toBe(true);
+      await leases.close();
+      finish();
+      await running;
+    });
+
+    it('close() settles idle() callers still waiting', async () => {
+      const collection = fakeCollection();
+      const publishes = createPublishTracker();
+      const leases = leasesOver(collection, { publishes });
+      await holdAndAnswer(leases, [KEY], async () => { publishes.track(new Promise(() => {})); });
+      const idle = leases.idle();
+      await expect(settlesWithin(idle, 30)).resolves.toBe(false);
+      await leases.close();
+      await expect(settlesWithin(idle, 500)).resolves.toBe(true);
+    });
+  });
+
   it('logs only the numeric account id of a key', () => {
     expect(accountIdOf('github_id:810438')).toBe('810438');
     expect(accountIdOf('github_id:<script>')).toBe('unknown');
