@@ -78,8 +78,12 @@ Feature: Liveness and readiness endpoints for load balancers (multi-instance PR5
     When GET "/healthz" is called on instance "B"
     Then the response should be 200 with body '{"status":"ok"}'
 
+  # The real bus keeps its state `tailing` while it re-opens a cursor, so this scenario shows the
+  # end-to-end outcome (ready throughout, with no cursor open), not the start-up latch itself: it
+  # would pass without the latch. The latch is proven in unit/health.test.js with a bus whose
+  # state goes back to `starting` after it tailed.
   @regression @P1
-  Scenario: Re-opening a dead bus cursor does not flip readiness (start-up latch, AC-4)
+  Scenario: Re-opening a dead bus cursor does not flip readiness (AC-4)
     Given backend instances "A" and "B" share the database
     And opening a bus cursor on instance "B" fails with a network error
     When the tailing bus cursor of instance "B" is killed on the database
@@ -233,6 +237,35 @@ Feature: Liveness and readiness endpoints for load balancers (multi-instance PR5
     And the response header "Cache-Control" should be "no-store"
     When HEAD "/healthz" is called on instance "A"
     Then the response should be 200 with no body
+
+  # Cache-Control: no-store (rule 5) would mean little if a conditional request got a 304: Express
+  # adds a weak ETag to res.json/res.send answers and answers 304 to a matching If-None-Match (or "*").
+  # The health routes send no ETag and are never 304.
+  @edge @regression @P2
+  Scenario Outline: A health answer carries no ETag and is never a 304, whatever If-None-Match says (rule 5)
+    Given backend instances "A" and "B" share the database
+    When GET "<path>" is called on instance "A" with If-None-Match '<tag>'
+    Then the response should be 200 with body '{"status":"ok"}'
+    And the response should have no "ETag" header
+    And the response header "Cache-Control" should be "no-store"
+
+    Examples:
+      | path     | tag                                |
+      | /healthz | W/"f-VaSQ4oDUiZblZNAEkkN+sX+q3Sg"  |
+      | /healthz | *                                  |
+      | /readyz  | W/"f-VaSQ4oDUiZblZNAEkkN+sX+q3Sg"  |
+      | /readyz  | *                                  |
+
+  @edge @regression @P2
+  Scenario: A not-ready answer carries no ETag either (rule 5)
+    Given backend instances "A" and "B" share the database
+    When instance "A" begins draining
+    And GET "/readyz" is called on instance "A"
+    Then the response should be 503 with body '{"error":"service is not ready","code":"not_ready","details":[]}'
+    And the response should have no "ETag" header
+    When HEAD "/readyz" is called on instance "A"
+    Then the response should be 503 with no body
+    And the response should have no "ETag" header
 
   # --- AC-10, AC-11, AC-12, AC-13 ---------------------------------------------------------------
 

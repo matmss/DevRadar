@@ -352,8 +352,15 @@ describe('HealthController (rule 3, rule 5, AC-1, AC-7)', () => {
   function fakeRes() {
     const res = { statusCode: 200, body: undefined, headers: {} };
     res.status = (code) => { res.statusCode = code; return res; };
-    res.json = (body) => { res.body = JSON.stringify(body); return res; };
-    res.set = (name, value) => { res.headers[name.toLowerCase()] = value; return res; };
+    // res.json/res.send would add Express's ETag (and a 304 on If-None-Match): never used.
+    res.json = () => { throw new Error('the health handlers must not use res.json'); };
+    res.send = () => { throw new Error('the health handlers must not use res.send'); };
+    res.end = (body) => { res.body = body; return res; };
+    res.set = (fields, value) => {
+      const entries = typeof fields === 'string' ? [[fields, value]] : Object.entries(fields);
+      entries.forEach(([name, v]) => { res.headers[name.toLowerCase()] = v; });
+      return res;
+    };
     return res;
   }
 
@@ -364,6 +371,9 @@ describe('HealthController (rule 3, rule 5, AC-1, AC-7)', () => {
     expect(res.statusCode).toBe(200);
     expect(res.body).toBe('{"status":"ok"}');
     expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.headers['content-type']).toBe('application/json; charset=utf-8');
+    expect(res.headers['content-length']).toBe('15');
+    expect(res.headers.etag).toBeUndefined();
     expect(health.readiness).not.toHaveBeenCalled();
   });
 

@@ -12,13 +12,22 @@ const OK_BODY = Object.freeze({ status: 'ok' });
 const NOT_READY_BODY = Object.freeze({ error: 'service is not ready', code: 'not_ready', details: Object.freeze([]) });
 
 /**
+ * Writes the JSON answer with res.end, not res.json/res.send: those add Express's weak ETag and
+ * answer 304 to a matching (or "*") If-None-Match, which a `no-store` probe answer must never be.
+ * The app-wide ETag setting is left alone. On HEAD, Node sends the headers only.
  * @param {import('express').Response} res
  * @param {number} status
  * @param {object} body
  */
 function send(res, status, body) {
-  res.set('Cache-Control', 'no-store');
-  res.status(status).json(body);
+  const json = JSON.stringify(body);
+  res.status(status);
+  res.set({
+    'Cache-Control': 'no-store',
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': String(Buffer.byteLength(json)),
+  });
+  res.end(json);
 }
 
 /**

@@ -227,6 +227,13 @@ When(/^(GET|HEAD|POST|PUT|DELETE) "([^"]*)" is called on instance "([^"]*)"$/, a
   keep(this, await call(instanceNamed(this, name).url, method, path));
 });
 
+When('GET {string} is called on instance {string} with If-None-Match {string}', async function (path, name, tag) {
+  const started = performance.now();
+  const response = await request(instanceNamed(this, name).url).get(path).set('If-None-Match', tag)
+    .timeout({ deadline: CALL_DEADLINE_MS });
+  keep(this, { response, ms: performance.now() - started });
+});
+
 When(/^(GET|HEAD) "([^"]*)" is called on an app built with createApp only$/, async function (method, path) {
   const app = createApp();
   this.unlistenedContexts = [...(this.unlistenedContexts || []), app.locals.context];
