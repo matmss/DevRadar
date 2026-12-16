@@ -367,7 +367,9 @@ When('the tailing bus cursor of instance {string} is killed on the database', as
   expect(found.length, `bus cursors of instance "${name}"`).to.equal(1);
   const [{ id, ns }] = found;
   const collection = ns.slice(ns.indexOf('.') + 1);
-  const result = await mongoose.connection.db.command({ killCursors: collection, cursors: [id] });
+  // $currentOp may answer a small cursor id as a plain number; killCursors needs a BSON long.
+  const cursorId = mongoose.mongo.Long.fromValue(id);
+  const result = await mongoose.connection.db.command({ killCursors: collection, cursors: [cursorId] });
   expect(result.cursorsKilled.length, 'cursors killed').to.equal(1);
 });
 
