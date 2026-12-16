@@ -156,7 +156,10 @@ Routes (`dev/backend/src/routes.js`):
   `dev/docs/08-health-endpoint-spec.md`, user decisions 2026-12-16; ops in
   `dev/docs/07-deploy-guide.md` section 9): `GET /healthz` and `GET /readyz`, **public, behind no
   rate limiter** (the MongoDB limiters would turn "MongoDB down" into 500), before the token routes,
-  `Cache-Control: no-store`; `HEAD` mirrors the status with no body, other methods get the JSON 404.
+  `Cache-Control: no-store`, no `ETag` (written with `res.end`: never a 304); `HEAD` mirrors the
+  status with no body; `POST`/`PUT`/`DELETE`/`PATCH` get the JSON 404; `OPTIONS` is the CORS
+  preflight, as on every route; a trailing slash, other letter case or a query string
+  (`/readyz?x=1`) reaches the same route.
   `/healthz` is always 200 `{ "status": "ok" }` (never MongoDB, bus or draining). `/readyz` is 200
   `{ "status": "ok" }` only if, in this order: not draining, started (`context.start()` ran, i.e.
   the server listens), the bus reached `tailing` since start (a latch: cursor re-opens never flip
@@ -165,7 +168,8 @@ Routes (`dev/backend/src/routes.js`):
   timer, single flight: an unanswered ping is reused, never doubled; result cached 2 s); else 503
   `{ "error": "service is not ready", "code": "not_ready", "details": [] }`, identical for every
   cause. Index builds are not part of it. The cause is only logged: one warn
-  `Readiness: not ready (<check>), GET /readyz answers 503` when a ready instance stops being ready,
+  `Readiness: not ready (<check>), GET /readyz answers 503` when a ready instance stops being ready
+  (so never `not_started`; the checks that need no MongoDB run again after the ping, QA-H-1),
   one `Readiness: ready, GET /readyz answers 200` when it becomes ready (first time included), none
   per probe; evaluated only when probed. Checks are injectable for tests via the `health` option of
   `createServerContext`/`createServer` (`connection`, `ping`, `pingTimeoutMs`, `cacheMs`, `now`).
