@@ -397,6 +397,29 @@ describe('HealthController (rule 3, rule 5, AC-1, AC-7)', () => {
   });
 });
 
+describe('a bus whose tailer died (last resort, "Live event bus: tailing stopped")', () => {
+  const { createDevEventBus } = require('../../../dev/backend/src/services/devEventBus');
+
+  it('reports itself stopped, so readiness is bus_not_tailing (rule 2c)', async () => {
+    // A connection that never connects: tail() must not get that far.
+    const connection = { readyState: 0, once() {}, removeListener() {} };
+    const bus = createDevEventBus({ onEvent: () => {}, connection });
+    const health = createHealth({ bus, connection: { readyState: 1 }, ping: () => Promise.resolve() });
+    // tail()'s first statement outside its try reads the monotonic clock: make that one call throw,
+    // the only way to reach start()'s last-resort catch without a database.
+    const now = jest.spyOn(performance, 'now').mockImplementationOnce(() => { throw new Error('simulated'); });
+    bus.start();
+    now.mockRestore();
+    health.started();
+    await flush();
+    expect(logs.error).toEqual(['Live event bus: tailing stopped (Error)']);
+    expect(bus.status().state).toBe('stopped');
+    await expect(health.readiness()).resolves.toEqual({ ready: false, check: 'bus_not_tailing' });
+    await expect(bus.whenPushed('5f0000000000000000000001', 1000)).resolves.toBe('off');
+    await bus.stop();
+  });
+});
+
 describe('server context wiring (rule 7, rule 8)', () => {
   const { createServerContext } = require('../../../dev/backend/src/serverContext');
   const { createRoutes } = require('../../../dev/backend/src/routes');

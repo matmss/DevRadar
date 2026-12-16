@@ -85,9 +85,9 @@ function createHealth({
   cacheMs = DEFAULTS.cacheMs,
   now = () => performance.now(),
 }) {
-  // The driver's own timeouts are left as configured (a paused mongod kept a ping waiting for
-  // about 90 s, operation-level timeoutMS included): pingTimeoutMs bounds the answer, and the
-  // single flight below keeps a slow ping from being doubled.
+  // The driver's own timeouts are left as configured (a ping sent to a paused mongod failed only
+  // after about 90 s, even with the driver's `timeoutMS: 1000`, measured once): pingTimeoutMs
+  // bounds the answer, and the single flight below keeps a slow ping from being doubled.
   const sendPing = ping || (() => connection.db.admin().ping());
 
   let started = false;
