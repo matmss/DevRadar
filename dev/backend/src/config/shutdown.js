@@ -7,7 +7,8 @@
 // Unset or empty: the default. Anything else but a whole number of milliseconds from 0 to
 // MAX_TIMER_MS (a negative number, a fraction, "abc", "5s") falls back to the default with one
 // warning. SHUTDOWN_TIMEOUT_MS is never lower than the sum of every bound (the two above plus the
-// fixed ones, FIXED_STEP_MS in shutdown.js): a lower value is raised to that sum, with a warning.
+// fixed ones, FIXED_STEP_MS in shutdown.js): a lower value is raised to that sum, with a warning,
+// but never past MAX_TIMER_MS (setTimeout's maximum; then the ceiling can cut the last steps short).
 // The orchestrator's grace period (Kubernetes terminationGracePeriodSeconds, Docker's stop timeout)
 // must be at least SHUTDOWN_TIMEOUT_MS plus a margin: 30 s with the defaults.
 
@@ -66,14 +67,19 @@ function shutdownTimings(env = process.env) {
     }
     timings[name] = ms;
   }
+  // The ceiling is raised to the sum of the bounds, but never past setTimeout's maximum: Node runs
+  // a longer delay after 1 ms, which would end every shutdown at once (QA-S-2). With such large
+  // values the ceiling can then end the shutdown before every bound ran out.
   const minimum = sumOfBounds(timings);
-  if (timings.timeoutMs < minimum) {
+  const raised = Math.min(minimum, MAX_TIMER_MS);
+  if (timings.timeoutMs < raised) {
     const given = timings.timeoutMs === DEFAULTS.timeoutMs && !env[VARIABLES.timeoutMs] ? ' (the default)' : '';
+    const capped = raised < minimum ? ', the largest timer delay' : '';
     warnings.push(
       `${VARIABLES.timeoutMs}=${timings.timeoutMs}${given} is lower than the sum of the shutdown steps' bounds `
-      + `(${minimum}); using ${minimum}`
+      + `(${minimum}); using ${raised}${capped}`
     );
-    timings.timeoutMs = minimum;
+    timings.timeoutMs = raised;
   }
   return { timings, warnings };
 }
