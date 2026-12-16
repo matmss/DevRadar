@@ -23,9 +23,12 @@ const { LOOPBACK } = require('./loopback');
  *   context: import('../../../../dev/backend/src/serverContext').ServerContext }} TestInstance
  */
 
-/** @returns {TestInstance} */
-function createTestApp() {
-  return createServer();
+/**
+ * @param {object} [options] - createServer options (e.g. `health`, health.steps.js)
+ * @returns {TestInstance}
+ */
+function createTestApp(options = {}) {
+  return createServer(options);
 }
 
 /**
@@ -36,7 +39,8 @@ function createTestApp() {
  * and rate-limit counters, and since PR2 the live push bus) and the outside world (the nock GitHub
  * mock is process-wide). hooks.js closes it after the scenario (`world.extraInstances`).
  * @param {object} world - the scenario's world
- * @param {{ eventBus?: { collectionName?: string } }} [options] - createServer options
+ * @param {{ eventBus?: { collectionName?: string }, accountLeases?: object, health?: object }} [options]
+ *   - createServer options (`health`: the readiness check seams, health.steps.js)
  * @returns {Promise<TestInstance & { port: number, url: string }>}
  */
 async function startTestInstance(world, options = {}) {
