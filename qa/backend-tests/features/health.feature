@@ -219,9 +219,37 @@ Feature: Liveness and readiness endpoints for load balancers (multi-instance PR5
       | POST   | /healthz |
       | POST   | /readyz  |
       | PUT    | /readyz  |
+      | PATCH  | /readyz  |
+      | PATCH  | /healthz |
       | DELETE | /healthz |
       | GET    | /health  |
       | GET    | /ready   |
+
+  # Express routing is not strict and not case-sensitive, and ignores the query string, on every
+  # route: these reach the health routes (as documented in the deploy guide, section 9).
+  @edge @regression @P3
+  Scenario Outline: A trailing slash, other letter case or a query string reaches the same health route
+    Given backend instances "A" and "B" share the database
+    When GET "<path>" is called on instance "A"
+    Then the response should be 200 with body '{"status":"ok"}'
+    And the response header "Cache-Control" should be "no-store"
+
+    Examples:
+      | path        |
+      | /healthz/   |
+      | /HEALTHZ    |
+      | /healthz?x=1 |
+      | /readyz/    |
+      | /ReadyZ     |
+      | /readyz?x=1 |
+
+  # OPTIONS is the CORS preflight (app.js: cors() runs before every route), as for every path.
+  @edge @regression @P3
+  Scenario: OPTIONS on a health route is the CORS preflight, as on every route
+    Given backend instances "A" and "B" share the database
+    When OPTIONS "/readyz" is called on instance "A"
+    Then the response should be 204 with no body
+    And the response should have no "Cache-Control" header
 
   @regression @P2
   Scenario: HEAD mirrors GET's status with no body (AC-9)

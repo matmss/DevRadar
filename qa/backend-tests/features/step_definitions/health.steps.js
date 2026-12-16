@@ -223,7 +223,7 @@ function keep(world, { response, ms }) {
   world.responseMs = ms;
 }
 
-When(/^(GET|HEAD|POST|PUT|DELETE) "([^"]*)" is called on instance "([^"]*)"$/, async function (method, path, name) {
+When(/^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS) "([^"]*)" is called on instance "([^"]*)"$/, async function (method, path, name) {
   keep(this, await call(instanceNamed(this, name).url, method, path));
 });
 
