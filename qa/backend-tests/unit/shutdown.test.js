@@ -67,13 +67,14 @@ function sendRequest(server, url = '/devs/me', { socket = {} } = {}) {
   res.headers = {};
   res.setHeader = jest.fn((name, value) => { res.headers[name.toLowerCase()] = value; });
   res.removeHeader = jest.fn((name) => { delete res.headers[name.toLowerCase()]; });
+  res.end = jest.fn(() => { res.writableEnded = true; });
   server.emit('request', req, res);
   return {
     req,
     res,
     finish: () => { res.writableEnded = true; res.emit('close'); },
     hangUp: () => res.emit('close'),
-    end: () => { res.writableEnded = true; },
+    end: () => res.end(),
   };
 }
 

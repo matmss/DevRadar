@@ -147,7 +147,23 @@ function createShutdown({
     }
     res.once('close', () => {
       entry.closed = true;
-      if (res.writableEnded) responses.delete(res);
+      if (res.writableEnded) {
+        responses.delete(res);
+        return;
+      }
+      // The client hung up first: the request still counts (step 4) until its handler ends the
+      // response, and is dropped then. Nothing else would remove it outside a shutdown, and this
+      // tracker runs from startup: it would keep every such request (headers, token, body) until
+      // the process exits (QA-S-5).
+      const end = res.end;
+      res.end = function endAfterHangUp(...args) {
+        res.end = end;
+        try {
+          return end.apply(this, args);
+        } finally {
+          responses.delete(res);
+        }
+      };
     });
   }
 
