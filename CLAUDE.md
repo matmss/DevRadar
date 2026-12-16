@@ -42,18 +42,21 @@ without limit with backoff (driver subclasses and DNS lookups with no usable ans
 credentials/malformed URI/unknown errors exit 1 with one line (class, code and topology type only,
 never the URI or host); `PORT` is checked first; the port is closed until then, so `Server
 listening on port N` means MongoDB is connected (not authorized). Its `startup` AbortController
-stops the retry: a signal while retrying exits 0 without listening. The harnesses never run `index.js` (`startup-retry.feature` spawns it).
+stops the retry: a signal while retrying exits 0 without listening (an attempt in flight is ended by
+force-closing the driver client). The harnesses never run `index.js` (`startup-retry.feature` spawns it).
 **Graceful shutdown** (multi-instance PR6, `src/shutdown.js` + `src/config/shutdown.js`, spec
 `dev/docs/09-graceful-shutdown-spec.md`, ops in `dev/docs/07-deploy-guide.md` section 10):
 `index.js` installs it on `process` for SIGTERM/SIGINT (`createServer()` installs nothing). First
 signal: `context.beginShutdown()` (`/readyz` 503), wait `SHUTDOWN_DRAIN_DELAY_MS` (5000; SIGINT skips
-it), `server.close()` (later answers get `Connection: close`), wait for API requests in flight and
-`writesByAccount.size() === 0` up to `SHUTDOWN_REQUEST_WAIT_MS` (10000), `realtime.close()` (transport
-close, clients reconnect elsewhere), `bus.idle()` + `accountLeases.idle()` (leases handed back with
-their watermark), `context.close()`, `mongoose.connection.close()` (2 s each), then exit 0, or 1 if a
-wait was cut short. `SHUTDOWN_TIMEOUT_MS` (25000, raised to drain + request + 8000 if lower) or a
-second signal exits 1 at once. Invalid values: default plus one startup warning. Orchestrator grace
-period: at least 30 s with the defaults.
+it), `server.close()` (the last answer of each connection gets `Connection: close`, never an earlier
+pipelined one), wait for API requests in flight (until the handler ended the response, even if the
+client hung up) and `writesByAccount.size() === 0` up to `SHUTDOWN_REQUEST_WAIT_MS` (10000),
+`realtime.close()` (transport close, clients reconnect elsewhere; sockets still open after 2 s are
+destroyed with one info line, not counted as cut short), `bus.idle()` + `accountLeases.idle()`
+(leases handed back with their watermark), `context.close()`, `mongoose.connection.close()` (2 s
+each), then exit 0, or 1 if a wait was cut short. `SHUTDOWN_TIMEOUT_MS` (25000, raised to drain +
+request + 8000 if lower, at most 2147483647) or a second signal exits 1 at once. Invalid values:
+default plus one startup warning. Orchestrator grace period: at least 30 s with the defaults.
 
 ### Web (`dev/web/`)
 ```bash
@@ -452,7 +455,9 @@ rather than a single cross-language framework:
   `graceful-shutdown.feature` (`@graceful-shutdown`, PR6) drives `createShutdown` in process (signals
   from an emitter, an `exit` stub that snapshots the instance, short bounds, a stand-in mongoose: the
   suite's connection must stay open) and the real `index.js` as a child process (`@backend-process`:
-  `startup-retry.steps.js`'s steps and hooks, real signals, default timings).
+  `startup-retry.steps.js`'s steps and hooks, real signals, default timings); QA's
+  `graceful-shutdown-review.feature` (`@graceful-shutdown-review`) adds pipelining, a client that hung
+  up, and a signal during a first-connection attempt.
 - `qa/mobile-tests/` — Detox + `jest-cucumber` is the primary suite (`.detoxrc.js` targets
   `Pixel_6a_API_34` emulator / `iPhone 17` simulator, `DETOX_IOS_DEVICE` overrides it); BUG-009
   (launch timeout) is fixed. Last runs 2026-12-08: Android 3 passed, 4 `@markers` scenarios
