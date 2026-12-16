@@ -104,4 +104,15 @@ describe('QA-E2E-5: a Detox run leaves no emulator-wide test settings behind', (
 
     expect(readonly || leftBehind.length === 0 ? [] : leftBehind).toEqual([]);
   });
+
+  it('the restored mock location permission is written to disk at once', () => {
+    // app-ops are saved lazily: without write-settings an emulator stopped right after the run
+    // boots with mock locations still allowed for the shell.
+    const steps = code(read(path.join(MOBILE_TESTS_DIR, 'e2e/map-search.steps.js')));
+    const restoreBody = steps.slice(steps.indexOf('function restoreEmulatorSettings'));
+    const resetAt = restoreBody.search(/'android:mock_location',\s*'default'/);
+    const writeAt = restoreBody.search(/'appops',\s*'write-settings'/);
+    expect(resetAt).toBeGreaterThan(-1);
+    expect(writeAt).toBeGreaterThan(resetAt);
+  });
 });
