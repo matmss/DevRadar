@@ -798,6 +798,38 @@ Feature: Liveness and readiness endpoints for load balancers (multi-instance PR5
 
 Feature: QA review of multi-instance PR5 (health-review.feature)
   Scenario Outline: A probe still waiting for its MongoDB ping when the instance stops being ready answers 503, and the log has one warn line (QA-H-1)
+```
+
+## Feature: Graceful shutdown on SIGTERM and SIGINT (Backend) — covers NFR-10, F-2
+
+Automated in `qa/backend-tests/features/graceful-shutdown.feature` (`@graceful-shutdown`, all
+`@regression`; the in-process scenarios `@multi-instance`, the child-process ones
+`@backend-process`; `@smoke` on AC-10; `@edge` on AC-3, AC-5, AC-6 and AC-8),
+`qa/backend-tests/unit/shutdown.test.js`, `unit/shutdownConfig.test.js` and the `idle()` tests of
+`unit/accountLeases.test.js`, spec `dev/docs/09-graceful-shutdown-spec.md` AC-1 to AC-13. The
+signal scenario of `startup-retry.feature` now expects exit code 0 (spec 09 rule 8).
+
+```gherkin
+Feature: Graceful shutdown on SIGTERM and SIGINT (multi-instance PR6)
+  Scenario: The first signal makes /readyz 503 at once; during the drain delay every route is still served (AC-1, AC-9)
+  Scenario: SIGINT skips the drain delay: the listener closes at once, the rest is the same (AC-9)
+  Scenario: A profile write in flight at the signal completes, is announced on another instance and hands its lease back before the exit (AC-2)
+  Scenario: Past the listener close, new connections are refused, idle keep-alive connections are closed, and the last answers close theirs (AC-3)
+  Scenario: A write in flight at the signal is on the bus before its lease is released, so a third instance gets the account's events in database order (AC-4)
+  Scenario: A request stuck past the request wait is cut short with one warning; its lease is released by the close and the exit code is 1 (AC-5)
+  Scenario Outline: The ceiling ends a stuck shutdown with code 1, and nothing runs after the exit (AC-6)
+    (a profile update that never gets past the database; a MongoDB connection that never closes)
+  Scenario: A socket connected through the load balancer moves to the other instance by itself and gets its pushes (AC-7)
+  Scenario Outline: A second signal while the shutdown waits exits at once with code 1 (AC-8)
+    (SIGTERM then SIGTERM or SIGINT during the drain delay; SIGINT then SIGINT, SIGTERM then SIGTERM during the request wait)
+  Scenario: The shutdown is harmless after the test hooks' context close, and calling it never exits the test process (AC-11)
+  Scenario: SIGTERM with the default timings: 503 at once, the listener closes after 5 s, exit 0 with everything handed back (AC-10, AC-9)
+  Scenario: SIGINT with the default timings skips the drain delay (AC-9)
+  Scenario: A second signal to the real process exits at once with code 1 (AC-8)
+  Scenario: With MongoDB unresponsive and a request stuck, the real process still exits with code 1 within its ceiling (AC-6)
+  Scenario: Invalid shutdown settings fall back to their defaults with one startup warning each; a drain delay of 0 is skipped (AC-12)
+  Scenario: A ceiling below the sum of the bounds is raised to it, with one startup warning (AC-12)
+  Scenario: A signal while the first MongoDB connection is retried stops the retry: nothing listens, exit 0 (spec rule 8)
     (instance begins draining; its push bus stops)
 ```
 
@@ -829,3 +861,4 @@ Feature: End-to-end real-time propagation across layers
 | Explore profile update/delete (auth slice 5): two tabs or devices editing and deleting the same profile, updating with an old token whose sign-in profile is stale, moving a profile out of a watcher's region (stale marker until the next search), and markers on a real device after `dev-updated`/`dev-deleted` | Web + Mobile + Backend | 45 min |
 | Explore renamed GitHub logins (auth slice 6, Q10) with two real GitHub test accounts: rename A away, give its login to B, then B signs in (A's profile displaced, nothing of A's reachable, B can register), A signs in under the new login (A's login back); swaps and cycles of logins between three accounts; old tokens on another device during and after the rename; a legacy profile claimed from two browsers at once, and how the mobile map shows a renamed dev | Web + Mobile + Backend | 45 min |
 | Explore the health endpoints (multi-instance PR5) behind a real load balancer or orchestrator: two instances, poll `/readyz` while stopping, pausing (`kill -STOP`) and restarting MongoDB, dropping `dev_events` and re-creating it uncapped, and flooding the probes; watch which instance leaves and rejoins the pool, how fast, the `Readiness:` log lines, and that no probe answer reveals anything about the deployment | Backend | 45 min |
+| Explore the graceful shutdown (multi-instance PR6) in a real rolling deploy: two instances behind nginx or a Kubernetes Service, the mobile app on a phone and the web client signed in, profile updates in a loop; `docker stop` / `kubectl rollout restart` one instance at a time; watch that `/readyz` takes it out of the pool before connections are refused, that no request fails or answers `profile_busy`, that the phone's map keeps getting pushes after its socket moves, the `Shutdown:` log lines and the exit code; then a grace period shorter than `SHUTDOWN_TIMEOUT_MS` and a paused MongoDB during the stop | Backend + Mobile + Web | 45 min |

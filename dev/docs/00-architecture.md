@@ -148,9 +148,11 @@ Three layers, one shared backend:
     - Every re-open waits a backoff (100 ms doubling to 5 s, reset only after a cursor that stayed
       open at least 5 s, or an attempt that took at least 5 s without opening one) and logs one
       warning: never a crash, never a spin.
-  - **Closing**: `context.close()` (called when the server closes; idempotent) closes the cursor,
+  - **Closing**: `context.close()` (called when the server closes, except during a graceful
+    shutdown, which calls it itself, "Shutdown" below; idempotent) closes the cursor,
     ends the loop and waits for queued publishes, all within **2 s** even with MongoDB unreachable
-    (QA-MI2-5: what is still waiting on the driver then finishes on its own).
+    (QA-MI2-5: what is still waiting on the driver then finishes on its own). The graceful
+    shutdown waits for `bus.idle()` (queued publishes written) before that.
   - **Deployment**: several instances behind a load balancer need **WebSocket-only clients**: the
     mobile app uses `transports: ['websocket']`, one connection to one instance, so no sticky
     sessions. HTTP long-polling spreads one Socket.io session over many requests that must all reach
@@ -304,12 +306,15 @@ Three layers, one shared backend:
     waiting (they remove their waiter registration) and
     refuses new acquisitions with `ProfileBusyError` (a client retries, e.g. on another instance).
     No timer of the lease module outlives `close()` (`qa/backend-tests/unit/accountLeasesClose.test.js`).
-    A task still running at `close()` loses its lease early and finishes without it (accepted for
-    now, QA). **A future graceful shutdown** (PR6, `09-graceful-shutdown-spec.md`) should first
-    call `context.beginDraining()` (PR5, "Health" below: `/readyz` answers 503, so a load balancer
-    stops routing), then stop taking requests and wait (bounded) for running tasks, and only then
-    release their leases. What a stop costs today, and the
-    rolling-deploy procedure: [`07-deploy-guide.md`](07-deploy-guide.md) section 10.
+    A task still running at `close()` loses its lease early and finishes without it (accepted, QA).
+    A parked lease is freed by `close()` **without** its watermark, so the **graceful shutdown**
+    (PR6, "Shutdown" below) calls `close()` only after the running tasks finished (bounded by the
+    request wait: `writesByAccount.size()` is 0 once every key's lease is parked) and after
+    `accountLeases.idle()`: every parked lease released the normal way, after its bus publishes,
+    with its watermark (`releasing` counts releases in flight; `idle()` resolves when nothing is
+    parked or releasing, at once after `close()`). Only a task still running after the request
+    wait loses its lease early. What a stop costs, and the rolling-deploy procedure:
+    [`07-deploy-guide.md`](07-deploy-guide.md) section 10.
   - **Tests:** lease times are options (`createServer({ accountLeases: { leaseMs, renewMs,
     acquireTimeoutMs, signInAcquireTimeoutMs, maxHoldMs, publishWaitMs, watermarkWaitMs, handoffMs,
     closeTimeoutMs } })`, tests only): `qa/backend-tests/features/account-lease.feature`, QA's
@@ -331,8 +336,8 @@ Three layers, one shared backend:
   - `GET /readyz` (readiness): 200 `{ "status": "ok" }` only if every check passes, checked in this
     order; else 503 `{ "error": "service is not ready", "code": "not_ready", "details": [] }`, the
     same bytes for every cause, no `Retry-After`:
-    1. `draining`: `context.beginDraining()` was called (one-way, idempotent; nothing calls it yet,
-       graceful shutdown PR6 will);
+    1. `draining`: `context.beginDraining()` was called (one-way, idempotent; the graceful
+       shutdown calls it, through `context.beginShutdown()`, at the first signal, "Shutdown" below);
     2. `not_started`: `context.start()` has not run, i.e. the server is not listening yet
        (`createServer` starts it on `listening`), or the app was built with `createApp()` alone
        (never logged: `started` is one-way, so an instance is not started only before it was
@@ -392,10 +397,42 @@ Three layers, one shared backend:
   unknown) logs one line and exits 1. The lines never carry a URI, host or message. Until
   connected the port is closed; connected does not mean authorized (no credentials against a
   server with access control: it listens, then MongoDB operations fail). An `AbortSignal`
-  (`index.js`'s `startup` controller, for PR6) stops the retrying, and then nothing listens. The bus starts on `listening` (`app.js`), so it finds the connection open.
+  (`index.js`'s `startup` controller) stops the retrying, and then nothing listens: the graceful
+  shutdown aborts it at a signal ("Shutdown" below), so a signal while retrying exits 0. The
+  index builds' error lines are not logged once a shutdown began (closing the connection cuts
+  them). The bus starts on `listening` (`app.js`), so it finds the connection open.
   After the first connection the driver reconnects by itself; the helper is not run again. The
   test harnesses connect and listen themselves and never run `index.js`;
   `qa/backend-tests/features/startup-retry.feature` runs it as a child process.
+- **Shutdown** (multi-instance PR6, `backend/src/shutdown.js` `createShutdown`, settings
+  `config/shutdown.js`, spec [`09-graceful-shutdown-spec.md`](09-graceful-shutdown-spec.md), user
+  decisions of 2026-12-16; operators: [`07-deploy-guide.md`](07-deploy-guide.md) section 10).
+  `index.js` installs it on `process` for `SIGTERM` and `SIGINT`; `createServer()` installs
+  nothing, so the harnesses keep their own lifecycle. The first signal logs `Shutting down (<SIGNAL>)`,
+  starts the ceiling (`SHUTDOWN_TIMEOUT_MS`, 25 s) and runs, in order, each step bounded:
+  1. `context.beginShutdown()`: `/readyz` 503 (draining), and `app.js` stops closing the context
+     on the server's `close` event (that would release leases before step 6);
+  2. wait `SHUTDOWN_DRAIN_DELAY_MS` (5 s; `SIGINT` skips it), everything still served;
+  3. `server.close()`; every response still to come (and any request still arriving on an open
+     connection) gets `Connection: close`, since Node keeps serving a busy keep-alive connection
+     after `close()`;
+  4. wait until no API request is in flight (tracked on the server's `request` event; Socket.io's
+     own requests, `realtime.ownsRequest`, aside) and `writesByAccount.size()` is 0, at most
+     `SHUTDOWN_REQUEST_WAIT_MS` (10 s); then `closeIdleConnections()`;
+  5. `realtime.close()` (Socket.io's `io.close()`: each socket ends with `transport close`, so
+     clients reconnect by themselves, to another instance; never `io server disconnect`, after
+     which socket.io-client does not reconnect), then wait for the upgraded TCP connections to
+     end; at most 2 s;
+  6. `bus.idle()` and `accountLeases.idle()` ("Account leases", "Lifecycle"), at most 2 s;
+  7. `context.close()`, at most 2 s (armed before it starts);
+  8. `mongoose.connection.close()`, at most 2 s;
+  9. exit 0, or 1 if any bound was hit or a step failed (one warn line each, the step only).
+  The ceiling or a second signal exits 1 at once. Before the first MongoDB connection it aborts
+  `index.js`'s `startup` controller and runs steps 1, 7 and 8 only. Settings: whole milliseconds
+  from 0 to 2147483647, else the default with one warning; the ceiling is raised to the sum of the
+  bounds (drain + request + 8 s). Tests: `qa/backend-tests/features/graceful-shutdown.feature`
+  (in process with injected signals, exit and short bounds; and `index.js` as a child process with
+  real signals and the default timings), `unit/shutdown.test.js`, `unit/shutdownConfig.test.js`.
 - **Server context** (`backend/src/serverContext.js`): every call builds its own runtime state,
   so two servers in one process share only MongoDB: the realtime hub (Socket.io and its
   `connections`, `websocket.js` `createRealtime`), the announcer (`services/devEvents.js`), the
@@ -403,8 +440,10 @@ Three layers, one shared backend:
   `writesByAccount` and the `devOwnership` operations bound to it (`createDevOwnership`:
   `inAccountOrder`, `inLoginOrder`, displacements, the sign-in login refresh), and the readiness
   state (`health`, PR5: started, draining, the bus latch and the cached MongoDB ping; "Health"
-  above), with `context.beginDraining()`, the one-way switch that makes `/readyz` 503 for graceful
-  shutdown (PR6). Routes and controllers are built over it. `createServer()` returns
+  above), with `context.beginDraining()`, the one-way switch that makes `/readyz` 503, and
+  `context.beginShutdown()` / `isShuttingDown()` (PR6: draining plus a one-way flag; while it is
+  set, `app.js`'s server `close` listener does not call `context.close()`, the shutdown does,
+  "Shutdown" below). Routes and controllers are built over it. `createServer()` returns
   `{ app, server, context }`.
   Multi-instance phases: PR0 (this split, no behaviour change); PR1 (done) keeps the one-time
   stores' and the rate limiters' data in MongoDB (the context's objects are per instance, their

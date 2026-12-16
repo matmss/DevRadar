@@ -1,6 +1,6 @@
 # DevRadar: graceful shutdown on SIGTERM/SIGINT (multi-instance PR6, follow-up F-2)
 
-Status: proposed. Owner: PO. Implements: DEV. Depends on: PR5 (`08-health-endpoint-spec.md`: `/readyz` and `context.beginDraining()`).
+Status: decided (user decisions of 2026-12-16 in section 8), implemented on branch `feat/graceful-shutdown` (`dev/backend/src/shutdown.js`, `config/shutdown.js`). Owner: PO. Implements: DEV. Depends on: PR5 (`08-health-endpoint-spec.md`: `/readyz` and `context.beginDraining()`, merged) and the startup retry (`10-startup-mongo-retry-spec.md`, merged).
 
 ## 1. Problem
 
@@ -134,6 +134,31 @@ Given the full existing backend, web and mobile unit suites and the QA suites, t
 - Exposing shutdown state on any route other than `/readyz` (PR5).
 
 ## 8. Questions for the user (defaults chosen, reversible)
+
+**Decided 2026-12-16: the user took all three defaults.**
+
+1. Drain delay **5 s**, request wait **10 s**, total ceiling **25 s** (`SHUTDOWN_DRAIN_DELAY_MS`, `SHUTDOWN_REQUEST_WAIT_MS`, `SHUTDOWN_TIMEOUT_MS`; orchestrator grace period 30 s).
+2. Exit code **1** when a wait was cut short (a step's bound, the ceiling or a second signal), **0** when everything finished in time.
+3. **SIGINT skips the drain delay**; SIGTERM waits it.
+
+**Reconciled with the merged code (DEV, PR6).** The spec was written before PR5 and the startup retry merged. Where it and the code differ, the implementation follows the code, and these deviations and implementation notes apply:
+
+- **Step 1 is `context.beginShutdown()`**, a new one-way context method: `beginDraining()` (PR5) plus a flag that stops `app.js`'s server `close` listener from calling `context.close()`. Without it, the server's `close` event (emitted once the last connection ends, typically right after step 5) would run `context.close()` before step 6 and release the leases ahead of their bus events, the very race rule 6 fixes. Outside a shutdown nothing changes: the harnesses still get `context.close()` on `close`.
+- **Step 6 also waits for the lease hand-back** (`accountLeases.idle()`, new): every finished write's parked lease released with its watermark, after its bus publishes. `context.close()` releases parked leases without a watermark (`release(lease)` with no `lastEvent`), so `await bus.idle()` alone would fail AC-2 ("watermark `lastEvent` set") whenever the close came before the parked release. Leases of writes still running are not waited for (`context.close()` releases them, rule 6). The step's bound stays 2 s for both together.
+- **Step 3 also sets `Connection: close`** on every response not yet written, and on any request that still arrives on an open connection: Node keeps serving a busy keep-alive connection after `server.close()` (measured on Node 26), so without it a client could start new requests on it after step 3 (AC-3). After step 4 the connections that became idle are closed (`server.closeIdleConnections()`). A pipelined request already on the wire is served (with `Connection: close`), not refused.
+- **Step 4 counts API requests only**: Socket.io's own requests (its path, `/socket.io/`, e.g. HTTP long-polling, which can hang 25 s by design) are not waited for; step 5 ends them.
+- **Step 5** is `realtime.close()` (new: Socket.io's own `io.close()`, without waiting for its HTTP server part) and then waits until every WebSocket (upgraded) TCP connection has ended, so the closing handshake reaches the client before the exit and it sees `transport close`. Both within the 2 s bound.
+- **Step 7's bound is 2 s, armed before `context.close()` starts.** `context.close()` bounds its own parts at 2 s and reports nothing, so a close that needed its whole internal bound counts as cut short (exit 1).
+- **Steps without a wait (1 and 3) have no bound**; the drain delay is a plain wait (never "cut short", except by the ceiling or a second signal).
+- **Before the first MongoDB connection** (rule 8): the handler aborts `index.js`'s `startup` controller, skips steps 2 to 6 (the server never listened), and runs 7 and 8. Measured: a signal in the backoff wait exits 0 within milliseconds; during an attempt in flight, step 8 waits for the attempt to end (2 s bound), so the exit code is 0 if it ends in time, 1 otherwise.
+- **Index builds** (`Dev.init()` and the TTL inits in `index.js`) cut short by step 8 closing the connection are not logged as errors while a shutdown is under way (the next start builds them again).
+- **Logging** (rule 10), exact lines: `Shutting down (SIGTERM)`; per hit bound `Shutdown: <what> after N ms; continuing` (or `... took N ms or more`, `... did not close within N ms`); a failing step `Shutdown: the <step> step failed (<ErrorClass>); continuing` (class only, never the message); `Shutdown: not done after N ms (SHUTDOWN_TIMEOUT_MS); exiting with code 1`; `Shutdown: second signal (SIGINT); exiting now with code 1`; `Shutdown complete; exiting with code N`. PR5's `Readiness: not ready (draining), GET /readyz answers 503` warn line also appears, once, on the first probe after step 1.
+- **Configuration** (rule 9): a value is valid if it is a whole number of milliseconds from 0 to 2147483647 (`setTimeout`'s maximum; Node would run a longer delay after 1 ms); empty is the same as unset. Warnings read `Shutdown configuration warning: <VARIABLE>="<value>" is not a whole number of milliseconds from 0 to 2147483647; using the default, N` and `Shutdown configuration warning: SHUTDOWN_TIMEOUT_MS=N is lower than the sum of the shutdown steps' bounds (M); using M`. The sum is `SHUTDOWN_DRAIN_DELAY_MS + SHUTDOWN_REQUEST_WAIT_MS + 8000` (steps 5 to 8, 2 s each), also for SIGINT.
+- **AC-2** holds the write with the existing test seam (the next `Dev.findOneAndUpdate` waits on a latch, inside the account task), not a `beforeRoutes` route: same effect on a real `PUT /devs/me`.
+- **AC-13**: one existing scenario changed by design: `startup-retry.feature`'s "SIGTERM/SIGINT while the first connection is retried" expected the process to be killed by the signal (no handler, spec 10 rule 9); it now expects exit code 0 within 1 s (rule 8 above).
+- **Tags**: the in-process scenarios are `@multi-instance`; the child-process ones are `@backend-process` (they reuse `startup-retry.feature`'s process steps and hooks), not `@multi-instance`.
+
+The questions as asked:
 
 1. **Timings.** Defaults: drain delay 5 s, request wait 10 s, total 25 s. They assume a load balancer that polls `/readyz` at least every 2 to 3 s and an orchestrator grace period of 30 s. Default: use them. Say if your platform's probe interval or grace period differs.
 2. **Exit code when a wait was cut short.** Default: 1, so a deploy log shows it was not clean. The alternative is always 0 after the sequence finishes. Default: 1.
