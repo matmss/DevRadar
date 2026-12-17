@@ -224,7 +224,7 @@ describe.each(['ios', 'android'])('first launch after an install (%s, one code p
     expect(native.secureStore.has(TOKEN_KEY)).toBe(false);
     expect(native.documents.get(MARKER_URI)).toBe('1');
     expect(app.getToken()).toBeNull();
-    expect(native.calls).toEqual(['read marker', 'delete session', 'write marker', 'load session']);
+    expect(native.calls).toEqual(['read marker', 'delete session', 'write marker']); // the store is not read on a first launch (QA-R19-2)
   });
 
   it('later launches keep the session: nothing deleted (AC-3)', async () => {
@@ -281,7 +281,7 @@ describe.each(['ios', 'android'])('first launch after an install (%s, one code p
     read.resolve({ exists: false, isDirectory: false });
     await app.settle();
     expect(app.state()).toEqual(SIGNED_OUT);
-    expect(native.calls).toEqual(['read marker', 'delete session', 'write marker', 'load session']);
+    expect(native.calls).toEqual(['read marker', 'delete session', 'write marker']);
   });
 
   it('a slow marker store that says "installed before" then restores as usual', async () => {
@@ -314,7 +314,7 @@ describe.each(['ios', 'android'])('first launch after an install (%s, one code p
     expect(app.state()).toEqual(SIGNED_OUT);
     await app.retry();
     expect(app.state()).toEqual(SIGNED_OUT);
-    expect(native.calls).toEqual(['read marker', 'delete session', 'write marker', 'load session', 'load session']);
+    expect(native.calls).toEqual(['read marker', 'delete session', 'write marker']); // the store is never read, not on retry either
     expect(logs[2].mock.calls).toEqual([['Could not write the install marker:', 'disk full']]);
   });
 
@@ -330,17 +330,65 @@ describe.each(['ios', 'android'])('first launch after an install (%s, one code p
     expect(native.documents.has(MARKER_URI)).toBe(false);
     expect(logs[2].mock.calls).toEqual([['Could not remove the stored session:', 'interaction not allowed']]);
 
-    // Signing in still works in this launch.
-    await app.signIn();
-    expect(app.state()).toEqual({ status: 'signedIn', user: NEW_USER, notice: null });
+    // Without a sign-in, the next launch retries the wipe (it now works): signed out once more.
     await app.unmount();
-
-    // The next launch retries the wipe (it now works), so it starts signed out once more.
     native.deleteSession = null;
     native.calls = [];
     app = await launch(os);
     expect(app.state()).toEqual(SIGNED_OUT);
-    expect(native.calls).toEqual(['read marker', 'delete session', 'write marker', 'load session']);
+    expect(native.calls).toEqual(['read marker', 'delete session', 'write marker']);
+    expect(native.secureStore.has(TOKEN_KEY)).toBe(false);
+  });
+
+  it('the delete is refused, then the user signs in: the marker is written, the relaunch keeps the new session (QA-R19-1, AC-4)', async () => {
+    native.secureStore.set(TOKEN_KEY, OLD_TOKEN);
+    native.deleteSession = async () => { throw new Error('interaction not allowed'); };
+    app = await launch(os);
+    expect(app.state()).toEqual(SIGNED_OUT);
+
+    native.calls = [];
+    await app.signIn(); // saveToken overwrites the old item: no old token is left
+    expect(app.state()).toEqual({ status: 'signedIn', user: NEW_USER, notice: null });
+    expect(native.calls).toEqual(['POST /auth/token as nobody', 'save session', 'write marker']);
+    expect(native.documents.get(MARKER_URI)).toBe('1');
+    await app.unmount();
+
+    native.calls = [];
+    app = await launch(os);
+    expect(app.state()).toEqual({ status: 'signedIn', user: NEW_USER, notice: null });
+    expect(native.calls).toEqual(['read marker', 'load session', 'GET /auth/me as Signed in again']);
+  });
+
+  it('the marker write fails, then the user signs in: one more write attempt, no loop (AC-9, QA-R19-1)', async () => {
+    native.writeMarker = async () => { throw new Error('disk full'); };
+    app = await launch(os);
+    native.calls = [];
+    await app.signIn();
+    expect(app.state()).toEqual({ status: 'signedIn', user: NEW_USER, notice: null });
+    expect(native.calls).toEqual(['POST /auth/token as nobody', 'save session', 'write marker']);
+    await app.retry();
+    expect(native.calls.filter((call) => call === 'write marker')).toHaveLength(1);
+    expect(logs[2].mock.calls).toEqual([
+      ['Could not write the install marker:', 'disk full'],
+      ['Could not write the install marker:', 'disk full'],
+    ]);
+  });
+
+  it('a normal first launch and sign-in write the marker once (the sign-in adds no write)', async () => {
+    app = await launch(os);
+    native.calls = [];
+    await app.signIn();
+    expect(native.calls).toEqual(['POST /auth/token as nobody', 'save session']);
+  });
+
+  it('a delete that resolves without deleting (iOS SecItemDelete ignored) does not bring the old session back (QA-R19-2)', async () => {
+    native.secureStore.set(TOKEN_KEY, OLD_TOKEN);
+    native.deleteSession = async () => undefined; // the item stays
+    app = await launch(os);
+    expect(app.state()).toEqual(SIGNED_OUT);
+    await app.retry();
+    expect(app.state()).toEqual(SIGNED_OUT);
+    expect(native.calls).toEqual(['read marker', 'delete session', 'write marker']);
   });
 });
 
@@ -374,6 +422,25 @@ describe('E2E build, fresh install', () => {
       'save session',
       'load session', 'GET /auth/me as e2e-mobile-user',
     ]);
+  });
+
+  it('a refused wipe, then the launch token is saved: the marker is written, a relaunch without it stays signed in (QA-R19-1)', async () => {
+    native.androidPendingToken = LAUNCH_TOKEN;
+    native.deleteSession = async () => { throw new Error('interaction not allowed'); };
+    app = await launch('android');
+    expect(app.state()).toEqual({ status: 'signedIn', user: LAUNCH_USER, notice: null });
+    expect(native.calls).toEqual([
+      'read marker', 'delete session',
+      'take launch token', 'save session', 'write marker',
+      'load session', 'GET /auth/me as e2e-mobile-user',
+    ]);
+    await app.unmount();
+
+    native.deleteSession = null;
+    native.calls = [];
+    app = await launch('android');
+    expect(app.state()).toEqual({ status: 'signedIn', user: LAUNCH_USER, notice: null });
+    expect(native.calls).toEqual(['read marker', 'take launch token', 'load session', 'GET /auth/me as e2e-mobile-user']);
   });
 
   it.each(['ios', 'android'])('%s: without a launch argument, "Entrar com GitHub" even though the Keychain held a session (AC-7)', async (os) => {

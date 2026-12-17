@@ -1210,13 +1210,17 @@ existed) is found (Q5, US-8).
   OS deletes with the app; never in the Keychain or expo-secure-store; outside Android Auto Backup,
   whose rules from the expo-secure-store plugin include only shared preferences; content a
   constant). No marker (first launch after an install): `wipeStoredSession()`, then the marker is
-  written, and the restore finds no token: "Entrar com GitHub", no message. Same path on Android
-  (D3), where the store already went with the app. The E2E launch token is taken after the check,
-  so a fresh install with one starts signed in. Failures fail toward signed out without blocking:
-  an unreadable marker counts as absent; an unwritable one means another wipe next launch; a
-  refused delete keeps the old token out of `loadToken` for this process and skips the marker, so
-  the next launch retries; each step is bounded at 3 s (`STEP_TIMEOUT_MS`); warnings carry the
-  error message only. The first update shipping this cannot tell an update from a reinstall, so
+  written, and the store is not read again in that process until `saveToken()` (iOS's delete
+  resolves even when `SecItemDelete` failed, QA-R19-2): "Entrar com GitHub", no message. Same path
+  on Android (D3), where the store already went with the app. The E2E launch token is taken after
+  the check, so a fresh install with one starts signed in. Failures fail toward signed out without
+  blocking: an unreadable marker counts as absent; an unwritable one means another wipe next
+  launch; a refused delete keeps the old token out of `loadToken` for this process and skips the
+  marker, so the next launch retries. In those cases a session saved in the same launch (sign-in
+  or E2E launch token) calls `confirmInstall()`, which writes the marker, so the relaunch keeps
+  it (QA-R19-1). Each step is bounded at 3 s (`STEP_TIMEOUT_MS`); warnings carry the error
+  message only. Residual: a silent iOS delete failure with no sign-in in that launch still writes
+  the marker (spec section 11). The first update shipping this cannot tell an update from a reinstall, so
   signed-in users were signed out once (D2, accepted before release).
 - **Using the session:** `GET /search` sends `Authorization: Bearer <token>`; the socket sends
   it in the handshake `auth` payload (`socket.auth = { token }`), never in the query. Any 401

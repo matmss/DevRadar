@@ -20,10 +20,17 @@ const STORE_OPTIONS = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVIC
 
 let currentToken = null;
 
-// Set while a delete of the stored token is pending or after it failed: the stored item may still
-// hold a session this process meant to end, so loadToken() does not bring it back (spec 11 F3).
-// Cleared by a delete that succeeds or by saveToken(), which overwrites the item.
-let storedTokenUntrusted = false;
+// While either flag is set, loadToken() does not read the store: the stored item may still hold a
+// session this process meant to end. Both are set before the delete starts (so a saveToken() that
+// lands while it is pending is never distrusted afterwards) and cleared by saveToken(), which
+// overwrites the item with this process's own session.
+//  - deleteRefused: a delete is pending or was refused (spec 11 F3); a later delete that resolves
+//    clears it.
+//  - wiped: the first-launch wipe ran (services/installCheck.js). Only saveToken() clears it: on a
+//    first launch the store cannot hold a session of this install before then, and on iOS
+//    expo-secure-store's delete resolves even when SecItemDelete failed (QA-R19-2).
+let deleteRefused = false;
+let wiped = false;
 
 /** @param {unknown} err @returns {string} the error's message only, never a stored value */
 function messageOf(err) {
@@ -35,14 +42,14 @@ function messageOf(err) {
  * @returns {Promise<boolean>} false if secure storage refused (logged with its message only)
  */
 async function deleteStoredToken() {
-  storedTokenUntrusted = true;
+  deleteRefused = true;
   try {
     await SecureStore.deleteItemAsync(SESSION_TOKEN_KEY, STORE_OPTIONS);
   } catch (err) {
     console.warn('Could not remove the stored session:', messageOf(err));
     return false;
   }
-  storedTokenUntrusted = false;
+  deleteRefused = false;
   return true;
 }
 
@@ -54,11 +61,11 @@ export function getToken() {
 /**
  * Reads the stored token into memory (app start). Unreadable storage (e.g. the Keychain item was
  * created on another device) behaves as signed out, and so does a stored token this process
- * failed to delete (it is not read at all).
+ * failed to delete or wiped as a previous install's (it is not read at all).
  * @returns {Promise<string | null>}
  */
 export async function loadToken() {
-  if (storedTokenUntrusted) {
+  if (deleteRefused || wiped) {
     currentToken = null;
     return null;
   }
@@ -79,18 +86,22 @@ export async function loadToken() {
  */
 export async function saveToken(token) {
   await SecureStore.setItemAsync(SESSION_TOKEN_KEY, token, STORE_OPTIONS);
-  storedTokenUntrusted = false;
+  deleteRefused = false;
+  wiped = false;
   currentToken = token;
 }
 
 /**
  * Removes any stored session, whoever it belongs to, and empties the in-memory one: the first
- * launch after an install (services/installCheck.js). Never throws.
- * @returns {Promise<boolean>} true if the stored item is gone; false if secure storage refused the
- *   delete (the stored token is then not loaded again in this process)
+ * launch after an install (services/installCheck.js). Never throws. Whatever the delete answers,
+ * the store is not read again in this process until saveToken(): on a first launch it cannot hold
+ * a session of this install before that, and on iOS expo-secure-store's delete resolves even when
+ * SecItemDelete failed (QA-R19-2), so a resolved delete does not prove the item is gone.
+ * @returns {Promise<boolean>} true if the delete resolved; false if secure storage refused it
  */
 export async function wipeStoredSession() {
   currentToken = null;
+  wiped = true;
   return deleteStoredToken();
 }
 

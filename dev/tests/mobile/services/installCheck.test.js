@@ -256,6 +256,65 @@ describe('first launch after an install', () => {
     expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
   });
 
+  describe('confirmInstall (after saveToken, QA-R19-1)', () => {
+    it('writes the marker the check skipped after a refused delete; the next process keeps the session', async () => {
+      SecureStore.__store.set(TOKEN_KEY, OLD_TOKEN);
+      SecureStore.deleteItemAsync.mockRejectedValueOnce(new Error('interaction not allowed'));
+      const { installCheck, session } = startProcess();
+      await installCheck.runInstallCheck();
+      expect(FileSystem.__files.has(MARKER_URI)).toBe(false);
+      await session.saveToken(NEW_TOKEN);
+      await expect(installCheck.confirmInstall()).resolves.toBeUndefined();
+      expect(FileSystem.__files.get(MARKER_URI)).toBe('1');
+      await installCheck.confirmInstall(); // already written: nothing more
+      expect(FileSystem.writeAsStringAsync).toHaveBeenCalledTimes(1);
+
+      calls = [];
+      const relaunched = startProcess();
+      await relaunched.installCheck.runInstallCheck();
+      expect(calls).toEqual(['read marker']);
+      await expect(relaunched.session.loadToken()).resolves.toBe(NEW_TOKEN);
+    });
+
+    it('does nothing when the check found or wrote the marker', async () => {
+      const first = startProcess();
+      await first.installCheck.confirmInstall(); // also waits for the check
+      expect(calls).toEqual(['read marker', 'delete session', 'write marker']);
+
+      calls = [];
+      const relaunched = startProcess();
+      await relaunched.installCheck.confirmInstall();
+      expect(calls).toEqual(['read marker']);
+    });
+
+    it('a failed write: one attempt per call, a warning, never rejects', async () => {
+      FileSystem.writeAsStringAsync.mockImplementation(async () => {
+        calls.push('write marker');
+        throw new Error('disk full');
+      });
+      const { installCheck } = startProcess();
+      await installCheck.runInstallCheck();
+      await expect(installCheck.confirmInstall()).resolves.toBeUndefined();
+      expect(calls).toEqual(['read marker', 'delete session', 'write marker', 'write marker']);
+      expect(warnings()).toEqual(['Could not write the install marker: disk full', 'Could not write the install marker: disk full']);
+    });
+
+    it('a write that never answers is given up after STEP_TIMEOUT_MS', async () => {
+      jest.useFakeTimers();
+      SecureStore.deleteItemAsync.mockRejectedValueOnce(new Error('interaction not allowed'));
+      const { installCheck } = startProcess();
+      await installCheck.runInstallCheck();
+      FileSystem.writeAsStringAsync.mockImplementationOnce(() => new Promise(() => {}));
+      const confirm = installCheck.confirmInstall();
+      await jest.advanceTimersByTimeAsync(installCheck.STEP_TIMEOUT_MS);
+      await confirm;
+      expect(warnings()).toEqual([
+        'Could not remove the stored session: interaction not allowed',
+        `Could not write the install marker: no answer within ${installCheck.STEP_TIMEOUT_MS} ms`,
+      ]);
+    });
+  });
+
   it('makes no network call (F5): the module imports only the marker store and the session', () => {
     const source = require('fs').readFileSync(require('path').join(__dirname, '../../../mobile/src/services/installCheck.js'), 'utf8');
     const imports = [...source.matchAll(/^import .* from '([^']+)';$/gm)].map((match) => match[1]);
