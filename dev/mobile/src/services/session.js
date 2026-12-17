@@ -9,6 +9,9 @@
 //
 // The current token is also cached in memory, so the api and socket services can attach it
 // synchronously. loadToken() fills the cache at startup.
+//
+// The iOS Keychain outlives deleting the app, so a reinstalled app would find the old session
+// there: services/installCheck.js wipes it on the first launch after an install (BUG-019).
 import * as SecureStore from 'expo-secure-store';
 
 export const SESSION_TOKEN_KEY = 'devradar.session_token';
@@ -17,6 +20,32 @@ const STORE_OPTIONS = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVIC
 
 let currentToken = null;
 
+// Set while a delete of the stored token is pending or after it failed: the stored item may still
+// hold a session this process meant to end, so loadToken() does not bring it back (spec 11 F3).
+// Cleared by a delete that succeeds or by saveToken(), which overwrites the item.
+let storedTokenUntrusted = false;
+
+/** @param {unknown} err @returns {string} the error's message only, never a stored value */
+function messageOf(err) {
+  return err && typeof err.message === 'string' ? err.message : 'unknown error';
+}
+
+/**
+ * Deletes the stored token.
+ * @returns {Promise<boolean>} false if secure storage refused (logged with its message only)
+ */
+async function deleteStoredToken() {
+  storedTokenUntrusted = true;
+  try {
+    await SecureStore.deleteItemAsync(SESSION_TOKEN_KEY, STORE_OPTIONS);
+  } catch (err) {
+    console.warn('Could not remove the stored session:', messageOf(err));
+    return false;
+  }
+  storedTokenUntrusted = false;
+  return true;
+}
+
 /** @returns {string | null} the session token in use, or null when signed out */
 export function getToken() {
   return currentToken;
@@ -24,14 +53,19 @@ export function getToken() {
 
 /**
  * Reads the stored token into memory (app start). Unreadable storage (e.g. the Keychain item was
- * created on another device) behaves as signed out.
+ * created on another device) behaves as signed out, and so does a stored token this process
+ * failed to delete (it is not read at all).
  * @returns {Promise<string | null>}
  */
 export async function loadToken() {
+  if (storedTokenUntrusted) {
+    currentToken = null;
+    return null;
+  }
   try {
     currentToken = await SecureStore.getItemAsync(SESSION_TOKEN_KEY, STORE_OPTIONS);
   } catch (err) {
-    console.warn('Secure storage unavailable:', err.message);
+    console.warn('Secure storage unavailable:', messageOf(err));
     currentToken = null;
   }
   return currentToken;
@@ -45,7 +79,19 @@ export async function loadToken() {
  */
 export async function saveToken(token) {
   await SecureStore.setItemAsync(SESSION_TOKEN_KEY, token, STORE_OPTIONS);
+  storedTokenUntrusted = false;
   currentToken = token;
+}
+
+/**
+ * Removes any stored session, whoever it belongs to, and empties the in-memory one: the first
+ * launch after an install (services/installCheck.js). Never throws.
+ * @returns {Promise<boolean>} true if the stored item is gone; false if secure storage refused the
+ *   delete (the stored token is then not loaded again in this process)
+ */
+export async function wipeStoredSession() {
+  currentToken = null;
+  return deleteStoredToken();
 }
 
 /**
@@ -61,11 +107,8 @@ export async function saveToken(token) {
 export async function clearToken(expectedToken) {
   if (expectedToken !== undefined && (currentToken === null || expectedToken !== currentToken)) return false;
   currentToken = null;
-  try {
-    await SecureStore.deleteItemAsync(SESSION_TOKEN_KEY, STORE_OPTIONS);
-  } catch (err) {
-    // The in-memory session is already gone; the stored token is still checked on next launch.
-    console.warn('Could not remove the stored session:', err.message);
-  }
+  // A failed delete is logged; the in-memory session is already gone, and the stored token is not
+  // loaded again in this process (it is still read on the next launch).
+  await deleteStoredToken();
   return true;
 }

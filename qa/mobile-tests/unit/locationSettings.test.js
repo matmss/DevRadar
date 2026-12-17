@@ -26,6 +26,13 @@ jest.mock('expo-secure-store', () => {
     deleteItemAsync: jest.fn(async (key) => { store.delete(key); }),
   };
 });
+// The app has launched on this install before: the install marker exists, so the first-launch check
+// (src/services/installCheck.js, spec 11) keeps the stored session.
+jest.mock('expo-file-system/legacy', () => ({
+  documentDirectory: 'file:///app/Documents/',
+  getInfoAsync: async () => ({ exists: true, isDirectory: false }),
+  writeAsStringAsync: async () => {},
+}));
 jest.mock('expo-web-browser', () => ({ openAuthSessionAsync: jest.fn() }));
 jest.mock('expo-crypto', () => ({
   CryptoDigestAlgorithm: { SHA256: 'SHA-256' },
