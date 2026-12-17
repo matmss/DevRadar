@@ -1202,11 +1202,22 @@ existed) is found (Q5, US-8).
   (never migrated to another device), excluded from Android Auto Backup by the
   `expo-secure-store` config plugin. Never AsyncStorage. The session survives relaunches until
   the token expires (7 days, Q3). The token is also cached in memory so requests can attach it
-  synchronously. **On iOS it also survives deleting the app** (BUG-019, open, a product decision):
-  iOS does not remove an app's Keychain items on uninstall, so a reinstalled app restores the old
-  session until the token expires (Android's store is app data and goes with the app). The usual
-  fix is a first-launch flag in the app's defaults (which an uninstall does remove) that deletes
-  the stored session before restoring it.
+  synchronously. **Deleting the app signs out** (BUG-019, fixed 2026-12-17, spec
+  `dev/docs/11-reinstall-sign-out-spec.md`): iOS does not remove an app's Keychain items on
+  uninstall, so before restoring, `SessionContext.restore` runs `services/installCheck.js` once per
+  process. It reads an install marker (`services/installMarker.js`: the file
+  `devradar.install-marker` in the app's document directory, `expo-file-system/legacy`, which the
+  OS deletes with the app; never in the Keychain or expo-secure-store; outside Android Auto Backup,
+  whose rules from the expo-secure-store plugin include only shared preferences; content a
+  constant). No marker (first launch after an install): `wipeStoredSession()`, then the marker is
+  written, and the restore finds no token: "Entrar com GitHub", no message. Same path on Android
+  (D3), where the store already went with the app. The E2E launch token is taken after the check,
+  so a fresh install with one starts signed in. Failures fail toward signed out without blocking:
+  an unreadable marker counts as absent; an unwritable one means another wipe next launch; a
+  refused delete keeps the old token out of `loadToken` for this process and skips the marker, so
+  the next launch retries; each step is bounded at 3 s (`STEP_TIMEOUT_MS`); warnings carry the
+  error message only. The first update shipping this cannot tell an update from a reinstall, so
+  signed-in users were signed out once (D2, accepted before release).
 - **Using the session:** `GET /search` sends `Authorization: Bearer <token>`; the socket sends
   it in the handshake `auth` payload (`socket.auth = { token }`), never in the query. Any 401
   (whatever its body) or a socket `connect_error` with a token code ends the session and shows

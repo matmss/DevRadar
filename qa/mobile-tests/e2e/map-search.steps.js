@@ -264,9 +264,9 @@ defineFeature(feature, (test) => {
 
   test('Without a session token the app shows the sign-in screen', ({ given, then, and }) => {
     given('the app is launched without a session token', async () => {
-      // A fresh install: no stored session, and no launch argument. On iOS the Keychain (where
-      // expo-secure-store keeps the session) outlives an uninstall, so it is reset as well.
-      if (device.getPlatform() === 'ios') await device.clearKeychain();
+      // A fresh install and no launch argument. On iOS the Keychain (where expo-secure-store keeps
+      // the session) outlives the reinstall; the app removes that session on the first launch after
+      // an install (BUG-019, fixed), so no Keychain reset is needed.
       await launchAppWithRetry({ delete: true, newInstance: true });
     });
 

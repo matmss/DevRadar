@@ -6,13 +6,9 @@ appId: com.matmss.mobile
 # sign-in screen with "Login cancelado". Works whether or not the backend or GitHub answer,
 # since nothing is submitted. Android goes back (`back`); iOS first asks whether the app may use
 # the backend's host to sign in, and the flow answers "Cancel" there.
-# On iOS clearState leaves the Keychain (the stored session) alone: reset it, or the session of an
-# earlier flow signs this launch in.
-- runFlow:
-    when:
-      platform: iOS
-    commands:
-      - clearKeychain
+# On iOS clearState (uninstall + install) leaves the Keychain (an earlier flow's session) alone;
+# the app removes that session on the first launch after an install (BUG-019, fixed), so the
+# launch starts signed out without a Keychain reset.
 - launchApp:
     clearState: true
 - runFlow:

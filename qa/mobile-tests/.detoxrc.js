@@ -18,9 +18,9 @@
 // directory, export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer for every command
 // (build, Detox, Maestro). Detox 20.51.4 also needs applesimutils (`brew tap wix/brew`, trusting
 // the third-party tap, then `brew install applesimutils`): it runs `applesimutils --list` on every
-// run to find the simulator, and `--clearKeychain` for device.clearKeychain(), which the sign-in
-// scenario needs on iOS (BUG-019). The location permission and position go through `xcrun simctl`
-// (privacy / location), not applesimutils.
+// run to find the simulator. No scenario resets the Keychain any more (BUG-019 fixed: the app signs
+// out on the first launch after an install). The location permission and position go through
+// `xcrun simctl` (privacy / location), not applesimutils.
 const IOS_DEVICE = process.env.DETOX_IOS_DEVICE || 'iPhone 17';
 
 /** @type {Detox.DetoxConfig} */

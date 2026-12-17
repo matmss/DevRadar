@@ -312,8 +312,10 @@ server {
 - **Expo Go cannot sign in:** its `exp://` scheme is refused. Use a development or release build.
 - **Android maps need `GOOGLE_MAPS_API_KEY`** in the build environment, or the map crashes.
   BUG-016 is open: markers have not been checked with a real key (`qa/docs/05-bug-tracker.md`).
-- **iOS keeps the session in the Keychain**, which survives deleting the app. BUG-019 is open
-  and needs a product decision.
+- **Deleting the app signs out** (BUG-019, fixed): the iOS Keychain keeps the stored token after
+  an uninstall, but the app removes it on the first launch after an install. The first release
+  build with this fix signs every signed-in user out once, update or reinstall (it cannot tell them
+  apart; accepted before the first release).
 - The app is WebSocket-only. Its WebSocket `Origin` is the API URL it dials (section 4).
 
 ## 8. Clocks
