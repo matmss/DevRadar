@@ -54,6 +54,15 @@ Added during the CI-hygiene review, PR #78 (2026-11-18):
 - mongodb-memory-server postinstall (local mode) downloads into node_modules/.cache unless MONGOMS_DOWNLOAD_DIR is set; emulate CI with an empty HOME (`HOME=<scratch> npm ci --foreground-scripts`), since the real ~/.cache/mongodb-binaries on this Mac already holds a binary and is probed second. Delete the ~170 MB probe binaries after.
 - Workflow guards live in qa/backend-tests/unit/workflowHygiene.test.js (QA-CI-1..4, local branch qa/pr78-ci-hygiene-review, if merged). It uses `yaml` hoisted from @cucumber/cucumber.
 
+Added during the startup Mongo retry review, spec 10 (2026-12-15):
+
+- MongoMemoryServer default is mongod 8.3.16 since #110 (MMS 10.4.3 -> 12.0.0); checked with buildInfo. Docs saying "7.0.x" are stale.
+- Real driver errors without a real failure: a fake mongod (OP_QUERY `ismaster` handshake answered per connection, optional delay; QA `features/support/fake-mongod.js` if merged, scratchpad retry-qa/fakes.js) reproduces MongoPoolClearedError, old wire versions, non-mongod ports in ~2 s. A fake UDP DNS server + `dns.setServers` (child: `-r` preload) gives real querySrv EREFUSED/ESERVFAIL/ENODATA at once; a silent one gives ETIMEOUT only after ~50 s (c-ares defaults, driver retries once), so unit tests use `new dns.promises.Resolver({ timeout: 100, tries: 1 })` for the same error.
+- One-feature cucumber runs from an agent worktree's qa/backend-tests: `--config` needs NINE `../` to reach /private/tmp (8 gives MODULE_NOT_FOUND).
+- Retry-loop unit tests: a fake `connect` that always throws plus `sleep: async () => {}` is a microtask-only infinite loop (Jest OOM after a minute; a Promise.race timeout never fires). Make the fake succeed on the 2nd call so a wrongly retried error still ends the loop.
+- macOS: a "port free?" probe that binds 127.0.0.1 succeeds while a 0.0.0.0 or `::` listener holds the port, and 127.0.0.1 clients then reach that holder (scratchpad retry-qa/wildcard.js). Also probe with a connect (expect ECONNREFUSED).
+- c-ares rejects a misformatted SRV name (`cluster0..example.net`) with EBADNAME locally, no DNS server asked: a deterministic offline DNS failure for child-process tests.
+
 **Why:** each cost a wasted run or produced a false pass.
 **How to apply:** use this when writing backend probes or log-assertion steps; see [[auth-review-findings]] if it is ever written.
 
@@ -151,3 +160,24 @@ Added during the multi-instance PR1 review (shared auth state in Mongo, 2026-11-
 - Mutation/fix scripts: `String.replace(from, to)` turns `$$NOW` into `$NOW` in `to`; always pass a function (`() => to`).
 - Fix-tree runner: scratchpad mi1/{fixrun.sh,fix.js} (copies dev/backend src+scripts and qa/backend-tests, symlinks 3 node_modules, `fix` arg applies candidate fixes).
 - PR1 re-check (7489f27): mutant runner scratchpad mi1/{mutrun.sh,mut.js} (MODES env; `<mode>-oldstep` swaps in an older step file to prove a step rewrite dropped a kill). At load 18-32 a mode can die in BeforeAll ("Instance failed to start within 10000ms") and the web suite takes 7 min with timeouts in profile*.feature; re-run at lower load before blaming the change (web went 52/55 -> 55/55).
+
+Added during the multi-instance PR4 review (deploy guide, docs only, 2026-12-15):
+
+- Real-process probes of `node dev/backend/src/index.js` (startup order, exit codes, TRUST_PROXY, Origin check, outage/recovery): `npm ci` in the worktree's dev/backend, then a standalone mongod: `/usr/local/bin/mongod` (8.x; `--fork` is refused on macOS, run it as a background task) or `~/.cache/mongodb-binaries/mongod-x64-darwin-4.4.29` / `-7.0.24` for version checks. Spawn with `env -i PATH HOME ...` so no .env leaks in; there is no `timeout` binary, use `perl -e 'alarm N; exec @ARGV' node ...`. Raw WebSocket upgrade with http.request + `upgrade`/`response` events shows 101 vs engine.io's 400 "Forbidden" (scratchpad pr4/{probe.js,outage.js}).
+- Initial-connect failures all crash index.js (unhandled rejection, exit 1): unreachable ~30 s; bad credentials / unresolvable SRV (querySrv) within ~1 s; a plain unresolvable host is ~30 s (MongooseServerSelectionError: getaddrinfo ENOTFOUND). QA suites never run mongod 4.4 (MongoMemoryServer default 7.0.24, nothing pins it).
+
+Added during the multi-instance PR5 health review (2026-12-16):
+
+- Subset runs without rewriting tracked reports: scratch cuke.js with `paths: process.env.FEATURES.split(',')` and `format: ['progress']`, run `../node_modules/.bin/cucumber-js --config <nine ../>private/tmp/.../cuke.js` from qa/backend-tests (FEATURES='features/**/*.feature' for the full suite).
+- Health seams: "with a MongoDB check I control" instances expose `world.checks[name].pings` / `.mode` / `.delayMs`; a probe "in flight" = start a supertest call with `.then()` and poll `pings` until it grows (health-review.steps.js).
+- Async-check races (state read before an await, answer/log after it) are cheapest to prove with the service's unit seams (fake bus + held ping + injected `now`), then once over HTTP.
+- Express res.json adds a weak ETag and answers 304 to a matching If-None-Match on any 2xx route, Cache-Control: no-store notwithstanding; OPTIONS on any path is the CORS preflight (204) or Express's auto "GET, HEAD" 200 for a disallowed Origin, never the JSON 404.
+
+Added during the multi-instance PR6 review (graceful shutdown, 2026-12-16):
+
+- One or a few features without touching qa/reports: a scratch cucumber config whose `paths` come from an env var (`QA_FEATURES=features/a.feature,features/b.feature`), formats `progress`+`summary` only, passed as `--config` with nine `../` from qa/backend-tests (scratchpad pr6-qa/cuke.js). `--dry-run` over all features catches ambiguous/undefined steps in seconds.
+- shutdown.js (createShutdown) can be probed with a plain `http.Server` and a stub context (`realtime.ownsRequest/close`, `writesByAccount.size`, `beginShutdown`, `bus.idle`, `accountLeases.idle`, `close`), no Mongo (scratchpad pr6-qa/pipeline-probe.js, unit/shutdownReview.test.js).
+- HTTP pipelining probe: one raw `net` socket, two requests in one write. Node emits 'request' for both at once (both handlers run); a `Connection: close` on the first answer destroys the socket after it and the second answer is never sent. Two PUTs of one account make it deterministic; PUT + DELETE races (the bodyless DELETE can reach the queue first).
+- Res 'close' fires when the CLIENT hangs up, not when the handler ends: "requests in flight" counted by res 'close' miss aborted requests whose handler still runs. Hold a pre-queue read (devOwnership findDevByLogin = `Dev.collection.findOne({ github_username })`) with an own-property override, then `req.destroy()` the client.
+- `mongoose.connection.close()` during an in-flight first connect (readyState 2, MongoDB down) never settles until the attempt ends (serverSelectionTimeoutMS, 30 s default); `connection.getClient().close(true)` ends it at once (connect rejects MongoTopologyClosedError). The startup-retry backoff after attempt 1 is 500-1000 ms, so "signal right after the first failed attempt" scenarios can land in attempt 2 under load.
+- PR6 re-check (aa1effb): a leak check for long-lived tracking structures needs no internals: WeakRef the objects, force GC in Jest with `v8.setFlagsFromString('--expose-gc'); const gc = vm.runInNewContext('gc')`, and keep a control group (unit/shutdownRecheck.test.js). Never call the module's status()/purge in that test, it hides the leak. Bash calls over ~180 s get moved to the background: keep bounded wait loops under 170 s.

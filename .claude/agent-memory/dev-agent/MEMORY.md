@@ -12,3 +12,7 @@
 - [Multi-instance PR0-PR3](project_multi_instance_phases.md) - serverContext per server; PR1 Mongo $$NOW stores, time steps age docs; invert per phase
 - [Jest can't reach Mongo](project_jest_mongodb_driver.md) - unit/ Jest + driver 7 handshake fails; DB-backed checks go in Cucumber
 - [One backend feature](project_cucumber_single_feature.md) - CLI paths merge with cucumber.js; use npm test -- --config <relative scratch config>
+- [Fix doc inaccuracies inline](feedback_fix_doc_inaccuracies_inline.md) - docs PRs fix stale CLAUDE.md/README/arch/comments in-PR, record in spec
+- [iOS E2E quirks](project_ios_e2e_quirks.md) - marker testIDs (avatar-<_id>, BUG-018), Keychain survives uninstall, Maestro flow order, CI-mode Metro
+- [iOS toolchain on Intel Mac](project_ios_toolchain.md) - no brew cocoapods (llhttp upgrade broke node), DEVELOPER_DIR=Xcode, applesimutils tap
+- [Mongo hang testing](project_mongo_hang_testing.md) - driver ignored op timeoutMS on ping (~90 s); SIGSTOP a scratch mongod for real hangs
