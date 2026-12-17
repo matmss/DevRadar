@@ -1,6 +1,7 @@
 // Steps of startup-retry.feature (spec dev/docs/10-startup-mongo-retry-spec.md): the real backend
 // as a child process (support/backend-process.js) against a MongoMemoryServer of its own, started
-// late, stopped, restarted or with access control, per scenario.
+// late, stopped, restarted or with access control, per scenario. graceful-shutdown.feature's
+// child-process scenarios (@backend-process, multi-instance PR6) reuse these steps and hooks.
 const { Before, After, Given, When, Then } = require('@cucumber/cucumber');
 const net = require('net');
 const { expect } = require('chai');
@@ -32,7 +33,7 @@ const STACK_FRAME = /^\s+at /m;
 const WAIT_MS = 25000;
 const STEP_TIMEOUT = { timeout: WAIT_MS + 5000 };
 
-Before({ tags: '@startup-retry' }, function () {
+Before({ tags: '@startup-retry or @backend-process' }, function () {
   this.backendProcesses = [];
   this.backendTempDirs = [];
   this.scenarioMongods = [];
@@ -41,7 +42,7 @@ Before({ tags: '@startup-retry' }, function () {
   this.fakeDnsServers = [];
 });
 
-After({ tags: '@startup-retry', timeout: 30000 }, async function () {
+After({ tags: '@startup-retry or @backend-process', timeout: 30000 }, async function () {
   await stopBackendProcesses(this);
   for (const client of this.mongoClients) await client.close(true).catch(() => {});
   for (const mongod of this.scenarioMongods) {

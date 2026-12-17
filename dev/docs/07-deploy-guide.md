@@ -11,10 +11,10 @@ here is in [`00-architecture.md`](00-architecture.md) ("Live push bus", "Account
 "Authentication"). This guide links to it and does not repeat it. The scope and acceptance
 criteria of this guide are in [`06-deploy-guide-spec.md`](06-deploy-guide-spec.md).
 
-**What it describes.** This is the code as of PR5 (December 2026). It has liveness and
-readiness endpoints, `GET /healthz` and `GET /readyz` (section 9). There is **no graceful
-shutdown yet**. It is planned (section 14), and this guide will change when it lands. Anything
-the guide could not check is listed in section 15, "Not verified".
+**What it describes.** This is the code as of PR6 (December 2026). It has liveness and
+readiness endpoints, `GET /healthz` and `GET /readyz` (section 9), and a **graceful shutdown**
+on `SIGTERM`/`SIGINT` (section 10). Anything the guide could not check is listed in section 15,
+"Not verified".
 
 ## Contents
 
@@ -121,6 +121,9 @@ environment win over `.env`.
 | `AUTH_RATE_LIMIT_MAX` | No | Should be | `60` | Sign-in requests (`GET /auth/github`, the callback, `POST /auth/token`) per IP per 15 minutes. A sign-in uses 3. |
 | `AUTH_SESSION_RATE_LIMIT_MAX` | No | Should be | `600` | `GET /auth/me` per IP per 15 minutes. |
 | `PROFILE_RATE_LIMIT_MAX` | No | Should be | `30` | `PUT`/`DELETE /devs/me` per GitHub account per 15 minutes. |
+| `SHUTDOWN_DRAIN_DELAY_MS` | No | Should be | `5000` | After the first `SIGTERM`, how long `/readyz` answers 503 while everything is still served, before the port closes (section 10). Make it longer than your load balancer's readiness polling needs to take the instance out (interval times failure threshold). `0`: no delay. `SIGINT` always skips it. |
+| `SHUTDOWN_REQUEST_WAIT_MS` | No | Should be | `10000` | How long requests in flight and running profile writes get to finish once the port is closed (section 10). |
+| `SHUTDOWN_TIMEOUT_MS` | No | Should be | `25000` | The hard ceiling of the whole shutdown: exit code 1 when reached. Never lower than `SHUTDOWN_DRAIN_DELAY_MS` + `SHUTDOWN_REQUEST_WAIT_MS` + 8000 (the four 2 s steps): a lower value is raised to that sum, with a warning at startup, but never past 2147483647 (the largest timer delay; with such values the ceiling can cut the last steps short). **The orchestrator's grace period** (Kubernetes `terminationGracePeriodSeconds`, Docker's `--stop-timeout`, systemd `TimeoutStopSec`) **must be at least this plus a margin: 30 s with the defaults** (Docker's default is 10 s: raise it). |
 
 About the three rate limits:
 
@@ -129,6 +132,10 @@ About the three rate limits:
   everywhere.
 - A value that is not a positive whole number silently falls back to the default (no warning).
 - If `TRUST_PROXY` is wrong, the per-IP limits count the wrong address (section 4).
+
+The three shutdown settings are different: a value that is not a whole number of milliseconds
+from 0 to 2147483647 (`abc`, `-1`, `1.5`, `5s`) falls back to its default **with one warning at
+startup**, `Shutdown configuration warning: ...` (section 12).
 
 ## 3. What is shared and what is per instance
 
@@ -429,7 +436,10 @@ guide claims nothing beyond the behaviours above.
   use (or not allowed) can only be seen when listening, after MongoDB is connected: one line,
   `Could not listen on port <N> (Error, code EADDRINUSE). Check PORT and that no other process uses it.`,
   then exit 1.
-- A signal (`SIGTERM`, `SIGINT`) while retrying ends the process at once: nothing is held yet.
+- A signal (`SIGTERM`, `SIGINT`) while retrying stops the retry and the process exits with code
+  0 (the graceful shutdown, section 10, with nothing to drain): the port never opens and nothing
+  is held yet. A connection attempt in flight is ended at once (the driver's client is closed),
+  so the exit code is 0 there too.
 - If MongoDB was reachable at start and goes away later, the process keeps running and the
   driver reconnects by itself (section 11): no retry lines then.
 
@@ -449,8 +459,8 @@ every route. A trailing slash or other letter case (`/healthz/`, `/READYZ`) and 
 
 `GET /readyz` is 200 only if all of these hold, checked in this order:
 
-1. The instance is not draining. Nothing turns this on yet: it is the switch graceful shutdown
-   (PR6) will use. Once on, it stays on until the process ends.
+1. The instance is not draining. The graceful shutdown (section 10) turns this on at the first
+   `SIGTERM` or `SIGINT`. Once on, it stays on until the process ends.
 2. It has started: the server listens and the push bus was started.
 3. The push bus has reached `tailing` since start, and is neither `disabled` (a `dev_events` that
    is not capped, section 1: this instance would push to its own sockets only) nor `stopped`.
@@ -525,57 +535,97 @@ address (200 expected).
 
 ## 10. Shutdown and rolling deploys
 
-**Today `index.js` registers no `SIGTERM` or `SIGINT` handler.** A stop signal ends the process
-at once. `context.close()` exists: it stops the bus tailer, drains queued bus writes and
-releases this instance's leases. It is idempotent and bounded at 2 s even with MongoDB down.
-But it only runs when the HTTP server closes, and nothing closes it on a signal. So when an
-instance is stopped:
+**Graceful shutdown** (multi-instance PR6, spec
+[`09-graceful-shutdown-spec.md`](09-graceful-shutdown-spec.md), `dev/backend/src/shutdown.js`;
+architecture "Shutdown"). `index.js` handles `SIGTERM` and `SIGINT`. On the first one it logs
+`Shutting down (SIGTERM)` and, with the defaults:
 
-- **Its WebSockets drop.** socket.io-client reconnects by itself, through the proxy, to another
-  instance. Pushes missed in the gap are not replayed: clients catch up on their next search.
-- **Leases it held are not released.** They expire within 15 s, by MongoDB's clock.
-  Until then, writes of those accounts on other instances (`POST /devs`, `PUT`/`DELETE
-  /devs/me`) wait up to 5 s from their arrival and may answer **503 `profile_busy`** with
-  `Retry-After: 1`. Web and mobile show "Perfil ocupado, tente novamente." and keep the
-  session. A sign-in waits at most 1 s for the lease and still succeeds.
-- **Writes in flight** may or may not have reached the database. Behind a proxy, their clients
-  get the proxy's error (e.g. 502).
-  - Proxies may re-send such a request to another instance. nginx's default
-    `proxy_next_upstream error timeout` re-sends idempotent methods, including `PUT` and
-    `DELETE`, after an upstream error, as long as nothing was sent to the client yet.
-  - A write that committed but got no answer was stopped while holding its account lease: the
-    answer goes out when the task settles, and the lease is released after that. So the re-sent
-    request usually finds the stopped instance's lease still held (10 to 15 s left), waits its
-    5 s and answers 503 `profile_busy` (`Retry-After: 1`).
-  - Only the client's retry after that can see the effect of the first attempt: a committed
-    `DELETE /devs/me` then answers 404 `dev_not_found`, and a `PUT /devs/me` is applied (and
-    pushed) again.
-  - A request that failed before its write started is simply served by the other instance.
-  - To get the error instead, set `proxy_next_upstream off;` (no failover at all), or keep the
-    default and accept the re-send.
-  - The nginx part comes from nginx's documentation and was not run, and the lease outcome is
-    derived from the code (section 15).
-- **Bus events still queued** on that instance are lost. Other instances' clients catch up on
-  their next search.
+1. **`GET /readyz` answers 503 at once** (draining, section 9). Nothing else changes: every route,
+   writes included, and the sockets are served as before. A load balancer that polls `/readyz`
+   takes the instance out of its pool meanwhile.
+2. **It waits `SHUTDOWN_DRAIN_DELAY_MS` (5 s).** `SIGINT` (Ctrl-C) skips this wait.
+3. **The port closes**: new connections are refused, idle keep-alive connections are closed, and
+   the last answer still to come on each connection carries `Connection: close`, so no new
+   request starts on it (a request already pipelined behind an earlier answer is answered too).
+4. **Requests in flight and running profile writes finish**, at most `SHUTDOWN_REQUEST_WAIT_MS`
+   (10 s), and get their normal answers. A request whose client hung up is still waited for until
+   its handler is done, so its write is announced and hands its lease back like any other.
+5. **Every socket is disconnected** with a plain transport close (at most 2 s): socket.io-client
+   (the mobile app uses its default reconnection) reconnects by itself, through the proxy, to
+   another instance, since this one no longer listens. Pushes missed in the gap (about a second)
+   are not replayed: clients catch up on their next search. A client that has not answered the
+   close after 2 s (a phone gone silent) is dropped, with one info line; that does not make the
+   exit code 1, since nothing is lost.
+6. **The last live events are written to the bus and the account leases are handed back** (at
+   most 2 s), with their watermark, so the next write of those accounts, on any instance, runs at
+   once and its events follow in database order. No `profile_busy` for them.
+7. **The context closes** (bus tailer stopped, any lease still held released; at most 2 s), then
+   **the MongoDB connection** (at most 2 s).
+8. **Exit code 0**, with `Shutdown complete; exiting with code 0`. **Exit code 1** if any wait
+   was cut short (one warn line names it, section 12), if the whole took `SHUTDOWN_TIMEOUT_MS`
+   (25 s), or if **a second signal** (either kind) arrived: that one exits at once.
 
-Graceful shutdown is planned as PR6 (section 14). The architecture doc already notes that it
-"should stop taking requests first and wait (bounded) for running tasks, and only then release
-their leases" (architecture "Account leases", "Lifecycle").
+The bounds add up to at most 23 s with the defaults (5 + 10 + 4 x 2), under the 25 s ceiling.
+**Give the process at least `SHUTDOWN_TIMEOUT_MS` plus a margin before your platform kills it:**
+30 s with the defaults (section 2). Kubernetes' default `terminationGracePeriodSeconds` is 30;
+Docker's `docker stop` waits 10 s by default, so set `--stop-timeout 30` (Compose:
+`stop_grace_period: 30s`). These platform values come from their documentation and were not
+run (section 15).
+
+A signal before the first MongoDB connection (section 9) stops the retry and exits with code 0:
+nothing listens, nothing is held. `npm run dev` (nodemon) restarts by `SIGUSR2`, which is not
+handled: that process ends at once (development only).
+
+**What a stop still costs:**
+
+- **Sockets** move to another instance (above), with a gap of about a second.
+- **A write still running after the request wait** (a stuck MongoDB, a very slow request) loses
+  its lease at step 7: it finishes without it (it may overlap the next holder's write of the
+  account, architecture "Account leases", "Lost lease") or is cut by the exit; its client gets
+  no answer or the proxy's error. The exit code is 1.
+- **A process killed without the shutdown** (`SIGKILL`, a crash, or the grace period running
+  out) costs what any stop cost before PR6:
+  - **Leases it held are not released.** They expire within 15 s, by MongoDB's clock. Until
+    then, writes of those accounts on other instances (`POST /devs`, `PUT`/`DELETE /devs/me`)
+    wait up to 5 s from their arrival and may answer **503 `profile_busy`** with
+    `Retry-After: 1`. Web and mobile show "Perfil ocupado, tente novamente." and keep the
+    session. A sign-in waits at most 1 s for the lease and still succeeds.
+  - **Its WebSockets drop** (the clients reconnect elsewhere, as above).
+  - **Bus events still queued** on that instance are lost. Other instances' clients catch up on
+    their next search.
+  - **Writes in flight** may or may not have reached the database. Behind a proxy, their
+    clients get the proxy's error (e.g. 502).
+    - Proxies may re-send such a request to another instance. nginx's default
+      `proxy_next_upstream error timeout` re-sends idempotent methods, including `PUT` and
+      `DELETE`, after an upstream error, as long as nothing was sent to the client yet.
+    - A write that committed but got no answer was stopped while holding its account lease: the
+      answer goes out when the task settles, and the lease is released after that. So the
+      re-sent request usually finds the stopped instance's lease still held (10 to 15 s left),
+      waits its 5 s and answers 503 `profile_busy` (`Retry-After: 1`).
+    - Only the client's retry after that can see the effect of the first attempt: a committed
+      `DELETE /devs/me` then answers 404 `dev_not_found`, and a `PUT /devs/me` is applied (and
+      pushed) again.
+    - A request that failed before its write started is simply served by the other instance.
+    - To get the error instead, set `proxy_next_upstream off;` (no failover at all), or keep the
+      default and accept the re-send.
+    - The nginx part comes from nginx's documentation and was not run, and the lease outcome is
+      derived from the code (section 15).
 
 **Rolling deploy, one instance at a time** (keep at least one instance in the pool throughout):
 
 1. **Check the release** for changes to shared document shapes (see "Mixed versions" below). If
    there are any, do not roll it.
-2. **Remove the instance from the proxy pool**, so it gets no new requests. Its open WebSockets
-   stay until it stops. Nothing makes `/readyz` fail on purpose yet (the draining switch is for
-   PR6), so with a load balancer that polls it, take the instance out by the load balancer's own
-   means.
-3. **Drain.** Wait until the proxy shows no HTTP requests in flight to it, then a few more
-   seconds. After its last write, a lease is released once that write's bus events are written
-   (at most 2 s). This wait comes from the code and was not measured (section 15).
-4. **Stop it** (`SIGTERM`; it exits at once).
-5. **Start the new version** with the same configuration (section 2).
-6. **Check it** before it takes traffic:
+2. **Send `SIGTERM`** to the instance. Its `/readyz` answers 503 at once, and for
+   `SHUTDOWN_DRAIN_DELAY_MS` (5 s) it keeps serving everything while a load balancer that polls
+   `/readyz` takes it out of the pool: set the delay longer than that takes (polling interval
+   times failure threshold). With a load balancer that does not poll `/readyz`, remove the
+   instance from the pool by the load balancer's own means first, then send `SIGTERM`.
+3. **Wait for it to exit**, at most `SHUTDOWN_TIMEOUT_MS` (25 s). Exit code 0 and
+   `Shutdown complete; exiting with code 0`: everything finished in time. Exit code 1: read the
+   `Shutdown: ...` warn line (section 12); a write cut by the request wait may need checking.
+   Its sockets have already moved to the other instances.
+4. **Start the new version** with the same configuration (section 2).
+5. **Check it** before it takes traffic:
    - wait until the log shows `Server listening on port N`: it is printed only once the first
      MongoDB connection succeeded (section 9). `MongoDB connection attempt <n> failed (...)` warn
      lines mean it is not connected yet (its port is closed): do not add it back while they go
@@ -588,9 +638,9 @@ their leases" (architecture "Account leases", "Lifecycle").
      200 means MongoDB writes are failing: check the user's rights (section 1);
    - none of these lines appeared: `Could not build ...`, `Live event bus disabled`,
      `Live event bus: tailing stopped`, `Invalid auth configuration`.
-7. **Add it back to the pool** (a load balancer that polls `/readyz` does this by itself once
+6. **Add it back to the pool** (a load balancer that polls `/readyz` does this by itself once
    it answers 200).
-8. Repeat for the next instance.
+7. Repeat for the next instance.
 
 **Mixed versions during the roll (not verified).** While old and new instances run together,
 they share every collection and accept each other's tokens (same `JWT_SECRET`). No shared
@@ -602,9 +652,10 @@ Rule:
 - Instead, stop all old instances before starting new ones (a short outage), or confirm in that
   release's PR that both versions read each other's documents.
 
-**Restarting all instances at once** loses nothing stored in MongoDB. Only writes in flight and
-queued bus events are lost, as above. Sessions survive, since tokens are verified with
-`JWT_SECRET` and there is no server-side session. Sockets reconnect once an instance is back.
+**Restarting all instances at once** loses nothing stored in MongoDB. With `SIGTERM`, requests
+in flight finish and queued bus events are written first; a process killed without the shutdown
+loses them, as above. Sessions survive, since tokens are verified with `JWT_SECRET` and there
+is no server-side session. Sockets reconnect once an instance is back.
 
 ## 11. MongoDB outages
 
@@ -695,7 +746,7 @@ called; no id, URI or error message.
 | Level | Text | Meaning | Action |
 |---|---|---|---|
 | info | `Readiness: ready, GET /readyz answers 200` | The instance became ready (the first time, or again) | None |
-| warn | `Readiness: not ready (draining), GET /readyz answers 503` | `beginDraining()` was called (PR6) | None: it is leaving the pool |
+| warn | `Readiness: not ready (draining), GET /readyz answers 503` | A graceful shutdown began (section 10) | None: it is leaving the pool |
 | warn | `Readiness: not ready (bus_disabled), GET /readyz answers 503` | `dev_events` is not capped (the `Live event bus disabled` error line says more) | Fix `dev_events` (section 1), then restart |
 | warn | `Readiness: not ready (bus_not_tailing), GET /readyz answers 503` | The bus has stopped (`tailing stopped`, or the instance is closing) | Look for bus lines; restart if `tailing stopped` |
 | warn | `Readiness: not ready (mongodb_unreachable), GET /readyz answers 503` | The MongoDB connection is closed, or a ping failed or took more than 1 s | Check MongoDB (section 11) |
@@ -733,11 +784,29 @@ logs `Live event bus: tailing failed, re-opening (...)`).
 | warn | `Account lease: the previous live event of github_id <id> had not reached this instance's sockets after 2000 ms; pushing anyway (<N> time(s) since the last line)` (at most once a minute) | This instance's tailer lags | Look for bus re-open lines |
 | warn | `Account lease: could not release the lease of github_id <id> (<driver error>); it expires within 15000 ms` | Release failed | Check MongoDB |
 
+**Shutdown** (`shutdown.js`, `config/shutdown.js`, section 10). No id, token, URI or request data.
+`<N>` is the step's bound in ms.
+
+| Level | Text | Meaning | Action |
+|---|---|---|---|
+| warn | `Shutdown configuration warning: <VARIABLE>="<value>" is not a whole number of milliseconds from 0 to 2147483647; using the default, <N>` (at startup) | An invalid `SHUTDOWN_*` value (section 2) | Fix the variable |
+| warn | `Shutdown configuration warning: SHUTDOWN_TIMEOUT_MS=<N>[ (the default)] is lower than the sum of the shutdown steps' bounds (<M>); using <M>` (at startup) | The ceiling was raised | Raise `SHUTDOWN_TIMEOUT_MS`, and the grace period with it |
+| info | `Shutting down (SIGTERM)` or `(SIGINT)` | The first signal: the shutdown began | None |
+| warn | `Shutdown: requests or profile writes still running after <N> ms (their account leases are released next); continuing` | The request wait was cut short: those writes lose their lease; exit code 1 | Look for slow MongoDB or stuck requests; maybe raise `SHUTDOWN_REQUEST_WAIT_MS` |
+| info | `Shutdown: dropped <N> socket connection(s) still open after 2000 ms; continuing` | Clients that never answered the WebSocket close (gone silent) were disconnected; not counted as cut short (exit code unaffected) | None |
+| warn | `Shutdown: live events or account lease hand-backs still pending after 2000 ms; continuing` | The bus or the lease releases were slow: other instances may see a write's events late, or wait for a lease | Check MongoDB |
+| warn | `Shutdown: closing the bus and account leases took 2000 ms or more; continuing` | Same, at the context close | Check MongoDB |
+| warn | `Shutdown: the MongoDB connection did not close within 2000 ms; continuing` | MongoDB unresponsive | Check MongoDB |
+| warn | `Shutdown: the <step> step failed (<error class>); continuing` | A step threw | Report it |
+| warn | `Shutdown: not done after <N> ms (SHUTDOWN_TIMEOUT_MS); exiting with code 1` | The ceiling ended it | Look at the lines before |
+| warn | `Shutdown: second signal (<signal>); exiting now with code 1` | A second signal forced the exit | None, if you meant it |
+| info | `Shutdown complete; exiting with code <0 or 1>` | Done; 1 if a wait above was cut short | 1: read the warn lines above |
+
 **Requests and ownership**
 
 | Level | Text | Meaning | Action |
 |---|---|---|---|
-| warn | `Gave up on <METHOD> <path>: profile_busy (503)` | Contention, or a lease left by a stopped instance (up to 15 s) | Occasional: none. Sustained: investigate. |
+| warn | `Gave up on <METHOD> <path>: profile_busy (503)` | Contention, or a lease left by an instance killed without its shutdown (up to 15 s) | Occasional: none. Sustained: investigate. |
 | error | `Unhandled error on <METHOD> <path>: <stack>` | Any 500. With MongoDB failing, the stack starts `SharedStateError: <operation> failed: <error class>[ (code ...)]` (the code part only when the driver error has one) | Check MongoDB, then the stack |
 | warn | `Rejected request to <METHOD> <path>: <body-parser type> (<status>)` | Malformed or too-large JSON | None |
 | error | `Socket handshake verification failed: <error name>` | The token check itself failed (e.g. unusable `JWT_SECRET`) | Check `JWT_SECRET` |
@@ -806,6 +875,9 @@ Short versions. The architecture sections have the reasoning.
   - Publish wait before release: 2 s.
   - Watermark wait for the next holder's local pushes: 2 s. Past that, the account is marked
     superseded for up to 10 s (at most 10000 accounts) ("Account leases", "Event order").
+  - Shutdown: drain delay 5 s, request wait 10 s, then 2 s each for sockets, the last events
+    and lease hand-backs, the context close and the MongoDB close; 25 s in all at most
+    (section 10). A write still running after the request wait loses its lease.
 - **Input caps:** at most 30 techs of 50 characters each (`validateDevInput.js`). JSON bodies at
   most 100 kb. Session tokens stay well under 2048 bytes (the `expo-secure-store` limit).
 - **Sockets are checked at connect only.** An open socket outlives its token's expiry
@@ -818,7 +890,7 @@ Short versions. The architecture sections have the reasoning.
 | Id | Gap | Plan |
 |---|---|---|
 | F-1 | No health or readiness endpoint: a load balancer could not check MongoDB or the bus | **Done** (PR5): [`08-health-endpoint-spec.md`](08-health-endpoint-spec.md). `GET /healthz` and `GET /readyz`, public and not rate limited (section 9) |
-| F-2 | No graceful shutdown on `SIGTERM`/`SIGINT`: a stop costs up to 15 s of `profile_busy` for accounts mid-write, and drops queued events | **PR6**: [`09-graceful-shutdown-spec.md`](09-graceful-shutdown-spec.md) (proposed; its readiness input, `context.beginDraining()`, shipped with PR5) |
+| F-2 | No graceful shutdown on `SIGTERM`/`SIGINT`: a stop cost up to 15 s of `profile_busy` for accounts mid-write, and dropped queued events | **Done** (PR6): [`09-graceful-shutdown-spec.md`](09-graceful-shutdown-spec.md). Readiness 503, drain delay, bounded waits for requests, sockets, events and leases, exit 0 or 1 within `SHUTDOWN_TIMEOUT_MS` (section 10) |
 | F-3 | No metrics and no structured logs | Not planned yet |
 | F-4 | Old polling mobile builds need one instance or sticky sessions | Decide whether to drop polling once those builds age out |
 | F-5 | A failed first MongoDB connection crashed the process instead of retrying | **Done**: [`10-startup-mongo-retry-spec.md`](10-startup-mongo-retry-spec.md). Transient errors are retried without limit, fatal ones exit 1 with one line, and the port opens only once connected (section 9) |
@@ -882,7 +954,7 @@ Each item says what was checked and what was not.
     refused until then and serves after, the indexes and the bus start marker appear; a malformed
     URI and a real wrong password (a MongoDB with access control) exit 1 at once with one line; an
     unresolvable host is retried; no credential, host or URI reaches the log; `SIGTERM`/`SIGINT`
-    while retrying end the process at once; a MongoDB restart after the first connection needs no
+    while retrying end the process within 1 s (exit code 0 since PR6, nothing listening); a MongoDB restart after the first connection needs no
     restart. After QA's review, also with fakes on 127.0.0.1: a DNS server refusing the SRV
     lookup of a `mongodb+srv://` URI (retried), a server answering as MongoDB 4.2 (retried, the
     line names `MongoCompatibilityError`), a MongoDB that drops between handshakes
@@ -914,6 +986,30 @@ Each item says what was checked and what was not.
     Kubernetes samples were not run), separate processes or hosts, MongoDB failures other than a
     stopped or paused mongod (a network partition, a replica set failover), and how long the
     driver takes to report a dead connection on a real network.
-- **The drain wait in section 10.** It is derived from the code (a lease is released at most 2 s
-  after its write's events were published), not measured.
+- **The graceful shutdown (section 10, F-2).**
+  - Checked (`qa/backend-tests/features/graceful-shutdown.feature`, `unit/shutdown.test.js`,
+    `unit/shutdownConfig.test.js`): every acceptance criterion of the spec. In process, with two
+    or three `createServer()` instances on 127.0.0.1 and shortened bounds: `/readyz` 503 at once
+    while every other route is served; the listener closing after the drain delay (at once for
+    `SIGINT`); a write held in flight finishing with its 200, its event reaching another
+    instance, its lease stored free with its watermark before the exit; a third instance getting
+    the account's events in database order across the shutdown; new connections refused, idle
+    keep-alive connections closed and the last answers sent with `Connection: close`; a stuck
+    write cut by the request wait (exit 1); the ceiling and a second signal (exit 1 at once); a
+    real `socket.io-client` (WebSocket only, default reconnection) behind a small TCP balancer
+    in the test, disconnected with `transport close`, reconnecting by itself to the other
+    instance and getting its next push; a raw WebSocket client that never answers the close,
+    dropped after 2 s with exit 0; a lease hand-back written 500 ms late, waited for. After QA's
+    review (`graceful-shutdown-review.feature`): two pipelined `PUT`s both answered; a `PUT`
+    whose client hung up before its write was queued, still waited for and written; a signal
+    during a first-connection attempt (exit 0 at once); and (unit) a ceiling raised past the
+    largest timer delay. With the real `index.js` as a child process (real
+    signals, default timings): exit 0 with the listener closing no sooner than 5 s after
+    `SIGTERM`, the mongoose connection closed before the exit, no lease held, data and bus
+    untouched; `SIGINT` at once; a second signal; a paused (`SIGSTOP`) MongoDB with a request
+    stuck (exit 1 within the ceiling); invalid settings; a signal during the startup retry.
+  - Not checked: a real load balancer or orchestrator (removal from the pool on `/readyz` 503,
+    grace periods, `docker stop`, Kubernetes), the mobile app on a real phone reconnecting
+    through a proxy (the reconnect is proven at protocol level only), separate hosts, and a
+    replica set.
 - **Mixed versions during a rolling deploy** (section 10).

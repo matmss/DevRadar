@@ -42,7 +42,21 @@ without limit with backoff (driver subclasses and DNS lookups with no usable ans
 credentials/malformed URI/unknown errors exit 1 with one line (class, code and topology type only,
 never the URI or host); `PORT` is checked first; the port is closed until then, so `Server
 listening on port N` means MongoDB is connected (not authorized). Its `startup` AbortController
-stops the retry (for PR6). The harnesses never run `index.js` (`startup-retry.feature` spawns it).
+stops the retry: a signal while retrying exits 0 without listening (an attempt in flight is ended by
+force-closing the driver client). The harnesses never run `index.js` (`startup-retry.feature` spawns it).
+**Graceful shutdown** (multi-instance PR6, `src/shutdown.js` + `src/config/shutdown.js`, spec
+`dev/docs/09-graceful-shutdown-spec.md`, ops in `dev/docs/07-deploy-guide.md` section 10):
+`index.js` installs it on `process` for SIGTERM/SIGINT (`createServer()` installs nothing). First
+signal: `context.beginShutdown()` (`/readyz` 503), wait `SHUTDOWN_DRAIN_DELAY_MS` (5000; SIGINT skips
+it), `server.close()` (the last answer of each connection gets `Connection: close`, never an earlier
+pipelined one), wait for API requests in flight (until the handler ended the response, even if the
+client hung up) and `writesByAccount.size() === 0` up to `SHUTDOWN_REQUEST_WAIT_MS` (10000),
+`realtime.close()` (transport close, clients reconnect elsewhere; sockets still open after 2 s are
+destroyed with one info line, not counted as cut short), `bus.idle()` + `accountLeases.idle()`
+(leases handed back with their watermark), `context.close()`, `mongoose.connection.close()` (2 s
+each), then exit 0, or 1 if a wait was cut short. `SHUTDOWN_TIMEOUT_MS` (25000, raised to drain +
+request + 8000 if lower, at most 2147483647) or a second signal exits 1 at once. Invalid values:
+default plus one startup warning. Orchestrator grace period: at least 30 s with the defaults.
 
 ### Web (`dev/web/`)
 ```bash
@@ -135,7 +149,9 @@ tests. **No runtime state is a module singleton:** each `createApp()`/`createSer
 fresh server context (`src/serverContext.js`: Socket.io + `connections`, the push `bus`, the OAuth state and
 one-time code stores, the three rate limiters, the `writesByAccount` queue and its `accountLeases`, and the announcer /
 `devOwnership` queue operations bound to them, the readiness state `health` (PR5, below), plus `start()`/`close()` and
-`beginDraining()` (one-way: `/readyz` answers 503 from then on; for graceful shutdown, PR6, nothing calls it yet); `createServer()` returns `{ app, server, context }`,
+`beginDraining()` (one-way: `/readyz` answers 503 from then on) and `beginShutdown()`/`isShuttingDown()` (PR6:
+draining plus a one-way flag; while set, `app.js`'s server `close` listener does not call `context.close()`, the
+graceful shutdown does, after the lease hand-back); `createServer()` returns `{ app, server, context }`,
 also `app.locals.context`). Controllers and routes are factories over it (`createRoutes`,
 `createDevController`, `createAuthController`, `createHealthController`). Since multi-instance PR1 the stores and limiters
 keep their data in MongoDB, shared by every instance (see Auth); since PR2 live pushes are shared
@@ -287,8 +303,10 @@ Routes (`dev/backend/src/routes.js`):
   residual risks in `dev/docs/00-architecture.md` "Account leases"). Multi-key writes (`runAll`) take
   the local keys, then the leases, both in sorted order; don't add another lock order. Sign-in's
   `refreshLoginAtSignIn` catches both errors (sign-in still succeeds). `context.close()` stops renewals,
-  frees held leases (bounded 2 s; a future graceful shutdown should wait for running tasks first) and
-  refuses new ones. The legacy CLI takes no lease and sends no event (its single-document conditional
+  frees held and parked leases (bounded 2 s; parked ones **without** their watermark) and refuses new
+  ones, so the graceful shutdown calls it only after running tasks finished (request wait) and
+  `accountLeases.idle()` (every parked lease released the normal way, after its bus publishes); a task
+  still running after the request wait loses its lease early. The legacy CLI takes no lease and sends no event (its single-document conditional
   writes exclude the API's). Route new per-user writes through `inAccountOrder`/`inLoginOrder`.
   `validateDevInput` caps techs at 30 entries of 50 characters (POST and PUT).
   Running more than one instance: `dev/docs/07-deploy-guide.md`.
@@ -307,7 +325,7 @@ Routes (`dev/backend/src/routes.js`):
   holds; a failed insert logs one warn line (no payload) and never fails the request (clients
   reconcile on their next search). A non-capped `dev_events` logs an error and leaves that instance
   local-only. `createServer()` starts tailing on `listening` and `context.close()` (called on server
-  `close`) stops it, bounded at 2 s even with MongoDB down. Each bus document is handled on its own
+  `close`, or by the graceful shutdown after `bus.idle()`) stops it, bounded at 2 s even with MongoDB down. Each bus document is handled on its own
   (a bad one is skipped and counted, logged at most once a minute); a document's own `ts` never
   moves the resume point past the server's "now" (estimated from the last marker), and one dated
   more than 2 s past it (hand-written, or written before a mongod clock step back) is skipped, never
@@ -434,6 +452,12 @@ rather than a single cross-language framework:
   (auth.steps.js) also moves their stored expiry back, leases included (`support/shared-state.js`
   `ageSharedState`). The web harness `/__test__/reset`
   empties devs only, as before (its limits are 100000).
+  `graceful-shutdown.feature` (`@graceful-shutdown`, PR6) drives `createShutdown` in process (signals
+  from an emitter, an `exit` stub that snapshots the instance, short bounds, a stand-in mongoose: the
+  suite's connection must stay open) and the real `index.js` as a child process (`@backend-process`:
+  `startup-retry.steps.js`'s steps and hooks, real signals, default timings); QA's
+  `graceful-shutdown-review.feature` (`@graceful-shutdown-review`) adds pipelining, a client that hung
+  up, and a signal during a first-connection attempt.
 - `qa/mobile-tests/` — Detox + `jest-cucumber` is the primary suite (`.detoxrc.js` targets
   `Pixel_6a_API_34` emulator / `iPhone 17` simulator, `DETOX_IOS_DEVICE` overrides it); BUG-009
   (launch timeout) is fixed. Last runs 2026-12-08: Android 3 passed, 4 `@markers` scenarios

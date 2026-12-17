@@ -41,7 +41,13 @@
 //   health           liveness and readiness (PR5, services/health.js, GET /healthz and
 //                    GET /readyz): per instance, from `bus`'s state, the MongoDB connection and
 //                    this instance's start and draining flags. beginDraining() makes /readyz 503
-//                    for good (graceful shutdown, PR6, will call it; nothing does yet).
+//                    for good; the graceful shutdown (PR6, shutdown.js) calls it, through
+//                    beginShutdown(), as its first step.
+// Shutdown (PR6, shutdown.js, dev/docs/09-graceful-shutdown-spec.md): beginShutdown() drains and
+// hands the close over to the shutdown sequence, which closes this context itself (close(), its
+// step 7) only after the last writes' bus events and lease hand-backs (step 6). From then on the
+// HTTP server's `close` event no longer calls close() (app.js), so it cannot release the leases
+// ahead of those events.
 const { createRealtime } = require('./websocket');
 const { createDevEvents } = require('./services/devEvents');
 const { createDevEventBus } = require('./services/devEventBus');
@@ -73,14 +79,19 @@ const { createHealthController } = require('./controllers/HealthController');
  *   },
  *   start: () => void,
  *   beginDraining: () => void,
+ *   beginShutdown: () => void,
+ *   isShuttingDown: () => boolean,
  *   close: () => Promise<void>,
  * }} ServerContext
  *   `start()` begins receiving other instances' events (tailing the bus; app.js createServer
  *   calls it when the server listens) and marks the instance started for readiness.
  *   `beginDraining()` makes GET /readyz answer 503 from now on (one-way, idempotent; GET /healthz
- *   and every other route are unchanged). `close()` stops that and waits (bounded) for this
- *   instance's queued bus writes, and stops renewing and releases (bounded) the account leases
- *   this instance holds, refusing new ones; idempotent (app.js calls it when the server closes).
+ *   and every other route are unchanged). `beginShutdown()` (shutdown.js, step 1) is
+ *   beginDraining() plus: the server's `close` event no longer calls close(), the shutdown sequence
+ *   does (one-way, idempotent; `isShuttingDown()` tells). `close()` stops that and waits (bounded)
+ *   for this instance's queued bus writes, and stops renewing and releases (bounded) the account
+ *   leases this instance holds, refusing new ones; idempotent (app.js calls it when the server
+ *   closes, unless a shutdown is under way).
  */
 
 /**
@@ -125,6 +136,7 @@ function createServerContext({ eventBus = {}, accountLeases: leaseTimes = {}, he
   const signInStores = createSignInStores();
   const rateLimits = createRateLimiters();
   const health = createHealth({ ...healthOptions, bus });
+  let shuttingDown = false;
 
   return {
     realtime,
@@ -146,6 +158,11 @@ function createServerContext({ eventBus = {}, accountLeases: leaseTimes = {}, he
       health.started();
     },
     beginDraining: () => health.beginDraining(),
+    beginShutdown: () => {
+      shuttingDown = true;
+      health.beginDraining();
+    },
+    isShuttingDown: () => shuttingDown,
     close: () => Promise.all([bus.stop(), accountLeases.close()]).then(() => undefined),
   };
 }

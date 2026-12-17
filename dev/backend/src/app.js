@@ -53,8 +53,10 @@ function createApp({ beforeRoutes, context = createServerContext() } = {}) {
  * Creates the app plus the HTTP server Socket.io shares (not listening yet), around one fresh
  * server context. The context receives other instances' live events while the server listens:
  * it starts tailing the push bus on `listening` (no socket can connect before) and stops on
- * `close` (call `context.close()` to also wait for it). GET /readyz answers 503 until that start
- * (services/health.js).
+ * `close` (call `context.close()` to also wait for it), unless a graceful shutdown is under way
+ * (`context.beginShutdown()`, shutdown.js): that sequence closes the context itself, after the last
+ * writes' bus events. GET /readyz answers 503 until that start (services/health.js). No signal
+ * handler is installed here: index.js installs them (shutdown.js), the test harnesses do not.
  * @param {{ beforeRoutes?: (app: import('express').Express) => void }
  *   & import('./serverContext').ServerContextOptions} [options] - `eventBus`, `accountLeases`,
  *   `health`: serverContext.js options
@@ -68,7 +70,9 @@ function createServer({ beforeRoutes, eventBus, accountLeases, health } = {}) {
   // The Socket.io own-origin check trusts X-Forwarded-Host exactly when Express does (TRUST_PROXY).
   context.realtime.attach(server, { trustProxy: app.get('trust proxy fn') });
   server.on('listening', () => context.start());
-  server.on('close', () => { context.close(); });
+  server.on('close', () => {
+    if (!context.isShuttingDown()) context.close();
+  });
   return { app, server, context };
 }
 
