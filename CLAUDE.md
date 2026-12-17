@@ -380,9 +380,12 @@ Routes (`dev/backend/src/routes.js`):
   (`services/installMarker.js`, a file in the document directory via `expo-file-system/legacy`,
   deleted with the app; **never in the Keychain or expo-secure-store**) means a first launch after
   an install, so the stored session is wiped (`wipeStoredSession`), then the marker is written,
-  before the E2E launch token, `loadToken` and `GET /auth/me`. Failures fail toward signed out (a
-  refused delete: the old token is not loaded this launch, no marker, retried next launch), each
-  step bounded at 3 s. Tests that launch with a stored session mock the marker as present.
+  before the E2E launch token, `loadToken` and `GET /auth/me`; after a wipe the store is not read
+  again in that process until `saveToken` (iOS's delete never reports failure). Failures fail
+  toward signed out (a refused delete: the old token is not loaded this launch, no marker, retried
+  next launch), each step bounded at 3 s; every successful `saveToken` in `SessionContext` is
+  followed by `confirmInstall()`, which writes a marker the check could not, or the next launch
+  would wipe the new session. Tests that launch with a stored session mock the marker as present.
   The app scheme is **`com.matmss.mobile`** (must match `app.json`, `src/config.js`, the Android
   intent filter, the iOS `ios/mobile/Info.plist` `CFBundleURLSchemes` and every
   `PRODUCT_BUNDLE_IDENTIFIER` in `ios/mobile.xcodeproj/project.pbxproj`, and the backend
