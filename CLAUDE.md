@@ -96,7 +96,7 @@ Command Line Tools: `export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Devel
 system Ruby 2.6 (Expo SDK 57's pod scripts use `filter_map`): a Ruby from a version manager or
 Homebrew, then `gem install cocoapods` (no `sudo`), or Homebrew's `cocoapods`
 (`qa/mobile-tests/README.md` iOS setup). Detox on iOS also needs applesimutils (third-party tap
-`wix/brew`): simulator listing and `device.clearKeychain()`; location goes through `simctl`.
+`wix/brew`): simulator listing; location goes through `simctl`.
 
 **Mobile E2E sign-in (test builds only).** A build made with `EXPO_PUBLIC_E2E=1` (in the
 environment of Gradle/Xcode and Metro, never in a `dev/mobile/.env*` file) takes a session token
@@ -111,8 +111,10 @@ taken token's digest (`e2eSessionTokenTaken`). A launch argument that is not ado
 out (stored session removed). The token is never logged by the app.
 Android needs `GOOGLE_MAPS_API_KEY` in the build environment or the map crashes (BUG-016); Detox
 skips the `@markers` scenarios on Android (BUG-017). On iOS a marker is found by its avatar's
-testID `avatar-<_id>` (the `Marker`'s own `marker-<_id>` is not in the window, BUG-018), and the
-Keychain, so the session, outlives an uninstall (BUG-019, open). How to run: `qa/mobile-tests/README.md` (`npm run metro:e2e`, `npm run build:android`,
+testID `avatar-<_id>` (the `Marker`'s own `marker-<_id>` is not in the window, BUG-018). A fresh
+install (Maestro `clearState`, Detox `delete: true`) starts signed out, or as the launch token's
+user: the app's first-launch check wipes the session the iOS Keychain kept (BUG-019, fixed), so
+no flow resets the Keychain. How to run: `qa/mobile-tests/README.md` (`npm run metro:e2e`, `npm run build:android`,
 `npm run test:android` / `npm run maestro`; iOS: `metro:e2e:ios`, `build:ios`, `test:ios`).
 
 ### QA (`qa/` — separate npm workspace, install here too)
@@ -372,7 +374,18 @@ Routes (`dev/backend/src/routes.js`):
   ("Entrar com GitHub": PKCE via `expo-crypto` + `expo-web-browser` `openAuthSessionAsync`
   against the backend flow, `services/auth.js`); an unreachable backend shows
   `pages/SessionUnavailable.js`. The token lives in **`expo-secure-store`** (`services/session.js`),
-  never AsyncStorage; on iOS it is in the Keychain, which outlives deleting the app (BUG-019, open).
+  never AsyncStorage. On iOS it is in the Keychain, which outlives deleting the app, so
+  `SessionContext.restore` first runs `services/installCheck.js` (BUG-019, fixed; spec
+  `dev/docs/11-reinstall-sign-out-spec.md`), once per process, on both platforms: no install marker
+  (`services/installMarker.js`, a file in the document directory via `expo-file-system/legacy`,
+  deleted with the app; **never in the Keychain or expo-secure-store**) means a first launch after
+  an install, so the stored session is wiped (`wipeStoredSession`), then the marker is written,
+  before the E2E launch token, `loadToken` and `GET /auth/me`; after a wipe the store is not read
+  again in that process until `saveToken` (iOS's delete never reports failure). Failures fail
+  toward signed out (a refused delete: the old token is not loaded this launch, no marker, retried
+  next launch), each step bounded at 3 s; every successful `saveToken` in `SessionContext` is
+  followed by `confirmInstall()`, which writes a marker the check could not, or the next launch
+  would wipe the new session. Tests that launch with a stored session mock the marker as present.
   The app scheme is **`com.matmss.mobile`** (must match `app.json`, `src/config.js`, the Android
   intent filter, the iOS `ios/mobile/Info.plist` `CFBundleURLSchemes` and every
   `PRODUCT_BUNDLE_IDENTIFIER` in `ios/mobile.xcodeproj/project.pbxproj`, and the backend
@@ -464,8 +477,8 @@ rather than a single cross-language framework:
   skipped (BUG-017, open: Google Maps markers are no views); iOS 26.3 simulator 7/7, markers
   included. The steps change emulator-wide settings and restore them
   after the feature. `maestro/*.yaml` are black-box flows that need no Detox toolchain and match
-  by visible text/testID (8/8 on Android and on iOS, 2026-12-08; on iOS flows that need a signed-out
-  start run `clearKeychain`, BUG-019). Both start the app signed in
+  by visible text/testID (8/8 on Android and on iOS, 2026-12-08, before BUG-019's fix removed
+  their iOS `clearKeychain` steps). Both start the app signed in
   (E2E build, above) against `e2e/support/e2e-backend.js`: the web harness's
   `backend-server.js` + `auth-fixtures.js` reused on `127.0.0.1:3335` (app: `10.0.2.2:3335` on the
   Android emulator, `127.0.0.1:3335` on the iOS simulator) with a per-run JWT secret and a
@@ -479,8 +492,8 @@ rather than a single cross-language framework:
   descriptive, not aspirational.
 - Known **open** issues worth checking before you "fix" related behavior yourself:
   BUG-016 (Android map needs `GOOGLE_MAPS_API_KEY`; markers not seen with the placeholder key) and
-  BUG-017 (Android markers invisible to Detox/Maestro), above; BUG-019 (iOS: the session token in
-  the Keychain survives uninstalling the app; product decision pending). BUG-006 (auth + CORS) is fixed: browser origins must be in
+  BUG-017 (Android markers invisible to Detox/Maestro), above. BUG-019 (iOS: the Keychain session
+  survived uninstalling the app) is fixed by the first-launch check above. BUG-006 (auth + CORS) is fixed: browser origins must be in
   `CORS_ORIGINS` (`dev/backend/src/config/cors.js`, used by Express and Socket.io; requests with
   no `Origin`, like the native app's HTTP requests, are unaffected), so add any new web client origin there.
   The native app's WebSocket sends the backend's own origin (React Native sets it to the URL it

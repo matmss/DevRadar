@@ -24,8 +24,13 @@ const nativeState = {
   argumentDomain: {},
   persistentDomain: {},
   androidPendingToken: null,
+  // The app's document directory (expo-file-system), where the install marker lives (spec 11).
+  documents: new Map(),
 };
 globalThis.__qaE2ENative = nativeState;
+
+const DOCUMENT_DIR = 'file:///app/Documents/';
+const INSTALL_MARKER_URI = `${DOCUMENT_DIR}devradar.install-marker`;
 
 jest.mock('react-native/Libraries/Settings/NativeSettingsManager', () => ({
   __esModule: true,
@@ -42,6 +47,11 @@ jest.mock('expo-secure-store', () => ({
   getItemAsync: async (key) => (globalThis.__qaE2ENative.secureStore.has(key) ? globalThis.__qaE2ENative.secureStore.get(key) : null),
   setItemAsync: async (key, value) => { globalThis.__qaE2ENative.secureStore.set(key, value); },
   deleteItemAsync: async (key) => { globalThis.__qaE2ENative.secureStore.delete(key); },
+}));
+jest.mock('expo-file-system/legacy', () => ({
+  documentDirectory: 'file:///app/Documents/',
+  getInfoAsync: async (uri) => ({ exists: globalThis.__qaE2ENative.documents.has(uri), isDirectory: false }),
+  writeAsStringAsync: async (uri, contents) => { globalThis.__qaE2ENative.documents.set(uri, contents); },
 }));
 jest.mock('expo-web-browser', () => ({ openAuthSessionAsync: jest.fn() }));
 jest.mock('expo-crypto', () => ({
@@ -131,6 +141,9 @@ beforeEach(() => {
   nativeState.argumentDomain = {};
   nativeState.persistentDomain = {};
   nativeState.androidPendingToken = null;
+  // The app has launched on this install before (the first-launch check keeps a stored session).
+  nativeState.documents.clear();
+  nativeState.documents.set(INSTALL_MARKER_URI, '1');
   warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
 });
 afterEach(() => {

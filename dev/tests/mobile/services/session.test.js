@@ -114,6 +114,63 @@ describe('session storage', () => {
     await expect(session.clearToken()).resolves.toBe(true);
     expect(session.getToken()).toBeNull();
   });
+
+  it('does not load a stored token it failed to delete again in the same process', async () => {
+    const session = freshSession();
+    await session.saveToken('token-1');
+    SecureStore.deleteItemAsync.mockRejectedValueOnce(new Error('storage busy'));
+    await session.clearToken();
+    SecureStore.getItemAsync.mockClear();
+    await expect(session.loadToken()).resolves.toBeNull();
+    expect(SecureStore.getItemAsync).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith('Could not remove the stored session:', 'storage busy');
+
+    // A new sign-in overwrites the item: it is loaded again from then on.
+    await session.saveToken('token-2');
+    await expect(session.loadToken()).resolves.toBe('token-2');
+    // The next process reads the store as usual.
+    await expect(freshSession().loadToken()).resolves.toBe('token-2');
+  });
+
+  it('wipeStoredSession removes whatever is stored and empties memory (first launch after an install)', async () => {
+    SecureStore.__store.set('devradar.session_token', 'previous-install-token');
+    const session = freshSession();
+    await session.saveToken('token-1');
+    await expect(session.wipeStoredSession()).resolves.toBe(true);
+    expect(session.getToken()).toBeNull();
+    expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith('devradar.session_token', OPTIONS);
+    expect(SecureStore.__store.size).toBe(0);
+  });
+
+  it('after wipeStoredSession the store is not read in this process until saveToken, even if the delete resolved (QA-R19-2)', async () => {
+    SecureStore.__store.set('devradar.session_token', 'previous-install-token');
+    // iOS expo-secure-store: SecItemDelete's status is ignored, so a failed delete still resolves.
+    SecureStore.deleteItemAsync.mockResolvedValueOnce(undefined);
+    const session = freshSession();
+    await expect(session.wipeStoredSession()).resolves.toBe(true);
+    expect(SecureStore.__store.get('devradar.session_token')).toBe('previous-install-token');
+    await expect(session.loadToken()).resolves.toBeNull();
+    expect(SecureStore.getItemAsync).not.toHaveBeenCalled();
+
+    // A later "Sair"/401 delete that resolves does not lift it either.
+    await session.clearToken();
+    await expect(session.loadToken()).resolves.toBeNull();
+    expect(SecureStore.getItemAsync).not.toHaveBeenCalled();
+
+    await session.saveToken('token-1');
+    await expect(session.loadToken()).resolves.toBe('token-1');
+    expect(SecureStore.getItemAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('wipeStoredSession answers false when secure storage refuses, without throwing or logging the token', async () => {
+    SecureStore.__store.set('devradar.session_token', 'previous-install-token');
+    SecureStore.deleteItemAsync.mockRejectedValueOnce(new Error('interaction not allowed'));
+    const session = freshSession();
+    await expect(session.wipeStoredSession()).resolves.toBe(false);
+    expect(session.getToken()).toBeNull();
+    await expect(session.loadToken()).resolves.toBeNull();
+    expect(warn.mock.calls.flat().join(' ')).not.toContain('previous-install-token');
+  });
 });
 
 describe('token storage location', () => {

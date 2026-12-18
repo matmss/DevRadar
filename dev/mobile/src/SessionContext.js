@@ -7,6 +7,7 @@ import { setUnauthorizedHandler } from './services/api';
 import { signInWithGithub, fetchCurrentUser } from './services/auth';
 import { SIGN_IN_RESULT } from './services/authErrors';
 import { takeE2ELaunchToken } from './services/e2eLaunchSession';
+import { confirmInstall, runInstallCheck } from './services/installCheck';
 import { clearToken, getToken, loadToken, saveToken } from './services/session';
 import { disconnect as disconnectSocket, subscribeToAuthErrors } from './services/socket';
 import { initialSessionState, sessionReducer } from './services/sessionState';
@@ -39,13 +40,16 @@ export function SessionProvider({ children }) {
     if (launch.token) {
       try {
         await saveToken(launch.token);
-        return true;
       } catch (err) {
         console.warn('Could not store the E2E launch session:', err.message);
+        await clearToken();
+        return false;
       }
-    } else {
-      console.warn('Ignored an E2E launch argument that is not a session token.');
+      // As after a sign-in: the stored item is this install's session now (QA-R19-1).
+      await confirmInstall();
+      return true;
     }
+    console.warn('Ignored an E2E launch argument that is not a session token.');
     await clearToken();
     return false;
   }, []);
@@ -62,9 +66,13 @@ export function SessionProvider({ children }) {
     dispatch({ type: 'authFailed', code });
   }, []);
 
-  // Restores the stored session: GET /auth/me checks it and returns who is signed in.
+  // Restores the stored session: GET /auth/me checks it and returns who is signed in. In this
+  // order: the first-launch check (services/installCheck.js: a reinstalled app removes the session
+  // the iOS Keychain kept, BUG-019; once per process, so "Tentar novamente" does not run it again),
+  // then the E2E launch token (saved after that wipe), then the stored token, then GET /auth/me.
   const restore = useCallback(async () => {
     dispatch({ type: 'restoring' });
+    await runInstallCheck();
     if (!(await adoptE2ELaunchToken())) {
       dispatch({ type: 'signedOut' });
       return;
@@ -101,12 +109,18 @@ export function SessionProvider({ children }) {
         return;
       }
       try {
+        // The first-launch wipe must never remove a session saved after it (it has finished
+        // before the sign-in screen shows; this only makes the order explicit).
+        await runInstallCheck();
         await saveToken(result.token);
       } catch (err) {
         console.warn('Could not store the session:', err.message);
         dispatch({ type: 'signInFailed', result: { error: SIGN_IN_RESULT.FAILED } });
         return;
       }
+      // The stored item is now this install's session: write the marker if the first-launch check
+      // could not, or the next launch would wipe this session (QA-R19-1). Never rejects.
+      await confirmInstall();
       dispatch({ type: 'signedIn', user: result.user });
     } finally {
       signInInFlight.current = false;

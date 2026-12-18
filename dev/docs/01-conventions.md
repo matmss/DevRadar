@@ -64,7 +64,7 @@ Concretely, for new tests:
   because later 57.0.x need `@react-native/jest-preset` ^0.86.3, which
   conflicts with `react-native` 0.86.2 — only `qa/mobile-tests/` had Jest
   before, and that's the E2E/BDD layer, not this one). Mock native modules
-  (`expo-secure-store`, `expo-crypto`, `expo-web-browser`, `socket.io-client`)
+  (`expo-secure-store`, `expo-file-system/legacy`, `expo-crypto`, `expo-web-browser`, `socket.io-client`)
   at the boundary with `jest.mock`; `react-test-renderer` (shipped with
   `jest-expo`) is enough for provider/hook tests.
 

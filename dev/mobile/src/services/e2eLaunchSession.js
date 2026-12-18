@@ -1,7 +1,9 @@
 // E2E test builds only (qa/mobile-tests): lets a Detox or Maestro run start the app already signed
 // in, with a real session token for a test backend passed as the launch argument
 // "e2eSessionToken". SessionProvider stores it through services/session.js (saveToken) before it
-// restores the session, so the rest of the app runs unchanged.
+// restores the session, so the rest of the app runs unchanged. It is taken after the first-launch
+// check (services/installCheck.js), so on a fresh install the previous install's session is wiped
+// first and the launch token is then saved and adopted.
 //
 // Two gates, both needed (QA-E2E-1):
 //  - EXPO_PUBLIC_E2E=1 when the bundle was made. babel-preset-expo inlines EXPO_PUBLIC_* variables,
