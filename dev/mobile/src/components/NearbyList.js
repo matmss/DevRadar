@@ -51,18 +51,18 @@ const keyOf = (dev) => String(dev._id);
 /**
  * @param {{ devs: object[], onOpenProfile: (login: string) => void, header?: React.ReactNode }} props
  *   `devs` in the order to show (Main.js sorts them nearest first); `header` above the rows (the
- *   search error)
+ *   search error), fixed: it does not scroll away with them
  */
 function NearbyList({ devs, onOpenProfile, header = null }) {
   return (
     <View style={styles.container}>
+      {header}
       <FlatList
         testID="nearby-list"
         accessibilityRole="list"
         data={devs}
         keyExtractor={keyOf}
         renderItem={({ item }) => <NearbyRow dev={item} onOpenProfile={onOpenProfile} />}
-        ListHeaderComponent={header}
         ListEmptyComponent={(
           <Text testID="nearby-list-empty" style={styles.empty}>{NEARBY_MESSAGES.empty}</Text>
         )}

@@ -1269,9 +1269,12 @@ existed) is found (Q5, US-8).
   searches nothing. Rows show name ("Dev sem nome"), techs, bio, and a "Ver perfil" button
   (`navigation.navigate('Profile', ...)`) only when `githubLoginOf` gives a login, else "Perfil do
   GitHub indisponível"; the row itself is not touchable. A row's details are one accessibility
-  element, the button another. Each successful search announces its result count, and a toggle
+  element, the button another ("Ver perfil de <name> no GitHub"). Each successful search announces
+  its result count, a failed one its error, and a toggle
   press the view now shown (`announceForAccessibilityWithOptions`, `queue: true`); pushes announce
-  nothing. In the list view the search error is the list's first item. Android markers are still
+  nothing. In the list view the search error sits above the rows, outside the scrolling list. The
+  map's wrapper View is `collapsable={false}`, or Fabric would re-parent the native map on every
+  toggle (QA-N17-1). Android markers are still
   invisible to Espresso/Maestro (BUG-017), so the E2E suites check search results and live pushes
   on Android through the list's testIDs (`qa/mobile-tests/README.md`).
 

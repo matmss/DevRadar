@@ -132,8 +132,10 @@ describe('row text', () => {
   });
 
   it('labels the profile button with the name', () => {
-    expect(profileAccessibilityLabel({ name: 'Ana' })).toBe('Abrir perfil de Ana no GitHub');
-    expect(profileAccessibilityLabel({ name: '' })).toBe('Abrir perfil de Dev sem nome no GitHub');
+    expect(profileAccessibilityLabel({ name: 'Ana' })).toBe('Ver perfil de Ana no GitHub');
+    expect(profileAccessibilityLabel({ name: '' })).toBe('Ver perfil de Dev sem nome no GitHub');
+    // The visible text is part of the name (WCAG 2.5.3 Label in Name, QA-N17-2).
+    expect(profileAccessibilityLabel({ name: 'Ana' }).startsWith(NEARBY_MESSAGES.openProfile)).toBe(true);
   });
 
   it('has the decided texts (spec Q1, Q3)', () => {

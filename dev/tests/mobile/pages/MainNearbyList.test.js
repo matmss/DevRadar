@@ -569,7 +569,8 @@ describe('Main: the nearby devs list', () => {
       expect(details.findAll(node => node.props.testID === 'nearby-item-profile-near')).toHaveLength(0);
       const [button] = view.touchable('nearby-item-profile-near');
       expect(button.props.accessibilityRole).toBe('button');
-      expect(button.props.accessibilityLabel).toBe('Abrir perfil de Ana no GitHub');
+      // Starts with the visible text "Ver perfil" (Label in Name, QA-N17-2).
+      expect(button.props.accessibilityLabel).toBe('Ver perfil de Ana no GitHub');
 
       const [stale] = view.rowDetails('g1');
       expect(stale.props.accessibilityLabel).toBe('Dan. Nenhuma tech informada. Perfil do GitHub indisponível');
@@ -603,7 +604,7 @@ describe('Main: the nearby devs list', () => {
       expect(order()).toEqual(['nearby-list-backdrop', 'search-input', 'search-button', 'nearby-list-toggle', 'nearby-list']);
     });
 
-    it('in the list view the search error is the list\'s first item; back on the map it is where it was', async () => {
+    it('in the list view the search error stays above the rows, outside the scrolling list (QA-N17-4); back on the map it is where it was', async () => {
       searchAnswer = { devs: [NEAR] };
       const view = await mount();
       await view.search();
@@ -612,7 +613,13 @@ describe('Main: the nearby devs list', () => {
       await view.search();
       const [list] = view.byTestId('nearby-list');
       expect(view.byTestId('search-error')).toHaveLength(1);
-      expect(list.findAll(node => node.props.testID === 'search-error' && typeof node.type === 'string')).toHaveLength(1);
+      expect(list.findAll(node => node.props.testID === 'search-error' && typeof node.type === 'string')).toHaveLength(0);
+      // In the list's container (the nearest host View around the list), before the list itself.
+      let container = list.parent;
+      while (container && typeof container.type !== 'string') container = container.parent;
+      const inContainer = container.findAll(node => typeof node.type === 'string' && ['search-error', 'nearby-list'].includes(node.props.testID))
+        .map(node => node.props.testID);
+      expect(inContainer).toEqual(['search-error', 'nearby-list']);
       expect(view.byTestId('search-error')[0].props.accessibilityRole).toBe('alert');
       expect(view.rows()).toEqual(['near']);
 
@@ -645,7 +652,7 @@ describe('Main: the nearby devs list', () => {
       ]);
     });
 
-    it('announces nothing for live pushes or a failed search, and never moves the focus', async () => {
+    it('announces nothing for live pushes, and never moves the focus', async () => {
       searchAnswer = { devs: [MID] };
       const view = await mount();
       await view.search();
@@ -654,10 +661,38 @@ describe('Main: the nearby devs list', () => {
       await view.push('new-dev', NEAR);
       await view.push('dev-updated', { ...MID, techs: ['Go'] });
       await view.push('dev-deleted', { _id: 'near', github_username: 'near' });
-      searchAnswer = { fail: httpError(500, {}) };
-      await view.search();
       expect(announcedPolitely()).toHaveLength(before);
       expect(AccessibilityInfo.setAccessibilityFocus).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a 500', httpError(500, {}), MESSAGES.searchFailed],
+      ['a 503 profile_busy', httpError(503, { code: 'profile_busy' }), MESSAGES.profileBusy],
+    ])('announces a failed search\'s error politely, in either view (QA-N17-3): %s', async (_label, fail, message) => {
+      const view = await mount();
+      searchAnswer = { fail };
+      await view.search();
+      expect(announcedPolitely()).toEqual([[message, { queue: true }]]);
+      await view.toggle();
+      await view.search();
+      expect(announcedPolitely()).toEqual([
+        [message, { queue: true }],
+        ['Mostrando a lista de devs', { queue: true }],
+        [message, { queue: true }],
+      ]);
+      expect(AccessibilityInfo.setAccessibilityFocus).not.toHaveBeenCalled();
+    });
+
+    it('the map\'s wrapper is never collapsed, so the native map keeps its parent in both views (QA-N17-1)', async () => {
+      const view = await mount();
+      const wrapper = () => {
+        let node = view.byTestId('map-view')[0].parent;
+        while (node && !(typeof node.type === 'string' && node.props.importantForAccessibility !== undefined)) node = node.parent;
+        return node;
+      };
+      expect(wrapper().props.collapsable).toBe(false);
+      await view.toggle();
+      expect(wrapper().props.collapsable).toBe(false);
     });
   });
 

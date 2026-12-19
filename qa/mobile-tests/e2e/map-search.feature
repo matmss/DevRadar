@@ -14,7 +14,7 @@ Feature: Search and view developers on the map
   # @nearby-list: the same searches through the map screen's list view ("Ver lista",
   # dev/docs/12-nearby-list-spec.md). Its rows are real views on both platforms, so these run on
   # Android and iOS: the BUG-017 mitigation (marker visibility itself stays iOS only). Each one
-  # opens the list before searching, so the keyboard never covers the toggle.
+  # opens the list before searching (spec 6.2), so its own search fills the list.
 
   @smoke @P1
   Scenario: Without a session token the app shows the sign-in screen

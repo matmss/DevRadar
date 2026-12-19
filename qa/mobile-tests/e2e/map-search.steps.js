@@ -236,8 +236,9 @@ async function tapMarker(dev) {
 }
 
 /**
- * Shows the list view ("Ver lista", dev/docs/12-nearby-list-spec.md). Done before searching: the
- * toggle sits at the bottom of the screen, where an open keyboard would cover it.
+ * Shows the list view ("Ver lista", dev/docs/12-nearby-list-spec.md). Done before searching, as
+ * spec 6.2 asks: the toggle sits at the top (spec D2), but the list then starts empty, so each
+ * scenario sees its own search fill it.
  */
 async function openNearbyList() {
   await element(by.id('nearby-list-toggle')).tap();

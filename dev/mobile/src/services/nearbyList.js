@@ -91,10 +91,11 @@ export function rowAccessibilityLabel(dev) {
 
 /**
  * @param {object} dev
- * @returns {string} the profile button's label
+ * @returns {string} the profile button's label; it starts with the visible "Ver perfil" (Label in
+ *   Name, QA-N17-2)
  */
 export function profileAccessibilityLabel(dev) {
-  return `Abrir perfil de ${displayNameOf(dev)} no GitHub`;
+  return `Ver perfil de ${displayNameOf(dev)} no GitHub`;
 }
 
 /**

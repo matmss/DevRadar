@@ -265,7 +265,10 @@ function Main({ navigation }) {
       // A 401 already ended the session (SessionProvider shows the sign-in screen).
       if (mounted.current && !(err.response && err.response.status === 401)) {
         console.warn('Search failed:', err.response ? err.response.status : err.message);
-        setSearchError(requestFailureMessage(err, MESSAGES.searchFailed));
+        const failure = requestFailureMessage(err, MESSAGES.searchFailed);
+        setSearchError(failure);
+        // accessibilityRole="alert" alone is not spoken (QA-N17-3).
+        announcePolitely(failure);
       }
       return;
     }
@@ -338,9 +341,13 @@ function Main({ navigation }) {
 
   return(
     <View style={styles.screen}>
-      {/* Hidden from screen readers while the list covers it (it stays mounted, spec D1). */}
+      {/* Hidden from screen readers while the list covers it (it stays mounted, spec D1).
+          collapsable={false}: with only its default props (map view) Fabric would flatten this
+          View away, so every toggle would move the native map to another native parent, which
+          react-native-maps handles as a detach and re-attach (QA-N17-1). */}
       <View
         style={styles.map}
+        collapsable={false}
         importantForAccessibility={listVisible ? 'no-hide-descendants' : 'auto'}
         accessibilityElementsHidden={listVisible}
       >
@@ -412,7 +419,7 @@ function Main({ navigation }) {
         <Text testID="search-error" accessibilityRole="alert" style={styles.searchError}>{searchError}</Text>
       ) : null}
       {/* Last, after the search form and the toggle: screen readers reach them first. In the list
-          view the search error is the list's first item, above the rows. */}
+          view the search error sits above the rows, outside the scrolling list (QA-N17-4). */}
       {listVisible ? (
         <NearbyList
           devs={listedDevs}
@@ -573,6 +580,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#F2F2F2',
   },
   listSearchError: {
+    marginHorizontal: 20,
     marginBottom: 10,
     padding: 10,
     borderRadius: 4,
