@@ -658,6 +658,29 @@ Feature: Search and view developers on the map
   Scenario: A "dev-updated" event for a developer not on my map adds their marker
   Scenario: A live "dev-deleted" event removes the marker of a developer who deleted their profile
 
+  # The list view (FR-6.7, spec dev/docs/12-nearby-list-spec.md, BUG-017 mitigation): rows are
+  # real views, so these run on Android and iOS (qa/mobile-tests/e2e/map-search.feature
+  # @nearby-list). Each one opens the list ("Ver lista") first. The toggle itself, the sort order,
+  # dev-updated/dev-deleted rows and the announcements are covered by Jest
+  # (dev/tests/mobile/pages/MainNearbyList.test.js, services/nearbyList.test.js).
+  @smoke @nearby-list
+  Scenario: Searching by tech shows matching nearby developers in the list
+    Given developers matching "ReactJS" exist within 10km
+    And the app is signed in with the nearby devs list open
+    When I enter "ReactJS" in the search field and tap search
+    Then rows for the matching developers should appear in the list
+
+  @nearby-list
+  Scenario: A list row shows the developer's name and techs
+  @nearby-list
+  Scenario: Tapping a row's profile action opens the GitHub profile
+  @integration @nearby-list
+  Scenario: A live "new-dev" event adds a row without re-searching
+  @nearby-list
+  Scenario: The list says so when no developer matches
+  @nearby-list
+  Scenario: A developer whose GitHub login was displaced has no profile action
+
   @edge
   Scenario: Location permission denied
     Given location permission is denied

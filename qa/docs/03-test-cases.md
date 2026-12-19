@@ -468,6 +468,18 @@ Legend: **P** = Priority (P1 highest), **Type** = Functional / Regression / Inte
   - Screen readers: each new message (busy, denied, blocked, unavailable) is announced once (`AccessibilityInfo.announceForAccessibility`; `accessibilityRole="alert"` alone is not announced on Android); an unchanged message is not repeated on return to the app.
 - **Automated:** Jest `dev/tests/mobile/pages/Main.test.js` ("location", "location permission": both denied variants, open settings resolving/rejecting/throwing, foreground re-check granted/still denied/now blocked/no position, no re-check without a permission message or after unmount, one check in flight; "reading the position": busy state on launch/retry/return, timeout with fake timers then a working retry, a late position after the timeout shows the map, ignored after a retry (still reading or ended blocked), late reject silent, timer cleared on unmount; "announcements"). QA: `qa/mobile-tests/unit/locationSettings.test.js` (QA-LS-1: after a return-to-app read says granted, the screen must stop saying "bloqueada" and must not offer a "Tentar novamente" that does nothing while the position is read; "Sair" during a return-to-app check or the position read after it changes nothing, and the next session's screen asks afresh) and `qa/mobile-tests/unit/locationTimeout.test.js` (QA-LS-2: the 15 s position budget must not run out while the app is not in front, e.g. Android's "turn on location" dialog opened by `getCurrentPositionAsync`; guards: a retry after a timeout gets a fresh budget and ignores the late first answer, a throwing permission read releases the check, unmount while asking reads and announces nothing, AppState flaps while blocked announce nothing). Maestro `qa/mobile-tests/maestro/03-permission-denied-no-crash.yaml` (Android, first denial: the "Permita" message). Manual on a device: "Don't ask again" / second denial, "Abrir configurações", return from the settings, iOS.
 
+## TC-045 (Mobile) — Nearby devs list on the map screen (BUG-017 mitigation)
+- **Requirement:** FR-6.7, FR-6.4, FR-6.5, FR-6.6; spec `dev/docs/12-nearby-list-spec.md` AC-1 to AC-16 (decided 2026-12-19)
+- **Type:** Functional / Accessibility / Regression | **P1** (P2 for row content, empty state, displaced login)
+- **Steps / expected result:**
+  - Map shown: a "Ver lista" button (`nearby-list-toggle`, role button). Tapping it shows the list (`nearby-list`) and the button reads "Ver mapa"; tapping again shows the map with the same region and markers. Neither tap searches, reconnects the socket or re-creates the map. No toggle while locating, denied, blocked or unavailable.
+  - Before a search, or after one with no result: "Nenhum dev encontrado por aqui. Tente outras techs ou outra região." (`nearby-list-empty`).
+  - Search "ReactJS" with a ReactJS and a Go developer seeded: only the ReactJS developer's row (`nearby-item-<_id>`), with its name and techs; rows nearest first from the search's centre. A failed search keeps the rows and shows the error above them; a new search replaces them.
+  - "Ver perfil" (`nearby-item-profile-<_id>`) opens the Profile screen; a displaced (`_stale_...`) or invalid login shows "Perfil do GitHub indisponível" (`nearby-item-no-profile-<_id>`), no button, and tapping the row opens nothing.
+  - A registration nearby after the search adds a row without searching again (and the marker); `dev-updated` changes a row in place (re-sorted if it moved), `dev-deleted` removes it.
+  - Screen readers: the map is hidden from them while the list is shown; each row is one element "<name>. Techs: <techs>. [<bio>.] Perfil do GitHub disponível/indisponível" followed by the button "Abrir perfil de <name> no GitHub"; a search announces "N devs encontrados" (politely); live pushes announce nothing.
+- **Automated:** Jest `dev/tests/mobile/pages/MainNearbyList.test.js` and `services/nearbyList.test.js`; Detox `map-search.feature` `@nearby-list` (6 scenarios, Android and iOS); Maestro `02` and `07` (list rows on both platforms), `08-nearby-list-profile`. Device runs pending (spec 6.5). Manual: a TalkBack and a VoiceOver pass.
+
 ## TC-022 — Config portability: mobile base URL is hardcoded
 - **Requirement:** NFR-7
 - **Type:** Regression (infra) | **P1**
@@ -492,7 +504,7 @@ Legend: **P** = Priority (P1 highest), **Type** = Functional / Regression / Inte
 | FR-3 | TC-008, TC-009, TC-010, TC-027 |
 | FR-4 | TC-004, TC-005, TC-006, TC-019, TC-028, TC-031, TC-032, TC-038, TC-040, TC-041 |
 | FR-5 | TC-014, TC-015, TC-016, TC-029, TC-033, TC-037 |
-| FR-6 | TC-017, TC-018, TC-019, TC-020, TC-021, TC-030, TC-037 |
+| FR-6 | TC-017, TC-018, TC-019, TC-020, TC-021, TC-030, TC-037, TC-045 |
 | FR-7 | TC-012, TC-034, TC-035, TC-036 |
 | NFR-1/2 | TC-010 |
 | NFR-7 | TC-022 |
