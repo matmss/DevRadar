@@ -1,0 +1,57 @@
+appId: com.matmss.mobile
+---
+# Covers: map-search.feature "Tapping a row's profile action opens the GitHub profile"
+# (@nearby-list). Seeds a ReactJS developer about 1.5 km from the device, launches signed in, opens
+# the list view ("Ver lista", dev/docs/12-nearby-list-spec.md) before searching, searches "ReactJS"
+# and taps the row's "Ver perfil": the Profile screen opens. Android and iOS: the row and its
+# button are real views (BUG-017 mitigation).
+- runScript:
+    file: scripts/backend.js
+    env:
+      BACKEND_URL: ${MAESTRO_E2E_BACKEND_URL}
+      ACTION: reset
+- runScript:
+    file: scripts/backend.js
+    env:
+      BACKEND_URL: ${MAESTRO_E2E_BACKEND_URL}
+      ACTION: seed
+      LOGIN: e2e-react-dev
+      TECHS: ReactJS
+      LATITUDE: "-23.5405"
+      LONGITUDE: "-46.6233"
+- runFlow: subflows/launch-signed-in.yaml
+- extendedWaitUntil:
+    visible:
+      id: "search-input"
+    timeout: 30000
+- tapOn:
+    id: "nearby-list-toggle"
+# Before any search the list says nobody was found (never blank).
+- extendedWaitUntil:
+    visible:
+      id: "nearby-list-empty"
+    timeout: 10000
+- tapOn:
+    id: "search-input"
+- inputText: "ReactJS"
+# Android only: on iOS Maestro cannot dismiss the keyboard, and the search button sits above it.
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard
+- tapOn:
+    id: "search-button"
+- assertNotVisible:
+    id: "search-error"
+- extendedWaitUntil:
+    visible:
+      id: "nearby-item-profile-.*"
+    timeout: 15000
+- tapOn:
+    id: "nearby-item-profile-.*"
+# The Profile screen's header title (the WebView itself loads github.com, which the flow does not
+# depend on).
+- extendedWaitUntil:
+    visible: "Perfil GitHub"
+    timeout: 15000

@@ -1,6 +1,7 @@
 appId: com.matmss.mobile
 ---
-# Covers: map-search.feature "Searching by tech shows matching nearby developers as markers" (@smoke).
+# Covers: map-search.feature "Searching by tech shows matching nearby developers as markers" and
+# "... in the list" (@smoke).
 # Seeds a ReactJS developer and a Go developer about 1.5 km from the device (scripts/backend.js),
 # launches signed in (subflows/launch-signed-in.yaml) and searches "ReactJS" with the session token.
 - runScript:
@@ -49,8 +50,9 @@ appId: com.matmss.mobile
 - assertNotVisible:
     id: "search-error"
 - assertVisible: "Sair"
-# The marker: iOS only. On Android Google Maps draws markers itself (no view, no testID), and on
-# 2026-12-08 none showed with the E2E build's placeholder Maps key (BUG-016).
+# The marker: iOS only. On Android Google Maps draws markers itself (no view, no testID, BUG-017),
+# and on 2026-12-08 none showed with the E2E build's placeholder Maps key (BUG-016). The list view
+# below checks the same result on both platforms.
 - runFlow:
     when:
       platform: iOS
@@ -61,3 +63,17 @@ appId: com.matmss.mobile
             # (BUG-018).
             id: "avatar-.*"
           timeout: 15000
+# The list view ("Ver lista", dev/docs/12-nearby-list-spec.md): its rows are real views on Android
+# and iOS (the BUG-017 mitigation). The toggle sits at the top, clear of the keyboard iOS keeps open.
+- tapOn:
+    id: "nearby-list-toggle"
+- extendedWaitUntil:
+    visible:
+      id: "nearby-item-.*"
+    timeout: 15000
+# The ReactJS developer's row, and not the Go developer's. A regex: on iOS the row's details are
+# one accessibility element whose label starts with the name.
+- assertVisible: "E2E e2e-react-dev.*"
+- assertNotVisible: "E2E e2e-go-dev.*"
+- assertNotVisible:
+    id: "nearby-list-empty"
