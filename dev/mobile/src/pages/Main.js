@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -30,6 +30,8 @@ import {
 } from '../services/socket';
 import { upsertDev, removeDev } from '../services/devList';
 import { githubLoginOf } from '../services/githubLogin';
+import { NEARBY_MESSAGES, resultCountMessage, sortNearestFirst } from '../services/nearbyList';
+import NearbyList from '../components/NearbyList';
 import { getToken } from '../services/session';
 import { MESSAGES, requestFailureMessage } from '../services/authErrors';
 
@@ -88,6 +90,15 @@ function currentPositionWithin(ms, timerRef) {
   });
 }
 
+/**
+ * Says `message` to a screen reader without cutting off what it is saying (iOS queues it; Android
+ * has one kind of announcement). Never moves the focus.
+ * @param {string} message
+ */
+function announcePolitely(message) {
+  AccessibilityInfo.announceForAccessibilityWithOptions(message, { queue: true });
+}
+
 // Only reachable signed in (routes.js). /search and the socket both send the session token; an
 // auth failure from either ends the session in SessionProvider, which replaces this screen with
 // the sign-in screen (and unmounting closes the socket below).
@@ -109,6 +120,19 @@ function Main({ navigation }) {
   // no newer check has started: the status is then still the "unavailable" its timeout set (only
   // checks change it, and a return to the app does not check while it is "unavailable").
   const locationCheck = useRef(0);
+  // The list view ("Ver lista", spec dev/docs/12-nearby-list-spec.md): the same `devs`, nearest
+  // first from where the last search looked. The map stays mounted under the list, so its region
+  // and markers are untouched while the list is shown (spec section 9, D1).
+  const [listVisible, setListVisible] = useState(false);
+  const [searchCentre, setSearchCentre] = useState(null);
+  const listCentre = searchCentre || currentRegion;
+  const listedDevs = useMemo(
+    () => (listVisible ? sortNearestFirst(devs, listCentre) : devs),
+    [listVisible, devs, listCentre],
+  );
+  const openProfile = useCallback((login) => {
+    navigation.navigate('Profile', { github_username: login });
+  }, [navigation]);
 
   useEffect(() => {
     mounted.current = true;
@@ -250,12 +274,21 @@ function Main({ navigation }) {
     // belongs to another session, so neither show the result nor open a subscription.
     if (!mounted.current || getToken() !== token) return;
 
-    setDevs(response.data.devs);
+    const found = response.data.devs;
+    setDevs(found);
+    setSearchCentre({ latitude, longitude });
+    announcePolitely(resultCountMessage(Array.isArray(found) ? found.length : 0));
     connect(latitude, longitude, techs, token);
   }
 
   function handleRegionChanged(region) {
     setCurrentRegion(region);
+  }
+
+  function toggleList() {
+    const showList = !listVisible;
+    setListVisible(showList);
+    announcePolitely(showList ? NEARBY_MESSAGES.listShown : NEARBY_MESSAGES.mapShown);
   }
 
   if(!currentRegion) {
@@ -304,7 +337,13 @@ function Main({ navigation }) {
   }
 
   return(
-    <>
+    <View style={styles.screen}>
+      {/* Hidden from screen readers while the list covers it (it stays mounted, spec D1). */}
+      <View
+        style={styles.map}
+        importantForAccessibility={listVisible ? 'no-hide-descendants' : 'auto'}
+        accessibilityElementsHidden={listVisible}
+      >
       <MapView testID="map-view" onRegionChangeComplete={handleRegionChanged} initialRegion={currentRegion} style={styles.map}>
         {devs.map(dev => {
           // A displaced dev (its login now belongs to another GitHub account, auth slice 6) has no
@@ -331,6 +370,10 @@ function Main({ navigation }) {
           );
         })}
       </MapView>
+      </View>
+      {/* The list view's background: covers the map (and takes its touches) around the search
+          form and the toggle. */}
+      {listVisible ? <View testID="nearby-list-backdrop" style={styles.listBackdrop} /> : null}
       <View style={styles.searchForm}>
           <TextInput
             testID="search-input"
@@ -343,19 +386,51 @@ function Main({ navigation }) {
             onChangeText={text => setTechs(text)}
           />
 
-          <TouchableOpacity testID="search-button" onPress={loadDevs} style={styles.loadButton}>
+          {/* An icon only: the label is what a screen reader says (the list view needs it). */}
+          <TouchableOpacity
+            testID="search-button"
+            accessibilityRole="button"
+            accessibilityLabel="Buscar devs"
+            onPress={loadDevs}
+            style={styles.loadButton}
+          >
             <MaterialIcons name="my-location" size={20} color="#FFF" />
           </TouchableOpacity>
       </View>
-      {searchError ? (
+      <TouchableOpacity
+        testID="nearby-list-toggle"
+        accessibilityRole="button"
+        accessibilityLabel={listVisible ? NEARBY_MESSAGES.showMap : NEARBY_MESSAGES.showList}
+        accessibilityHint={listVisible ? 'Mostra os devs no mapa' : 'Mostra os devs em uma lista, do mais próximo ao mais distante'}
+        onPress={toggleList}
+        style={styles.listToggle}
+      >
+        <MaterialIcons name={listVisible ? 'map' : 'list'} size={20} color="#FFF" />
+        <Text style={styles.listToggleText}>{listVisible ? NEARBY_MESSAGES.showMap : NEARBY_MESSAGES.showList}</Text>
+      </TouchableOpacity>
+      {searchError && !listVisible ? (
         <Text testID="search-error" accessibilityRole="alert" style={styles.searchError}>{searchError}</Text>
       ) : null}
-    </>
+      {/* Last, after the search form and the toggle: screen readers reach them first. In the list
+          view the search error is the list's first item, above the rows. */}
+      {listVisible ? (
+        <NearbyList
+          devs={listedDevs}
+          onOpenProfile={openProfile}
+          header={searchError ? (
+            <Text testID="search-error" accessibilityRole="alert" style={styles.listSearchError}>{searchError}</Text>
+          ) : null}
+        />
+      ) : null}
+    </View>
   );
 
 }
 
 const styles = StyleSheet.create({
+  screen: {
+    flex: 1,
+  },
   map: {
     flex: 1
   },
@@ -461,7 +536,8 @@ const styles = StyleSheet.create({
   },
   searchError: {
     position: 'absolute',
-    top: 80,
+    // Below the search form and the list toggle.
+    top: 136,
     left: 20,
     right: 20,
     zIndex: 5,
@@ -470,6 +546,45 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFF',
     color: '#C0392B',
     textAlign: 'center',
+  },
+  // Below the search form, above the map and the list, in both views: at the top, so an open
+  // keyboard never covers it (iOS keeps it open after a search).
+  listToggle: {
+    position: 'absolute',
+    top: 80,
+    right: 20,
+    zIndex: 5,
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 46,
+    paddingHorizontal: 20,
+    borderRadius: 23,
+    backgroundColor: '#8E4DFF',
+    shadowColor: '#000',
+    shadowOpacity: 0.2,
+    shadowOffset: {
+      width: 4,
+      height: 4,
+    },
+    elevation: 2,
+  },
+  listBackdrop: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: '#F2F2F2',
+  },
+  listSearchError: {
+    marginBottom: 10,
+    padding: 10,
+    borderRadius: 4,
+    backgroundColor: '#FFF',
+    color: '#C0392B',
+    textAlign: 'center',
+  },
+  listToggleText: {
+    marginLeft: 8,
+    color: '#FFF',
+    fontWeight: 'bold',
+    fontSize: 16,
   },
 })
 
