@@ -110,7 +110,9 @@ false. Taken once: Android only on a fresh launch (not re-creation or Recents), 
 taken token's digest (`e2eSessionTokenTaken`). A launch argument that is not adopted ends signed
 out (stored session removed). The token is never logged by the app.
 Android needs `GOOGLE_MAPS_API_KEY` in the build environment or the map crashes (BUG-016); Detox
-skips the `@markers` scenarios on Android (BUG-017). On iOS a marker is found by its avatar's
+skips the `@markers` scenarios on Android (BUG-017, open, mitigated: the `@nearby-list` scenarios
+and Maestro `02`/`07`/`08` check searches and live pushes through the map screen's list view, whose
+rows `nearby-item-<_id>` are real views on both platforms). On iOS a marker is found by its avatar's
 testID `avatar-<_id>` (the `Marker`'s own `marker-<_id>` is not in the window, BUG-018). A fresh
 install (Maestro `clearState`, Detox `delete: true`) starts signed out, or as the launch token's
 user: the app's first-launch check wipes the session the iOS Keychain kept (BUG-019, fixed), so
@@ -405,6 +407,12 @@ Routes (`dev/backend/src/routes.js`):
   state (`location-loading`, no buttons, never blank), and a position that doesn't come within
   `LOCATION_TIMEOUT_MS` (15 s; expo-location has no timeout) is "unavailable" with a working retry;
   if that read still answers and no newer check started (a per-check counter), it shows the map.
+  Its "Ver lista" / "Ver mapa" toggle (`nearby-list-toggle`, spec `dev/docs/12-nearby-list-spec.md`)
+  shows the same `devs` as a list (`components/NearbyList.js`, `services/nearbyList.js`): nearest
+  first from the last successful search's centre, ties by name; a per-row "Ver perfil" button
+  (`nearby-item-profile-<_id>`) is the only way to open a profile from it, never for a stale or
+  invalid login. The `MapView` stays mounted under the list (hidden from screen readers), so
+  toggling never searches, reconnects or moves the region; a search announces its result count.
   `dev/mobile/src/pages/Profile.js` is just a `WebView` pointed at the dev's GitHub profile URL
   (only for a valid GitHub login, `services/githubLogin.js`) —
   there's no native profile screen.
@@ -475,7 +483,8 @@ rather than a single cross-language framework:
   `Pixel_6a_API_34` emulator / `iPhone 17` simulator, `DETOX_IOS_DEVICE` overrides it); BUG-009
   (launch timeout) is fixed. Last runs 2026-12-08: Android 3 passed, 4 `@markers` scenarios
   skipped (BUG-017, open: Google Maps markers are no views); iOS 26.3 simulator 7/7, markers
-  included. The steps change emulator-wide settings and restore them
+  included. The six `@nearby-list` scenarios (2026-12-19, not `@markers`: Android and iOS) and
+  flow `08` have not run on a device yet. The steps change emulator-wide settings and restore them
   after the feature. `maestro/*.yaml` are black-box flows that need no Detox toolchain and match
   by visible text/testID (8/8 on Android and on iOS, 2026-12-08, before BUG-019's fix removed
   their iOS `clearKeychain` steps). Both start the app signed in
@@ -492,7 +501,7 @@ rather than a single cross-language framework:
   descriptive, not aspirational.
 - Known **open** issues worth checking before you "fix" related behavior yourself:
   BUG-016 (Android map needs `GOOGLE_MAPS_API_KEY`; markers not seen with the placeholder key) and
-  BUG-017 (Android markers invisible to Detox/Maestro), above. BUG-019 (iOS: the Keychain session
+  BUG-017 (Android markers invisible to Detox/Maestro; mitigated by the list view, still open), above. BUG-019 (iOS: the Keychain session
   survived uninstalling the app) is fixed by the first-launch check above. BUG-006 (auth + CORS) is fixed: browser origins must be in
   `CORS_ORIGINS` (`dev/backend/src/config/cors.js`, used by Express and Socket.io; requests with
   no `Origin`, like the native app's HTTP requests, are unaffected), so add any new web client origin there.

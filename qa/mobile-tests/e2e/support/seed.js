@@ -46,6 +46,27 @@ async function seedDeveloper({ login, techs, latitude = NEARBY.latitude, longitu
 }
 
 /**
+ * A developer displaced from its GitHub login, as the backend leaves one when GitHub gives the
+ * login to another account: the placeholder login `_stale_<id>`, which is never a GitHub login, so
+ * the app shows no profile link (dev/mobile/src/services/githubLogin.js). Stored as a legacy record
+ * (no github_id) through /__test__/seed-dev, which cannot set `github_username_stale`; the app
+ * treats the placeholder alone the same way.
+ * @param {{ techs: string[], latitude?: number, longitude?: number }} dev
+ * @returns {Promise<string>} its login
+ */
+async function seedDisplacedDeveloper({ techs, latitude = NEARBY.latitude, longitude = NEARBY.longitude }) {
+  const login = '_stale_e2e0000000000000000000001';
+  await http.post('/__test__/seed-dev', {
+    github_username: login,
+    name: 'E2E displaced dev',
+    techs: techs.join(','),
+    latitude,
+    longitude,
+  });
+  return login;
+}
+
+/**
  * Registers `login` through the real POST /devs (signed in as that user).
  * @param {{ login: string, techs: string[], latitude?: number, longitude?: number }} dev
  * @returns {Promise<object>} the created developer
@@ -74,4 +95,12 @@ async function searchNearby(techs) {
   return data.devs;
 }
 
-module.exports = { NEARBY, resetBackend, sessionTokenFor, seedDeveloper, registerDeveloperViaApi, searchNearby };
+module.exports = {
+  NEARBY,
+  resetBackend,
+  sessionTokenFor,
+  seedDeveloper,
+  seedDisplacedDeveloper,
+  registerDeveloperViaApi,
+  searchNearby,
+};

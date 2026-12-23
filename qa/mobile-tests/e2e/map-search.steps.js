@@ -236,6 +236,34 @@ async function tapMarker(dev) {
 }
 
 /**
+ * Shows the list view ("Ver lista", dev/docs/12-nearby-list-spec.md). Done before searching, as
+ * spec 6.2 asks: the toggle sits at the top (spec D2), but the list then starts empty, so each
+ * scenario sees its own search fill it.
+ */
+async function openNearbyList() {
+  await element(by.id('nearby-list-toggle')).tap();
+  await waitFor(element(by.id('nearby-list'))).toBeVisible().withTimeout(10000);
+}
+
+/** The testID of developer `dev`'s row in the list (a real view on both platforms, BUG-017). */
+function rowId(dev) {
+  return `nearby-item-${dev._id}`;
+}
+
+/** Waits until developer `dev`'s row is on screen. */
+async function expectRow(dev) {
+  await waitFor(element(by.id(rowId(dev)))).toBeVisible().withTimeout(15000);
+}
+
+/** The developer `login` as GET /search answers it for `techs`. */
+async function nearbyDeveloper(login, techs) {
+  const devs = await seed.searchNearby(techs);
+  const dev = devs.find((candidate) => candidate.github_username === login);
+  if (!dev) throw new Error(`Seeding failed: ${login} is not found nearby for ${techs.join(',')}`);
+  return dev;
+}
+
+/**
  * The map's size in the unit tap() takes (points on iOS, dp on Android). getAttributes() answers
  * `frame` in points on iOS, and `width`/`height` in pixels on Android.
  */
@@ -412,6 +440,167 @@ defineFeature(feature, (test) => {
 
     then('a new marker should appear on the map without me tapping search again', async () => {
       await waitFor(element(by.id(markerId(created)))).toExist().withTimeout(15000);
+    });
+  });
+
+  /** Signed in on the map, then the list view: the start of every @nearby-list scenario. */
+  async function launchWithNearbyList() {
+    await launchSignedIn();
+    await waitForMap();
+    await openNearbyList();
+  }
+
+  test('Searching by tech shows matching nearby developers in the list', ({ given, and, when, then }) => {
+    let expected;
+
+    given('developers matching "ReactJS" exist within 10km', async () => {
+      await seed.seedDeveloper({ login: 'e2e-react-dev', techs: ['ReactJS'] });
+      await seed.seedDeveloper({ login: 'e2e-go-dev', techs: ['Go'] });
+      expected = await seed.searchNearby(['ReactJS']);
+      if (expected.length !== 1) throw new Error(`Seeding failed: ${expected.length} ReactJS developers nearby`);
+    });
+
+    and('the app is signed in with the nearby devs list open', async () => {
+      await launchWithNearbyList();
+    });
+
+    when('I enter "ReactJS" in the search field and tap search', async () => {
+      await search('ReactJS');
+    });
+
+    then('rows for the matching developers should appear in the list', async () => {
+      for (const dev of expected) await expectRow(dev);
+      await expect(element(by.id('search-error'))).not.toExist();
+      await expect(element(by.id('nearby-list-empty'))).not.toExist();
+      const goDev = await nearbyDeveloper('e2e-go-dev', ['Go']);
+      await expect(element(by.id(rowId(goDev)))).not.toExist();
+    });
+  });
+
+  /** Seeds e2e-react-dev, searches "ReactJS" from the list view and waits for its row. */
+  async function reactDevInList() {
+    await seed.seedDeveloper({ login: 'e2e-react-dev', techs: ['ReactJS'] });
+    await launchWithNearbyList();
+    await search('ReactJS');
+    const dev = await nearbyDeveloper('e2e-react-dev', ['ReactJS']);
+    await expectRow(dev);
+    return dev;
+  }
+
+  test("A list row shows the developer's name and techs", ({ given, then }) => {
+    let dev;
+
+    given('a developer matching "ReactJS" is in the nearby devs list', async () => {
+      dev = await reactDevInList();
+    });
+
+    then("the row should show the developer's name and techs", async () => {
+      await expect(element(by.id(`nearby-item-name-${dev._id}`))).toHaveText('E2E e2e-react-dev');
+      await expect(element(by.id(`nearby-item-techs-${dev._id}`))).toHaveText('ReactJS');
+      await expect(element(by.id(`nearby-item-profile-${dev._id}`))).toBeVisible();
+      await expect(element(by.id(`nearby-item-no-profile-${dev._id}`))).not.toExist();
+    });
+  });
+
+  test("Tapping a row's profile action opens the GitHub profile", ({ given, when, then, and }) => {
+    let dev;
+
+    given('a developer matching "ReactJS" is in the nearby devs list', async () => {
+      dev = await reactDevInList();
+    });
+
+    when("I tap the row's profile action", async () => {
+      await element(by.id(`nearby-item-profile-${dev._id}`)).tap();
+    });
+
+    then('the app should navigate to the Profile screen', async () => {
+      await waitFor(element(by.id('profile-webview'))).toBeVisible().withTimeout(15000);
+    });
+
+    and("the Profile screen should load the developer's GitHub profile in a WebView", async () => {
+      // As for the callout: the WebView's URL is not exposed to Detox on Android; Profile.js only
+      // renders it for a valid GitHub login (dev/tests/mobile/pages/Profile.test.js checks the URL).
+      await expect(element(by.id('profile-webview'))).toBeVisible();
+    });
+  });
+
+  test('A live "new-dev" event adds a row without re-searching', ({ given, when, then }) => {
+    let created;
+
+    given('I have an active search for techs "ReactJS" from the nearby devs list', async () => {
+      await launchWithNearbyList();
+      await search('ReactJS');
+      // The search answered (empty): the app subscribed to live updates for this region.
+      await expect(element(by.id('search-error'))).not.toExist();
+      await expect(element(by.id('nearby-list-empty'))).toBeVisible();
+    });
+
+    when('a new developer matching "ReactJS" registers within 10km', async () => {
+      // Give the socket handshake time to finish before the push.
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      created = await seed.registerDeveloperViaApi({ login: 'e2e-live-dev', techs: ['ReactJS'] });
+    });
+
+    then('a new row should appear in the list without me tapping search again', async () => {
+      await expectRow(created);
+      await expect(element(by.id('nearby-list-empty'))).not.toExist();
+    });
+  });
+
+  test('The list says so when no developer matches', ({ given, and, then, when }) => {
+    given('a developer matching "ReactJS" exists within 10km', async () => {
+      await seed.seedDeveloper({ login: 'e2e-react-dev', techs: ['ReactJS'] });
+    });
+
+    and('the app is signed in with the nearby devs list open', async () => {
+      await launchWithNearbyList();
+    });
+
+    then('the list should say that no developer was found', async () => {
+      // Before any search too (spec Q3).
+      await expect(element(by.id('nearby-list-empty'))).toBeVisible();
+    });
+
+    when('I enter "Cobol" in the search field and tap search', async () => {
+      await search('Cobol');
+    });
+
+    then('the list should still say that no developer was found', async () => {
+      await expect(element(by.id('search-error'))).not.toExist();
+      await expect(element(by.id('nearby-list-empty'))).toBeVisible();
+      await expect(element(by.text('Nenhum dev encontrado por aqui. Tente outras techs ou outra região.'))).toBeVisible();
+      const reactDev = await nearbyDeveloper('e2e-react-dev', ['ReactJS']);
+      await expect(element(by.id(rowId(reactDev)))).not.toExist();
+    });
+  });
+
+  test('A developer whose GitHub login was displaced has no profile action', ({ given, and, when, then }) => {
+    let dev;
+
+    given('a developer with a displaced GitHub login and techs "ReactJS" exists within 10km', async () => {
+      const login = await seed.seedDisplacedDeveloper({ techs: ['ReactJS'] });
+      dev = await nearbyDeveloper(login, ['ReactJS']);
+    });
+
+    and('the app is signed in with the nearby devs list open', async () => {
+      await launchWithNearbyList();
+    });
+
+    when('I enter "ReactJS" in the search field and tap search', async () => {
+      await search('ReactJS');
+    });
+
+    then('the developer\'s row should say "Perfil do GitHub indisponível"', async () => {
+      await expectRow(dev);
+      await expect(element(by.id(`nearby-item-no-profile-${dev._id}`))).toHaveText('Perfil do GitHub indisponível');
+    });
+
+    and('the row should have no profile action', async () => {
+      await expect(element(by.id(`nearby-item-profile-${dev._id}`))).not.toExist();
+      // Tapping the row itself opens nothing (spec Q4).
+      await element(by.id(rowId(dev))).tap();
+      await expect(element(by.id('profile-webview'))).not.toExist();
+      await expect(element(by.id('nearby-list'))).toBeVisible();
     });
   });
 

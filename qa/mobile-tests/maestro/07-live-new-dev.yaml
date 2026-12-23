@@ -1,9 +1,10 @@
 appId: com.matmss.mobile
 ---
-# Covers: map-search.feature 'A live "new-dev" event adds a marker without re-searching'
-# (@integration). Searches "ReactJS" signed in (nobody yet), which subscribes the map's socket to
-# that region; then another test user registers through the real POST /devs nearby, and the
-# backend pushes new-dev to the app: a marker appears without tapping search again.
+# Covers: map-search.feature 'A live "new-dev" event adds a marker without re-searching' and
+# '... adds a row without re-searching' (@integration). Searches "ReactJS" signed in (nobody yet),
+# which subscribes the map's socket to that region; then another test user registers through the
+# real POST /devs nearby, and the backend pushes new-dev to the app: a marker and a list row appear
+# without tapping search again.
 - runScript:
     file: scripts/backend.js
     env:
@@ -39,8 +40,8 @@ appId: com.matmss.mobile
       TECHS: ReactJS
       LATITUDE: "-23.5405"
       LONGITUDE: "-46.6233"
-# The new marker: iOS only (Android Google Maps markers are no views, BUG-016). On Android this flow
-# still checks that the registration succeeds while the map is subscribed and nothing breaks.
+# The new marker: iOS only (Android Google Maps markers are no views, BUG-017; and BUG-016). The
+# list view below checks the push on both platforms.
 - runFlow:
     when:
       platform: iOS
@@ -50,6 +51,16 @@ appId: com.matmss.mobile
             # The avatar inside the marker (the Marker's own testID is not in the window, BUG-018).
             id: "avatar-${output.registeredDevId}"
           timeout: 15000
+# The new row in the list view ("Ver lista"), Android and iOS (BUG-017 mitigation): the live push
+# reached the app on both. No new search: the list shows what the map holds.
+- tapOn:
+    id: "nearby-list-toggle"
+- extendedWaitUntil:
+    visible:
+      id: "nearby-item-${output.registeredDevId}"
+    timeout: 15000
+- assertNotVisible:
+    id: "nearby-list-empty"
 - assertNotVisible:
     id: "search-error"
 - assertVisible: "Sair"

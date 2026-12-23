@@ -11,7 +11,10 @@ Detox 3 passed, 4 skipped (`@markers`, below), Maestro 8/8; iOS (`iPhone 17`, iO
 Xcode 26.3) Detox 7/7 (the `@markers` scenarios included), Maestro 8/8. BUG-009, BUG-016 to
 BUG-019 in `../docs/05-bug-tracker.md` (BUG-019 fixed 2026-12-17; the device runs above predate
 the fix, which removed the `clearKeychain` steps: re-run flows `00`/`04` and the Detox suite on iOS,
-plus the "Reinstall check" below).
+plus the "Reinstall check" below). The six `@nearby-list` scenarios and flow `08` (the map screen's
+list view, spec `dev/docs/12-nearby-list-spec.md`, 2026-12-19) and the list checks in flows `02`/`07`
+have not run on a device yet: Android pending a machine with the memory for it, iOS pending a
+re-run. Expected counts then: Detox Android 9 passed, 4 skipped; iOS 13/13; Maestro 9/9.
 
 ## Mobile E2E sign-in
 
@@ -175,6 +178,17 @@ The `@markers` scenarios are skipped on Android (`E2E_ANDROID_MARKERS=1` runs th
 `forwardEnv` passes `DETOX_CONFIGURATION` to the steps) and the marker checks in flows `02` and
 `07` run on iOS only.
 
+**The list view (BUG-017 mitigation):** the map screen's "Ver lista" toggle (`nearby-list-toggle`,
+top right below the search field) shows the same devs as rows, which are real views on both
+platforms: `nearby-item-<_id>` (row), `nearby-item-name-<_id>`, `nearby-item-techs-<_id>`,
+`nearby-item-profile-<_id>` (the only thing that opens the profile), `nearby-item-no-profile-<_id>`
+(stale or invalid login), `nearby-list`, `nearby-list-empty` (also before any search). The
+`@nearby-list` scenarios (Android and iOS) and the list checks in flows `02`, `07` and `08` use them.
+Open the list before searching in a new flow: on iOS the keyboard stays open after typing (the
+toggle is at the top, so it stays reachable, but rows low on the screen may be covered). On iOS a
+row's details are one accessibility element, so Maestro matches its text by a regex that starts with
+the name (`"E2E e2e-react-dev.*"`); Detox finds the inner testIDs on both platforms.
+
 **Markers on iOS (BUG-018):** Apple Maps shows a marker's children (the avatar) and a callout's
 content as real views, but with the new architecture the `Marker`/`Callout` components' own
 testIDs (`marker-<_id>`, `callout-<_id>`) stay on React views outside the window. The tests find a
@@ -189,12 +203,13 @@ in through `maestro/subflows/launch-signed-in.yaml` and seed data with `maestro/
 | --- | --- |
 | `00-signed-out-screen` | no token: the real "Entrar com GitHub" screen, no map |
 | `01-launch-and-map` | signed in, map at the device location, login in the header |
-| `02-search-by-tech` | search "ReactJS" with seeded developers: no error; the marker on iOS only |
+| `02-search-by-tech` | search "ReactJS" with seeded developers: no error; the marker on iOS only; the list rows (ReactJS dev only) on both |
 | `03-permission-denied-no-crash` | location denied: message and retry, no crash |
 | `04-sign-in-cancelled` | "Entrar com GitHub", back out of the auth session: "Login cancelado" |
 | `05-session-persists-and-sign-out` | relaunch without the argument stays signed in; "Sair" |
 | `06-launch-argument-not-a-session` | a non-token argument is ignored; a refused token signs out |
-| `07-live-new-dev` | a registration nearby while the map is open: no error; the live marker on iOS only |
+| `07-live-new-dev` | a registration nearby while the map is open: no error; the live marker on iOS only; the live list row on both |
+| `08-nearby-list-profile` | the list view before a search (empty text), then "ReactJS": the row's "Ver perfil" opens the Profile screen |
 | `manual/sign-in-with-github.yaml` | the REAL GitHub sign-in (needs an OAuth App and a test account, not run by `npm run maestro`) |
 
 ## Running (iOS)
@@ -213,8 +228,8 @@ npm run metro:e2e:ios
 npm run build:ios
 npx detox build-framework-cache            # first Detox run with this Xcode only
 
-# 3a. Detox: E2E backend, boots the simulator (DETOX_IOS_DEVICE, default "iPhone 17"), runs all 7
-#     scenarios, @markers included.
+# 3a. Detox: E2E backend, boots the simulator (DETOX_IOS_DEVICE, default "iPhone 17"), runs all 13
+#     scenarios, @markers and @nearby-list included.
 npm run test:ios -- --headless
 # 3b. Maestro (boot the simulator and install the app first, e.g. by a Detox run, or
 #     xcrun simctl boot "iPhone 17" && xcrun simctl install booted ../../dev/mobile/ios/build/Build/Products/Debug-iphonesimulator/mobile.app)
@@ -288,8 +303,8 @@ after an install and the stored session is wiped (BUG-019 fix).
 
 ## Live marker updates
 
-`new-dev` is covered on a device by `07-live-new-dev` and the Detox scenario (both iOS only for
-the marker itself, BUG-017). `dev-updated` and
+`new-dev` is covered on a device by `07-live-new-dev` and the Detox scenarios (iOS only for the
+marker itself, BUG-017; the list row on both platforms). `dev-updated` and
 `dev-deleted` are covered by Jest in `dev/tests/mobile` (`pages/Main.test.js`,
 `services/devList.test.js`, `services/socket.test.js`); on a device they stay a manual check with
 a second account changing its profile from the web app while the map is open.
