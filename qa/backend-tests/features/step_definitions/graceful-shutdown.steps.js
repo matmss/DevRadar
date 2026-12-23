@@ -24,6 +24,12 @@ const io = require('socket.io-client');
 const { MongoClient } = require('../../../../dev/backend/node_modules/mongodb');
 const AccountLease = require('../../../../dev/backend/src/models/AccountLease');
 const { createShutdown } = require('../../../../dev/backend/src/shutdown');
+
+// Lower bounds ("no sooner than N ms after the signal") allow 1 ms of slack. The test reads
+// Date.now(), but Node fires timers from its own monotonic clock, truncated to whole ms, so a
+// 1500 ms delay can measure as 1499 ms by Date.now() (CI: "expected 1499 to be at least 1500",
+// nightly regression 2026-12-22 and PR #124). Upper bounds stay exact.
+const CLOCK_SLACK_MS = 1;
 const { instanceNamed } = require('../support/instances');
 const { startTcpBalancer } = require('../support/tcp-balancer');
 const { LOOPBACK, tcpProbe, startBackendProcess } = require('../support/backend-process');
@@ -188,7 +194,7 @@ Then(
   async function (name, code, min, max) {
     const record = shutdownOf(this, name);
     await expectExit(record, code, record.firstSignalAt, max);
-    expect(record.exitAt - record.firstSignalAt, 'ms from the signal to the exit').to.be.at.least(min);
+    expect(record.exitAt - record.firstSignalAt, 'ms from the signal to the exit').to.be.at.least(min - CLOCK_SLACK_MS);
   }
 );
 
@@ -215,7 +221,7 @@ Then('instance {string} should have closed its listener within {int} ms of the s
 Then('instance {string} should have closed its listener no sooner than {int} ms after the signal', function (name, ms) {
   const after = stepStartedAfterSignal(shutdownOf(this, name), 'listener');
   expect(after, 'the listener step should have run').to.not.equal(null);
-  expect(after, 'ms from the signal to the listener close').to.be.at.least(ms);
+  expect(after, 'ms from the signal to the listener close').to.be.at.least(ms - CLOCK_SLACK_MS);
 });
 
 /** "requests (cut short)" -> requests:cut_short; "drain delay (skipped)"; plain names are done. */
@@ -541,7 +547,7 @@ Then(
     const client = this.silentClient;
     const closed = await waitFor(() => client.closedAt !== null, Math.max(0, record.firstSignalAt + to - Date.now()));
     expect(closed, `the connection should be closed within ${to} ms of the signal`).to.equal(true);
-    expect(client.closedAt - record.firstSignalAt).to.be.at.least(from);
+    expect(client.closedAt - record.firstSignalAt).to.be.at.least(from - CLOCK_SLACK_MS);
   }
 );
 
