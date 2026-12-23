@@ -8,7 +8,7 @@
     "test": "playwright test",
     "test:smoke": "bddgen && playwright test --grep @smoke",
     "test:regression": "bddgen && playwright test --grep @regression",
-    "test:ci": "bddgen && playwright test --reporter=html,json",
+    "test:ci": "bddgen && playwright test",
     "test:headed": "bddgen && playwright test --headed"
   },
   "devDependencies": {

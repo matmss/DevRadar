@@ -17,6 +17,9 @@ name: Regression
 # the branch it was dispatched from, not the tag that gets built. actions/checkout takes a
 # branch or tag name, or a *full* 40-character SHA; it reads anything else, short SHAs
 # included, as a ref name and fails to fetch it.
+#
+# Each job uploads its reports (backend-regression-report, web-regression-report; 30 days) and
+# writes a job summary, with the same rules as pr.yml (spec 13, qa/docs/04-qa-process.md §11).
 
 on:
   schedule:
@@ -86,9 +89,44 @@ jobs:
         working-directory: qa
         run: npm ci
 
+      - name: Start with an empty reports folder
+        run: rm -rf qa/reports && mkdir -p qa/reports
+
+      # The JSON report is for the job summary; the cucumber.js profile's formats are added to the
+      # command line's, so qa/reports/backend-report.html is written too.
       - name: Run backend @regression suite
+        id: bdd-tests
         working-directory: qa
-        run: npm run test:regression --workspace=backend-tests
+        run: npm run test:regression --workspace=backend-tests -- --format json:../reports/backend.json
+
+      # Same rules as pr.yml's reports (spec 13), kept 30 days like the web regression report.
+      - name: Upload backend regression report
+        id: upload
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: backend-regression-report
+          path: |
+            qa/reports/backend.json
+            qa/reports/backend-report.html
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Write job summary
+        if: always()
+        continue-on-error: true
+        env:
+          BDD_OUTCOME: ${{ steps.bdd-tests.outcome }}
+          UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          node qa/scripts/ci-summary.js \
+            --title "Backend regression" \
+            --artifact backend-regression-report --retention-days 30 \
+            --upload-outcome "$UPLOAD_OUTCOME" --artifact-url "$ARTIFACT_URL" \
+            --report cucumber qa/reports/backend.json "@regression (Cucumber)" \
+            --step "Backend @regression suite" "$BDD_OUTCOME"
 
   web:
     name: Web regression
@@ -157,17 +195,46 @@ jobs:
           timeout 180 npx playwright install-deps chromium \
             || echo "::warning::playwright install-deps failed or timed out; relying on the runner image's libraries"
 
+      - name: Start with an empty reports folder
+        run: rm -rf qa/reports && mkdir -p qa/reports
+
       - name: Run web @regression suite
+        id: web-tests
         working-directory: qa
         run: npm run test:regression --workspace=web-tests
 
-      - name: Upload web regression report
+      # Failure evidence and its size budget as in pr.yml's web job (spec 13, AC-20, AC-24).
+      - name: Keep failure evidence under the size budget
         if: always()
+        continue-on-error: true
+        run: node qa/scripts/ci-trim-evidence.js --max-mb 150 qa/web-tests/test-results qa/reports/web-html
+
+      - name: Upload web regression report
+        id: upload
+        if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: web-regression-report
           path: |
             qa/reports/web-html
             qa/reports/web.json
+            qa/web-tests/test-results
           if-no-files-found: ignore
           retention-days: 30
+
+      - name: Write job summary
+        if: always()
+        continue-on-error: true
+        env:
+          WEB_OUTCOME: ${{ steps.web-tests.outcome }}
+          UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          node qa/scripts/ci-summary.js \
+            --title "Web regression" \
+            --artifact web-regression-report --retention-days 30 \
+            --upload-outcome "$UPLOAD_OUTCOME" --artifact-url "$ARTIFACT_URL" \
+            --report playwright qa/reports/web.json "@regression (Playwright + playwright-bdd)" \
+            --evidence qa/web-tests/test-results \
+            --step "Web @regression suite" "$WEB_OUTCOME"
