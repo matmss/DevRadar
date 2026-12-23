@@ -481,13 +481,14 @@ rather than a single cross-language framework:
   up, and a signal during a first-connection attempt.
 - `qa/mobile-tests/` — Detox + `jest-cucumber` is the primary suite (`.detoxrc.js` targets
   `Pixel_6a_API_34` emulator / `iPhone 17` simulator, `DETOX_IOS_DEVICE` overrides it); BUG-009
-  (launch timeout) is fixed. Last runs 2026-12-08: Android 3 passed, 4 `@markers` scenarios
-  skipped (BUG-017, open: Google Maps markers are no views); iOS 26.3 simulator 7/7, markers
-  included. The six `@nearby-list` scenarios (2026-12-19, not `@markers`: Android and iOS) and
-  flow `08` have not run on a device yet. The steps change emulator-wide settings and restore them
+  (launch timeout) is fixed. Last runs 2026-12-23: Android (Pixel 6a API 34 emulator) 9 passed,
+  4 `@markers` scenarios skipped (BUG-017, open: Google Maps markers are no views); iOS 26.3
+  simulator 13/13, markers included; the six `@nearby-list` scenarios (not `@markers`) run on both.
+  On this 8 GB Mac, timeouts under heavy load (load average ~100) are the host, not the app: rerun
+  on a quiet machine. The steps change emulator-wide settings and restore them
   after the feature. `maestro/*.yaml` are black-box flows that need no Detox toolchain and match
-  by visible text/testID (8/8 on Android and on iOS, 2026-12-08, before BUG-019's fix removed
-  their iOS `clearKeychain` steps). Both start the app signed in
+  by visible text/testID (9/9 on Android and on iOS, 2026-12-23, flow `08` included, with no
+  `clearKeychain` step since BUG-019's fix). Both start the app signed in
   (E2E build, above) against `e2e/support/e2e-backend.js`: the web harness's
   `backend-server.js` + `auth-fixtures.js` reused on `127.0.0.1:3335` (app: `10.0.2.2:3335` on the
   Android emulator, `127.0.0.1:3335` on the iOS simulator) with a per-run JWT secret and a
