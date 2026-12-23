@@ -92,7 +92,7 @@ describe('the web jobs keep failure evidence (AC-7 to AC-10, AC-20)', () => {
 
   test.each([['pr.yml'], ['regression.yml']])('%s trims traces over the budget before the upload', (file) => {
     const list = steps(load(file).jobs.web);
-    const trim = list.findIndex((s) => typeof s.run === 'string' && s.run.startsWith('node qa/scripts/ci-trim-evidence.js'));
+    const trim = list.findIndex((s) => typeof s.run === 'string' && s.run.includes('node qa/scripts/ci-trim-evidence.js --max-mb'));
     expect(trim).toBeGreaterThanOrEqual(0);
     expect(trim).toBeLessThan(list.findIndex(isUpload));
     expect(list[trim]).toMatchObject({ if: 'always()', 'continue-on-error': true });
@@ -107,4 +107,35 @@ test('artifact names are unique across the workflows of one run (release.yml cal
     }
   }
   expect(new Set(names).size).toBe(names.length);
+});
+
+// regression.yml can test an older ref (dispatch `ref`, release.yml's tag), whose checkout has no
+// qa/scripts/: its summary and trim steps must say so and succeed, not fail with "module not found".
+describe('regression.yml with a ref older than spec 13', () => {
+  const { spawnSync } = require('child_process');
+  const os = require('os');
+
+  const runIn = (script, dir) => {
+    const summary = path.join(dir, 'summary.md');
+    const res = spawnSync('bash', ['-e', '-c', script], {
+      cwd: dir,
+      env: { ...process.env, GITHUB_STEP_SUMMARY: summary, UPLOAD_OUTCOME: 'success', ARTIFACT_URL: '' },
+      encoding: 'utf8',
+    });
+    return { status: res.status, stdout: res.stdout, summary: fs.existsSync(summary) ? fs.readFileSync(summary, 'utf8') : '' };
+  };
+
+  test.each([['backend'], ['web']])('%s: summary and trim steps exit 0 with a clear line when the scripts are missing', (id) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-ci-oldref-'));
+    try {
+      for (const s of steps(load('regression.yml').jobs[id])) {
+        if (typeof s.run !== 'string' || !s.run.includes('qa/scripts/')) continue;
+        const r = runIn(s.run, dir);
+        expect(r.status).toBe(0);
+        expect(r.summary + r.stdout).toMatch(/not in this checkout/);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

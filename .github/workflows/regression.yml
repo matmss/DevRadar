@@ -58,6 +58,13 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
 
+      # First, and whatever happened before (QA-CI13-1): qa/reports/ tracks old sample reports, and
+      # the always() upload and summary must never ship them as this run's, even when an install
+      # failed or the run was cancelled.
+      - name: Start with an empty reports folder
+        if: always()
+        run: rm -rf qa/reports && mkdir -p qa/reports
+
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -89,9 +96,6 @@ jobs:
         working-directory: qa
         run: npm ci
 
-      - name: Start with an empty reports folder
-        run: rm -rf qa/reports && mkdir -p qa/reports
-
       # The JSON report is for the job summary; the cucumber.js profile's formats are added to the
       # command line's, so qa/reports/backend-report.html is written too.
       - name: Run backend @regression suite
@@ -121,6 +125,10 @@ jobs:
           UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
           ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
         run: |
+          if [ ! -f qa/scripts/ci-summary.js ]; then
+            echo "Summary script not in this checkout (the tested ref predates spec 13): see the job log and the artifact." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           node qa/scripts/ci-summary.js \
             --title "Backend regression" \
             --artifact backend-regression-report --retention-days 30 \
@@ -136,6 +144,13 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+
+      # First, and whatever happened before (QA-CI13-1): qa/reports/ tracks old sample reports, and
+      # the always() upload and summary must never ship them as this run's, even when an install
+      # failed or the run was cancelled.
+      - name: Start with an empty reports folder
+        if: always()
+        run: rm -rf qa/reports && mkdir -p qa/reports
 
       - uses: actions/setup-node@v7
         with:
@@ -195,9 +210,6 @@ jobs:
           timeout 180 npx playwright install-deps chromium \
             || echo "::warning::playwright install-deps failed or timed out; relying on the runner image's libraries"
 
-      - name: Start with an empty reports folder
-        run: rm -rf qa/reports && mkdir -p qa/reports
-
       - name: Run web @regression suite
         id: web-tests
         working-directory: qa
@@ -207,7 +219,12 @@ jobs:
       - name: Keep failure evidence under the size budget
         if: always()
         continue-on-error: true
-        run: node qa/scripts/ci-trim-evidence.js --max-mb 150 qa/web-tests/test-results qa/reports/web-html
+        run: |
+          if [ -f qa/scripts/ci-trim-evidence.js ]; then
+            node qa/scripts/ci-trim-evidence.js --max-mb 150 qa/web-tests/test-results qa/reports/web-html
+          else
+            echo "ci-trim-evidence.js is not in this checkout (the tested ref predates spec 13): nothing trimmed"
+          fi
 
       - name: Upload web regression report
         id: upload
@@ -231,6 +248,10 @@ jobs:
           UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
           ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
         run: |
+          if [ ! -f qa/scripts/ci-summary.js ]; then
+            echo "Summary script not in this checkout (the tested ref predates spec 13): see the job log and the artifact." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           node qa/scripts/ci-summary.js \
             --title "Web regression" \
             --artifact web-regression-report --retention-days 30 \

@@ -54,6 +54,13 @@ jobs:
         with:
           persist-credentials: false
 
+      # First, and whatever happened before (QA-CI13-1): qa/reports/ tracks old sample reports, and
+      # the always() upload and summary must never ship them as this run's, even when an install
+      # failed or the run was cancelled.
+      - name: Start with an empty reports folder
+        if: always()
+        run: rm -rf qa/reports && mkdir -p qa/reports
+
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -91,9 +98,6 @@ jobs:
       - name: Install QA workspace dependencies
         working-directory: qa
         run: npm ci
-
-      - name: Start with an empty reports folder
-        run: rm -rf qa/reports && mkdir -p qa/reports
 
       # --json --outputFile: Jest's built-in results file (no extra reporter dependency), read by
       # the job summary and uploaded with the Cucumber reports.
@@ -149,6 +153,13 @@ jobs:
         with:
           persist-credentials: false
 
+      # First, and whatever happened before (QA-CI13-1): qa/reports/ tracks old sample reports, and
+      # the always() upload and summary must never ship them as this run's, even when an install
+      # failed or the run was cancelled.
+      - name: Start with an empty reports folder
+        if: always()
+        run: rm -rf qa/reports && mkdir -p qa/reports
+
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -164,9 +175,6 @@ jobs:
       # together with the required checks of `main` (it was "Web unit (Jest, react-scripts)" until
       # 2026-11-27). `vitest` watches unless CI is set; --run makes the single run explicit,
       # so the step always terminates, and a failing test exits non-zero.
-      - name: Start with an empty reports folder
-        run: rm -rf qa/reports && mkdir -p qa/reports
-
       # Vitest's built-in `junit` reporter writes the results file for the summary and the
       # artifact; `default` keeps the usual log output (a --reporter flag replaces the default).
       - name: Run web unit tests (src/services + src/components)
@@ -231,6 +239,13 @@ jobs:
         with:
           persist-credentials: false
 
+      # First, and whatever happened before (QA-CI13-1): qa/reports/ tracks old sample reports, and
+      # the always() upload and summary must never ship them as this run's, even when an install
+      # failed or the run was cancelled.
+      - name: Start with an empty reports folder
+        if: always()
+        run: rm -rf qa/reports && mkdir -p qa/reports
+
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -245,9 +260,6 @@ jobs:
         id: install-mobile
         working-directory: dev/mobile
         run: npm ci
-
-      - name: Start with an empty reports folder
-        run: rm -rf qa/reports && mkdir -p qa/reports
 
       # --json --outputFile: Jest's built-in results file, for the summary and the artifact.
       - name: Run mobile unit tests (dev/tests/mobile/)
@@ -301,6 +313,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      # First, and whatever happened before (QA-CI13-1): qa/reports/ tracks old sample reports, and
+      # the always() upload and summary must never ship them as this run's, even when an install
+      # failed or the run was cancelled.
+      - name: Start with an empty reports folder
+        if: always()
+        run: rm -rf qa/reports && mkdir -p qa/reports
 
       - uses: actions/setup-node@v7
         with:
@@ -364,9 +383,6 @@ jobs:
           npx playwright install chromium
           timeout 180 npx playwright install-deps chromium \
             || echo "::warning::playwright install-deps failed or timed out; relying on the runner image's libraries"
-
-      - name: Start with an empty reports folder
-        run: rm -rf qa/reports && mkdir -p qa/reports
 
       # playwright.config.js writes qa/reports/web-html and qa/reports/web.json, and keeps a
       # screenshot and the trace of each failed test in qa/web-tests/test-results/ (no video).
