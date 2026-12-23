@@ -2,6 +2,9 @@
 .env
 **/.env
 qa/reports/
+# Playwright's output dir: a failed web scenario's screenshot and trace (CI uploads them, spec 13).
+# Only the old .last-run.json in it is tracked.
+qa/web-tests/test-results/
 # Detox's default artifacts folder (runs without --artifacts-location): its detox.log,
 # detox.trace.json and iOS device.log can hold the E2E session token (QA-IOS-1).
 qa/mobile-tests/artifacts/

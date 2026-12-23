@@ -26,13 +26,25 @@ module.exports = defineConfig({
   // wipe another's seed data mid-scenario.
   workers: 1,
   globalSetup: require.resolve('./features/support/global-setup'),
+  // Every run (npm test, test:ci in CI, test:smoke, test:regression) writes both reports to
+  // qa/reports/, where CI uploads them (`web-report` / `web-regression-report`, spec 13), plus one
+  // line per test to the terminal. Pass no `--reporter` on the command line: it replaces this
+  // list, and a CLI `json` reporter writes to stdout instead of web.json.
   reporter: [
+    ['list'],
     ['html', { outputFolder: '../reports/web-html' }],
     ['json', { outputFile: '../reports/web.json' }],
   ],
+  // Failure evidence (spec 13, AC-7 to AC-10): a failed test keeps its trace and a screenshot of
+  // the page as it ended, in test-results/ (Playwright's default outputDir, emptied at the start of
+  // every run) and inside the HTML report; a passing test keeps neither. No video (user decision
+  // 2026-12-23: large, and the trace already replays every step). CI uploads test-results/ with
+  // the reports; traces hold the harness's test-only tokens, never real credentials.
   use: {
     baseURL: process.env.WEB_BASE_URL || 'http://127.0.0.1:3000',
     trace: 'retain-on-failure',
+    screenshot: 'only-on-failure',
+    video: 'off',
   },
   webServer: process.env.WEB_BASE_URL
     ? undefined

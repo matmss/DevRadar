@@ -92,3 +92,26 @@ Defines how functional, regression, integration, and exploratory testing are run
 
 ## 10. Defect workflow
 See `05-bug-tracker.md` for the template, severity/priority matrix, and lifecycle states.
+
+## 11. CI reports and artifacts
+
+Spec: `dev/docs/13-ci-artifacts-spec.md`. Every job of `pr.yml` and `regression.yml` uploads its reports as one artifact, even when tests failed, timed out or the run was cancelled (best effort: a cancelled run may have none, and a failed upload never fails the job), and writes a **job summary**.
+
+**Where.** On the PR, click **Details** next to any check: the run page shows each job's summary (tests passed/failed/skipped, duration, up to 20 failing test names, the outcome of the job's steps, a link to the artifact). The **Artifacts** section is at the bottom of the same page. An artifact is a zip: download it, unzip it, open the HTML locally (GitHub does not render it).
+
+| Workflow, job | Artifact | Kept | Contents |
+|---|---|---|---|
+| `pr.yml` Backend | `backend-report` | 14 days | `backend-unit.json` (Jest `--json`), `backend.json` (Cucumber JSON), `backend-report.html` (Cucumber HTML) |
+| `pr.yml` Web unit | `web-unit-report` | 14 days | `web-unit-junit.xml` (Vitest JUnit) |
+| `pr.yml` Mobile unit | `mobile-unit-report` | 14 days | `mobile-unit.json` (`dev/tests/mobile`), `mobile-qa-unit.json` (`qa/mobile-tests/unit`), Jest `--json` |
+| `pr.yml` Web | `web-report` | 14 days | `reports/web-html/` (Playwright HTML), `reports/web.json`, `web-tests/test-results/` (failure evidence) |
+| `regression.yml` Backend | `backend-regression-report` | 30 days | `backend.json`, `backend-report.html` |
+| `regression.yml` Web | `web-regression-report` | 30 days | as `web-report` |
+
+**Reading them.**
+- Cucumber: open `backend-report.html` in a browser (large: every scenario of the run, with its steps). Jest JSON: each failed test's `failureMessages` under `testResults[].assertionResults[]`.
+- Playwright: open `reports/web-html/index.html`, or serve it with `npx playwright show-report <unzipped>/reports/web-html` from `qa/web-tests` (needed for the trace viewer links). A failed scenario has a screenshot of the page as it ended and its trace; open a trace with `npx playwright show-trace <trace.zip>` or drop it on trace.playwright.dev (in the browser, nothing uploaded). Passing scenarios keep neither, and there is no video.
+- Size budget: before the upload, `qa/scripts/ci-trim-evidence.js` deletes traces when the evidence and the HTML report pass 150 MB, largest first and `test-results/` first (the HTML report holds a copy), screenshots never; the job log then has a warning naming how many it deleted.
+- Same files locally: `npm run test:backend` and `npm run test:web` in `qa/` write the same reports to `qa/reports/` (gitignored, but a few old samples there are tracked: `git checkout -- qa/reports` before committing). Unit results files: add `-- --json --outputFile=<path>` to the Jest commands, or `-- --run --reporter=default --reporter=junit --outputFile.junit=<path>` to `npm test` in `dev/web`, as `pr.yml` does. `qa/scripts/ci-summary.js` documents its arguments in its header; run from the repo root without `GITHUB_STEP_SUMMARY`, it prints the summary (its tests: `qa/backend-tests/unit/ciSummary.test.js`, `ciTrimEvidence.test.js`, `ciArtifacts.test.js`).
+
+**Secrets.** Traces record the browser's requests, and the Cucumber reports the step text and errors, so they hold the harnesses' test-only values: session tokens signed with the committed test secrets (`test-jwt-secret-for-*-scenarios-only`), fixture GitHub tokens answered by `nock`, and `mongodb://127.0.0.1` URIs of in-memory servers that are gone after the run. None of them opens anything real. Never put a real credential in a test, fixture, environment variable or `.env` a test run reads: it would end up in a public artifact. The summary prints test names only, never error messages.
