@@ -24,9 +24,10 @@ backend_status=$?
 [ $backend_status -ne 0 ] && overall_status=1
 
 echo "== [2/3] Web BDD suite (Playwright + playwright-bdd) =============="
-( cd web-tests && npx bddgen && npx playwright test ${TAGS:+--grep "$TAGS"} --reporter=json )
+# No --reporter here: it would replace playwright.config.js's reporters, which write
+# reports/web.json and reports/web-html/ (what merge-report.js reads and links).
+( cd web-tests && npx bddgen && npx playwright test ${TAGS:+--grep "$TAGS"} )
 web_status=$?
-mv web-tests/test-results/*.json reports/web.json 2>/dev/null || true
 [ $web_status -ne 0 ] && overall_status=1
 
 echo "== [3/3] Mobile suite =============================================="
