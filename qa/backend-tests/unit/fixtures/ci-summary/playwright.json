@@ -1,0 +1,68 @@
+{
+  "config": { "version": "1.66.0" },
+  "suites": [
+    {
+      "title": "features/registration.feature.spec.js",
+      "file": "features/registration.feature.spec.js",
+      "line": 0,
+      "column": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "Register a developer from the web app",
+          "file": "features/registration.feature.spec.js",
+          "line": 6,
+          "column": 6,
+          "specs": [
+            {
+              "title": "Developer list loads existing developers on page load",
+              "ok": true,
+              "tags": ["regression"],
+              "tests": [{ "projectName": "chromium", "expectedStatus": "passed", "status": "expected", "results": [{ "status": "passed", "duration": 885, "attachments": [] }] }],
+              "file": "features/registration.feature.spec.js",
+              "line": 8,
+              "column": 3
+            },
+            {
+              "title": "Registering shows the new developer",
+              "ok": false,
+              "tags": ["smoke"],
+              "tests": [{ "projectName": "chromium", "expectedStatus": "passed", "status": "unexpected", "results": [{ "status": "failed", "duration": 5000, "errors": [{ "message": "Error: expect(locator).toBeVisible() Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret" }], "attachments": [{ "name": "screenshot", "contentType": "image/png", "path": "/runner/work/test-results/x/test-failed-1.png" }] }] }],
+              "file": "features/registration.feature.spec.js",
+              "line": 20,
+              "column": 3
+            },
+            {
+              "title": "Retried once",
+              "ok": true,
+              "tags": [],
+              "tests": [{ "projectName": "chromium", "expectedStatus": "passed", "status": "flaky", "results": [{ "status": "failed" }, { "status": "passed" }] }],
+              "file": "features/registration.feature.spec.js",
+              "line": 30,
+              "column": 3
+            },
+            {
+              "title": "Not this time",
+              "ok": true,
+              "tags": [],
+              "tests": [{ "projectName": "chromium", "expectedStatus": "skipped", "status": "skipped", "results": [] }],
+              "file": "features/registration.feature.spec.js",
+              "line": 40,
+              "column": 3
+            }
+          ],
+          "suites": []
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-12-23T19:00:00.000Z",
+    "duration": 95500.5,
+    "expected": 1,
+    "skipped": 1,
+    "unexpected": 1,
+    "flaky": 1
+  }
+}

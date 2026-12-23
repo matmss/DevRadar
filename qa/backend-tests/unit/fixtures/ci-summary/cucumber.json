@@ -1,0 +1,91 @@
+[
+  {
+    "description": "",
+    "elements": [
+      {
+        "description": "",
+        "id": "search;a-dev-within-the-radius-is-found",
+        "keyword": "Scenario",
+        "line": 5,
+        "name": "A dev within the radius is found",
+        "steps": [
+          { "result": { "status": "passed", "duration": 2000000 }, "keyword": "Before", "hidden": true },
+          { "arguments": [], "keyword": "Given ", "line": 6, "name": "I am signed in as \"alice\"", "result": { "status": "passed", "duration": 500000000 } },
+          { "arguments": [], "keyword": "Then ", "line": 7, "name": "the response status should be 200", "result": { "status": "passed", "duration": 1000000000 } },
+          { "result": { "status": "passed", "duration": 1000000 }, "keyword": "After", "hidden": true }
+        ],
+        "tags": [{ "name": "@smoke", "line": 4 }],
+        "type": "scenario"
+      },
+      {
+        "description": "",
+        "id": "search;a-dev-outside-the-radius-is-not-found",
+        "keyword": "Scenario",
+        "line": 10,
+        "name": "A dev outside the radius is not found",
+        "steps": [
+          { "result": { "status": "passed", "duration": 1000000 }, "keyword": "Before", "hidden": true },
+          { "arguments": [], "keyword": "When ", "line": 11, "name": "I search", "result": { "status": "failed", "duration": 250000000, "error_message": "AssertionError: expected 1 to equal 0 (token eyJhbGciOiJIUzI1NiJ9.secret)" } },
+          { "arguments": [], "keyword": "Then ", "line": 12, "name": "nothing is found", "result": { "status": "skipped", "duration": 0 } }
+        ],
+        "tags": [],
+        "type": "scenario"
+      },
+      {
+        "description": "",
+        "id": "search;work-in-progress",
+        "keyword": "Scenario",
+        "line": 15,
+        "name": "Work in progress",
+        "steps": [
+          { "arguments": [], "keyword": "Given ", "line": 16, "name": "a step nobody wrote", "result": { "status": "undefined" } }
+        ],
+        "tags": [],
+        "type": "scenario"
+      }
+    ],
+    "id": "search",
+    "line": 1,
+    "keyword": "Feature",
+    "name": "Search",
+    "tags": [],
+    "uri": "features/search.feature"
+  },
+  {
+    "description": "",
+    "elements": [
+      {
+        "description": "",
+        "id": "health;skipped-by-a-hook",
+        "keyword": "Scenario",
+        "line": 3,
+        "name": "Skipped by a hook",
+        "steps": [
+          { "result": { "status": "skipped", "duration": 0 }, "keyword": "Before", "hidden": true },
+          { "arguments": [], "keyword": "Given ", "line": 4, "name": "something", "result": { "status": "skipped", "duration": 0 } }
+        ],
+        "tags": [],
+        "type": "scenario"
+      },
+      {
+        "description": "",
+        "id": "health;a-failing-before-hook",
+        "keyword": "Scenario",
+        "line": 7,
+        "name": "A failing Before hook | with <html> in its name",
+        "steps": [
+          { "result": { "status": "failed", "duration": 1000000, "error_message": "Error: hook" }, "keyword": "Before", "hidden": true },
+          { "arguments": [], "keyword": "Given ", "line": 8, "name": "something", "result": { "status": "skipped", "duration": 0 } }
+        ],
+        "tags": [],
+        "type": "scenario"
+      }
+    ],
+    "id": "health",
+    "line": 1,
+    "keyword": "Feature",
+    "name": "Health",
+    "tags": [],
+    "uri": "features/health.feature"
+  }
+]
