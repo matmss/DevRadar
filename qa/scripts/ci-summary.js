@@ -22,6 +22,9 @@
  * MAX_FAILURES failing test names for the whole job, and a "+N more" line for the rest. A missing
  * or unreadable file is "no report produced" (the runner crashed or never started), never an
  * error. --evidence counts the screenshots and traces kept in a Playwright output dir.
+ * The "Tests:" verdict is "all passed" only if every report was read, no test failed, nothing
+ * failed outside a counted test (a Jest file that did not run, a Playwright global error), no
+ * --step failed or was cancelled, and some test ran; see verdict().
  *
  * Dependency-free on purpose: it runs in jobs that may have failed before `npm ci`, and it never
  * fails the job (exit code 0, whatever happens). Test names are the only test content it prints:
@@ -93,6 +96,7 @@ function parsePlaywright(text) {
   // Errors outside any test (global setup, web server start, a broken config) have no test name.
   const globalErrors = (report.errors || []).length;
   if (globalErrors > 0) {
+    result.errors += globalErrors;
     result.notes.push(`${globalErrors} error(s) outside any test (global setup or web server); see the HTML report or the job log`);
   }
   return result;
@@ -116,9 +120,16 @@ function parseJest(text) {
     }
     // A test file that failed to run at all (syntax error, import error) has no failed test.
     if (file.status === 'failed' && !assertions.some((a) => a.status === 'failed')) {
+      result.errors += 1;
       result.failures.push(`${relativeName(file.name)} (test file failed to run)`);
       result.notes.push(`${relativeName(file.name)} failed to run; its tests are not counted`);
     }
+  }
+  // Jest can fail a run with every test passed (open handles with --detectOpenHandles, a
+  // coverage threshold, a global setup error).
+  if (report.success === false && result.failed === 0 && result.errors === 0) {
+    result.errors += 1;
+    result.notes.push('Jest reported the run as failed although no test failed; see the job log');
   }
   if (typeof report.startTime === 'number' && end > report.startTime) result.durationMs = end - report.startTime;
   return result;
@@ -161,7 +172,8 @@ const PARSERS = { cucumber: parseCucumber, playwright: parsePlaywright, jest: pa
 // ---------------------------------------------------------------- helpers
 
 function emptyResult() {
-  return { passed: 0, failed: 0, skipped: 0, failures: [], notes: [] };
+  // errors: failures outside any counted test (a test file that did not run, a global setup).
+  return { passed: 0, failed: 0, skipped: 0, errors: 0, failures: [], notes: [] };
 }
 
 function parseAttributes(source) {
@@ -264,12 +276,33 @@ function countEvidence(dir) {
 
 // ---------------------------------------------------------------- Markdown
 
+// "all passed" only when every report was read, no test failed, nothing failed outside a counted
+// test (Jest files that did not run, Playwright global errors), no --step failed or was cancelled,
+// and at least one test ran (QA-CI13-2).
+function verdict({ reports, steps, failedTotal, missing }) {
+  const read = reports.filter((r) => !r.missing);
+  const errors = read.reduce((n, r) => n + (r.errors || 0), 0);
+  const ran = read.reduce((n, r) => n + r.passed + r.failed + (r.flaky || 0), 0);
+  const failedSteps = steps.filter((s) => s.outcome === 'failure').length;
+  const cancelledSteps = steps.filter((s) => s.outcome === 'cancelled').length;
+  const extras = [];
+  if (errors > 0) extras.push(`${errors} error(s) outside the counted tests`);
+  if (failedSteps > 0) extras.push(`${failedSteps} step(s) failed`);
+  if (cancelledSteps > 0) extras.push(`${cancelledSteps} step(s) cancelled`);
+  if (missing > 0) extras.push(`${missing} report(s) not produced`);
+  const detail = extras.length > 0 ? ` (${extras.join(', ')})` : '';
+  if (failedTotal > 0) return `**${failedTotal} failed**${detail}`;
+  if (errors > 0 || failedSteps > 0) return `**failed**${detail}; see the notes, the steps and the job log`;
+  if (missing > 0 || cancelledSteps > 0) return `**incomplete**${detail}`;
+  if (reports.length > 0 && ran === 0) return '**no tests ran**';
+  return '**all passed**';
+}
+
 function render({ title, artifact, retentionDays, reports, evidence, runUrl, steps, artifactUrl, uploadOutcome }) {
   const lines = [`## ${escapeMarkdown(title)}`, ''];
   const failedTotal = reports.reduce((n, r) => n + (r.missing ? 0 : r.failed), 0);
   const missing = reports.filter((r) => r.missing).length;
-  const verdict = failedTotal > 0 ? `**${failedTotal} failed**` : missing > 0 ? '**incomplete**' : '**all passed**';
-  lines.push(`Tests: ${verdict}${missing > 0 ? ` (${missing} report(s) not produced)` : ''}`, '');
+  lines.push(`Tests: ${verdict({ reports, steps, failedTotal, missing })}`, '');
 
   // Steps that are no test report (a build, a lint) or whose outcome explains a missing report.
   if (steps.length > 0) {
@@ -339,10 +372,12 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--report') {
-      const [kind, file, label] = argv.slice(i + 1, i + 4);
+      const [kind, file, next] = argv.slice(i + 1, i + 4);
       if (!KINDS.includes(kind) || !file) throw new Error(`--report needs <${KINDS.join('|')}> <path> [label], got "${kind}"`);
-      options.reports.push({ kind, file, label: label || file });
-      i += 3;
+      // The label is optional: the next argument is one unless it is the next option (QA-CI13-4).
+      const hasLabel = next !== undefined && !next.startsWith('--');
+      options.reports.push({ kind, file, label: hasLabel ? next : file });
+      i += hasLabel ? 3 : 2;
     } else if (arg === '--step') {
       const [label, outcome] = argv.slice(i + 1, i + 3);
       if (!label || outcome === undefined) throw new Error('--step needs <label> <outcome>');

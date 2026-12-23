@@ -208,6 +208,35 @@ describe('summary Markdown', () => {
   });
 });
 
+describe('verdict (QA-CI13-2)', () => {
+  const run = (report, ...extra) => {
+    const dir = tmpDir();
+    try {
+      fs.writeFileSync(path.join(dir, 'r.json'), JSON.stringify(report));
+      return summarize(['--title', 'J', '--artifact', 'a', '--report', 'jest', path.join(dir, 'r.json'), 'U', ...extra], {});
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const passing = { numPassedTests: 2, numFailedTests: 0, success: true, testResults: [] };
+
+  test('all passed needs a passing step too', () => {
+    expect(run(passing, '--step', 'Unit', 'success')).toContain('Tests: **all passed**');
+    expect(run(passing, '--step', 'Lint', 'failure')).toContain('Tests: **failed** (1 step(s) failed); see the notes');
+    expect(run(passing, '--step', 'Unit', 'cancelled')).toContain('Tests: **incomplete** (1 step(s) cancelled)');
+  });
+
+  test('a Jest run marked failed with every test passed is failed, with a note', () => {
+    const md = run({ ...passing, success: false });
+    expect(md).toContain('Tests: **failed** (1 error(s) outside the counted tests)');
+    expect(md).toContain('> U: Jest reported the run as failed although no test failed');
+  });
+
+  test('a report with no test in it is "no tests ran"', () => {
+    expect(run({ numPassedTests: 0, numFailedTests: 0, success: true, testResults: [] })).toContain('Tests: **no tests ran**');
+  });
+});
+
 describe('failure evidence', () => {
   test('counts screenshots and traces in a Playwright output dir', () => {
     const dir = tmpDir();
