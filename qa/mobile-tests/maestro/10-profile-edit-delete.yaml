@@ -1,0 +1,181 @@
+appId: com.matmss.mobile
+---
+# Covers: profile.feature "Adding a chip ... and removing another updates my profile" and "Deleting
+# my profile with the confirmation removes my row and brings the banner back" (spec
+# dev/docs/14-mobile-profile-spec.md 6.3). With a seeded profile (ReactJS, Go) at the device
+# position and another ReactJS developer nearby: finds its own row in the list view, opens "Meu
+# perfil", removes "Go", adds "Rust", "Atualizar" (still a ReactJS match: my row stays), then
+# "Excluir meu perfil" and "Confirmar exclusão": registration mode, and back on the list my row is
+# gone without a new search and the no-profile banner is back. Android and iOS: rows and chips are
+# matched by testID and by the remove controls' labels ("Remover <tech>", the only text iOS
+# exposes for a chip), never Android markers (BUG-017).
+- runScript:
+    file: scripts/backend.js
+    env:
+      BACKEND_URL: ${MAESTRO_E2E_BACKEND_URL}
+      ACTION: reset
+- runScript:
+    file: scripts/backend.js
+    env:
+      BACKEND_URL: ${MAESTRO_E2E_BACKEND_URL}
+      ACTION: seed
+      LOGIN: e2e-mobile-user
+      TECHS: "ReactJS,Go"
+      LATITUDE: "-23.5505"
+      LONGITUDE: "-46.6333"
+- runScript:
+    file: scripts/backend.js
+    env:
+      BACKEND_URL: ${MAESTRO_E2E_BACKEND_URL}
+      ACTION: seed
+      LOGIN: e2e-react-dev
+      TECHS: ReactJS
+      LATITUDE: "-23.5405"
+      LONGITUDE: "-46.6233"
+# My profile's _id (output.ownDevId), for my row's testID.
+- runScript:
+    file: scripts/backend.js
+    env:
+      BACKEND_URL: ${MAESTRO_E2E_BACKEND_URL}
+      ACTION: own-profile
+      LOGIN: e2e-mobile-user
+- runFlow: subflows/launch-signed-in.yaml
+- extendedWaitUntil:
+    visible:
+      id: "search-input"
+    timeout: 30000
+# I have a profile: no banner (spec AC-3).
+- assertNotVisible:
+    id: "profile-banner-create"
+# My row in the list view after a "ReactJS" search.
+- tapOn:
+    id: "nearby-list-toggle"
+- tapOn:
+    id: "search-input"
+- inputText: "ReactJS"
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard
+- tapOn:
+    id: "search-button"
+- extendedWaitUntil:
+    visible:
+      id: "nearby-item-${output.ownDevId}"
+    timeout: 15000
+- assertVisible: "E2E e2e-react-dev.*"
+# "Meu perfil": the edit form with the saved chips.
+- tapOn:
+    id: "my-profile-button"
+- extendedWaitUntil:
+    visible:
+      id: "profile-tech-input"
+    timeout: 30000
+- assertVisible:
+    id: "profile-save"
+    text: "Atualizar"
+- assertVisible: "Remover ReactJS"
+- assertVisible: "Remover Go"
+- assertVisible: "2 de 30 techs"
+# Remove "Go" (index 1), by its label.
+- tapOn: "Remover Go"
+- assertNotVisible: "Remover Go"
+- assertVisible: "1 de 30 techs"
+# Add "Rust": it takes index 1.
+- tapOn:
+    id: "profile-tech-input"
+- inputText: "Rust"
+- tapOn:
+    id: "profile-tech-add"
+- assertVisible:
+    id: "profile-tech-remove-1"
+- assertVisible: "Remover Rust"
+- assertVisible: "2 de 30 techs"
+# Close the keyboard (it may cover the buttons): hideKeyboard on Android; on iOS tap the tech
+# counter, plain text near the top of the form (flow 09 does the same).
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          id: "profile-tech-count"
+- scrollUntilVisible:
+    element:
+      id: "profile-save"
+    direction: DOWN
+- tapOn:
+    id: "profile-save"
+- extendedWaitUntil:
+    visible: "Perfil atualizado"
+    timeout: 15000
+- runScript:
+    file: scripts/backend.js
+    env:
+      BACKEND_URL: ${MAESTRO_E2E_BACKEND_URL}
+      ACTION: own-profile
+      LOGIN: e2e-mobile-user
+- assertTrue: ${output.ownTechs == 'ReactJS,Rust'}
+# Delete: the in-screen confirmation first, nothing sent yet.
+- scrollUntilVisible:
+    element:
+      id: "profile-delete"
+    direction: DOWN
+- tapOn:
+    id: "profile-delete"
+- extendedWaitUntil:
+    visible:
+      id: "profile-delete-confirm"
+    timeout: 10000
+# "Excluir seu perfil do DevRadar? Ele deixa ..." ("?" is a regex character: matched by ".*").
+- assertVisible: "Excluir seu perfil do DevRadar.*"
+- assertVisible: "Cancelar"
+- runScript:
+    file: scripts/backend.js
+    env:
+      BACKEND_URL: ${MAESTRO_E2E_BACKEND_URL}
+      ACTION: own-profile
+      LOGIN: e2e-mobile-user
+- scrollUntilVisible:
+    element:
+      id: "profile-delete-confirm"
+    direction: DOWN
+- tapOn:
+    id: "profile-delete-confirm"
+- extendedWaitUntil:
+    visible: "Perfil excluído"
+    timeout: 15000
+# Registration mode, nothing filled in.
+- assertVisible:
+    id: "profile-save"
+    text: "Salvar"
+- assertNotVisible:
+    id: "profile-delete"
+- assertNotVisible:
+    id: "profile-tech-remove-0"
+- assertVisible: "0 de 30 techs"
+- assertNotVisible:
+    id: "profile-error"
+- runScript:
+    file: scripts/backend.js
+    env:
+      BACKEND_URL: ${MAESTRO_E2E_BACKEND_URL}
+      ACTION: no-own-profile
+      LOGIN: e2e-mobile-user
+# Back on the list: my row is gone without a new search (spec AC-30), the other developer's stays,
+# and the banner is back (AC-21).
+- runFlow: subflows/back-to-map.yaml
+- assertNotVisible:
+    id: "nearby-item-${output.ownDevId}"
+- assertVisible: "E2E e2e-react-dev.*"
+- extendedWaitUntil:
+    visible:
+      id: "profile-banner-create"
+    timeout: 10000
+- assertVisible: "Você ainda não aparece para outros devs."
+- assertVisible: "Sair"

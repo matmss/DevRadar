@@ -2,7 +2,15 @@ appId: com.matmss.mobile
 ---
 # Covers: map-search.feature "Location permission denied" (@edge). Launches signed in with the
 # location permission revoked; the map asks, the flow answers "Don't allow", and the app explains
-# instead of crashing or showing a blank map.
+# instead of crashing or showing a blank map. Then "Meu perfil" (spec
+# dev/docs/14-mobile-profile-spec.md 6.3, AC-1, AC-11): it opens from the header in this state too,
+# and its registration form explains that the location is needed. Starts without a profile (flows
+# run in no fixed order, and 09 leaves one).
+- runScript:
+    file: scripts/backend.js
+    env:
+      BACKEND_URL: ${MAESTRO_E2E_BACKEND_URL}
+      ACTION: reset
 - runFlow:
     file: subflows/launch-signed-in.yaml
     env:
@@ -32,3 +40,27 @@ appId: com.matmss.mobile
     id: "location-retry-button"
 - assertNotVisible:
     id: "map-view"
+# "Meu perfil" from the header. No profile: the registration form asks for the position, so
+# Android may show the system dialog again (answered the same way); iOS ("never") does not ask.
+- tapOn:
+    id: "my-profile-button"
+- runFlow:
+    when:
+      visible: "Don.t allow"
+    commands:
+      - tapOn: "Don.t allow"
+- extendedWaitUntil:
+    visible:
+      id: "profile-location-error"
+    timeout: 30000
+# "Permita o acesso à localização ..." (can ask again) or "A localização está bloqueada ..."
+# (blocked), with "Usar minha localização atual" to try again (by testID: the map screen under it
+# has its own "Tentar novamente").
+- assertVisible: "(Permita o acesso à localização.*|A localização está bloqueada.*)"
+- assertVisible:
+    id: "profile-location-device"
+- assertNotVisible:
+    id: "profile-location-value"
+- assertVisible:
+    id: "profile-tech-input"
+- assertNotVisible: "has stopped"
