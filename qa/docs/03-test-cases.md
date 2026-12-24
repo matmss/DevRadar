@@ -480,6 +480,18 @@ Legend: **P** = Priority (P1 highest), **Type** = Functional / Regression / Inte
   - Screen readers: the map is hidden from them while the list is shown; each row is one element "<name>. Techs: <techs>. [<bio>.] Perfil do GitHub disponível/indisponível" followed by the button "Ver perfil de <name> no GitHub"; a search announces "N devs encontrados", a failed one its error (politely); live pushes announce nothing. A failed search in the list view shows the error above the rows, also after scrolling. Toggling never moves the native map to another parent (QA-N17-1).
 - **Automated:** Jest `dev/tests/mobile/pages/MainNearbyList.test.js` and `services/nearbyList.test.js`, QA's `qa/mobile-tests/unit/nearbyListReview.test.js` (QA-N17-1 to 4); Detox `map-search.feature` `@nearby-list` (6 scenarios, Android and iOS); Maestro `02` and `07` (list rows on both platforms), `08-nearby-list-profile`. Device runs pending (spec 6.5). Manual: a TalkBack and a VoiceOver pass.
 
+## TC-046 (Mobile) — "Meu perfil": register and edit my profile (spec 14 delivery 1)
+- **Requirement:** FR-6.8; spec `dev/docs/14-mobile-profile-spec.md` AC-1, AC-4 to AC-18, AC-23 to AC-27 (create/update rows), AC-32 to AC-40, AC-T1 to AC-T9, R1 to R14 (decided 2026-12-24). Delete (AC-19 to AC-22), the banner (AC-2, AC-3) and the map refresh (AC-28 to AC-31) are delivery 2.
+- **Type:** Functional / Accessibility / Negative | **P1** (P2 for validation, conflict and edge cases)
+- **Steps / expected result:**
+  - The map's header shows "Meu perfil" (`my-profile-button`) while locating, denied, blocked, unavailable, on the map and in the list; it opens `my-profile-screen` ("Meu perfil"), and back finds the map with its region, search text, results and socket unchanged.
+  - No profile: an empty tech field, "Adicionar", "0 de 30 techs", "Sua posição atual: <lat>, <lng>", the disclosure, "Salvar". Add "ReactJS" (button or return key): one chip, field empty, "1 de 30 techs". "Salvar" reads "Salvando…", then "Perfil criado" and "Atualizar"; the backend holds exactly those techs at the device position (not rounded).
+  - Chips: " ReactJS, ,Go " gives ReactJS, Go; blank or commas only does nothing; "ReactJS" again is refused ("ReactJS já está na lista.", field cleared), "reactjs" is added; 51 characters stay in the field (50 accepted, emoji counted as one); 29 chips + "A, B" adds A, keeps B ("Informe no máximo 30 techs."); removing a middle chip keeps the others' order; "C++", "C#", "Node.js" kept as typed. Text left in the field at save is added first; a refused part sends nothing.
+  - With a profile: saved chips in order, "Localização salva", "Atualizar", no permission prompt; removing/adding chips then "Atualizar" resends the saved coordinates ("Perfil atualizado"); "Usar minha localização atual" or "Usar o centro do mapa" saves the new one. Deleted elsewhere: "Seu perfil não existe mais, cadastre-se novamente", back to "Salvar", chips and location kept. Stored duplicates and over-cap techs are shown and block the save with the matching message until removed.
+  - Errors: 400, 409 `github_username_conflict` (+ "Sair"), 429, 503 `profile_busy`, offline/timeout, 500: the spec's pt-BR messages, never the server's English text; input kept, controls enabled, no automatic retry; 401 goes back to sign-in with the session message. A fast double tap sends one request; while saving every control is disabled. Leaving the screen or the session while a request is in flight changes nothing; reopening shows the server state.
+  - Accessibility: the field is labelled "Techs", "Adicionar" is "Adicionar tech", each chip is one stop "Remover <tech>", reading order field, "Adicionar", counter, chips, location; each add/remove/result/error is announced once, politely; after a removal focus goes to the next chip, else the previous, else the field; controls are at least 44 x 44 pt.
+- **Automated:** Jest `dev/tests/mobile/pages/MyProfile.test.js`, `routes.test.js`, `ProfileContext.test.js`, `services/techChips.test.js`, `services/profile.test.js`; Detox `qa/mobile-tests/e2e/profile.feature` (5 scenarios, Android and iOS); Maestro `09-profile-register`. Device runs pending. Manual (spec 6.4): return key and composing on real keyboards, a TalkBack and a VoiceOver pass (focus after removal included), 200% text on a 320 pt screen (header and chips), real GPS and network loss.
+
 ## TC-022 — Config portability: mobile base URL is hardcoded
 - **Requirement:** NFR-7
 - **Type:** Regression (infra) | **P1**
@@ -504,7 +516,8 @@ Legend: **P** = Priority (P1 highest), **Type** = Functional / Regression / Inte
 | FR-3 | TC-008, TC-009, TC-010, TC-027 |
 | FR-4 | TC-004, TC-005, TC-006, TC-019, TC-028, TC-031, TC-032, TC-038, TC-040, TC-041 |
 | FR-5 | TC-014, TC-015, TC-016, TC-029, TC-033, TC-037 |
-| FR-6 | TC-017, TC-018, TC-019, TC-020, TC-021, TC-030, TC-037, TC-045 |
+| FR-6 | TC-017, TC-018, TC-019, TC-020, TC-021, TC-030, TC-037, TC-045, TC-046 |
+| Spec 14 (mobile profile, delivery 1) | TC-046 |
 | FR-7 | TC-012, TC-034, TC-035, TC-036 |
 | NFR-1/2 | TC-010 |
 | NFR-7 | TC-022 |

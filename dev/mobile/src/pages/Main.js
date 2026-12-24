@@ -15,12 +15,12 @@ import MapView, { Marker, Callout } from 'react-native-maps';
 import {
   requestForegroundPermissionsAsync,
   getForegroundPermissionsAsync,
-  getCurrentPositionAsync,
-  Accuracy,
 } from 'expo-location';
 import { MaterialIcons } from '@expo/vector-icons';
 
 import api from '../services/api';
+import { LOCATION_TIMEOUT_MS, currentPositionWithin } from '../services/location';
+import { useReportMapRegion } from '../ProfileContext';
 import {
   connect,
   disconnect,
@@ -53,42 +53,9 @@ const LOCATION_STATUS_MESSAGE = {
   [LOCATION_STATUS.UNAVAILABLE]: MESSAGES.locationUnavailable,
 };
 
-// getCurrentPositionAsync has no timeout of its own (expo-location 57; Android's getCurrentLocation
-// can wait for a fix forever, e.g. a cold GPS indoors): after this long the screen says the
-// location is unavailable and "Tentar novamente" works again. The timer is wall-clock time, also
-// while the app is not in front (e.g. Android's own "turn on location" dialog, shown by the read
-// itself), so a read that answers after its timeout still shows the map if nothing happened in
-// between (QA-LS-2, see loadInitialPosition).
-export const LOCATION_TIMEOUT_MS = 15000;
-
-// Balanced (about 100 m: Wi-Fi and cell, little GPS) is plenty for a 10 km search radius and answers
-// quickly indoors. expo-location's default is Balanced too; the old `enableHighAccuracy: true` is a
-// browser geolocation option that expo-location ignores, so this changes no behaviour, it only says
-// what the app asks for. High would mean GPS, more battery, and more reads hitting the timeout.
-export const LOCATION_ACCURACY = Accuracy.Balanced;
-
-/**
- * The current position, or a rejection after `ms`. On timeout the error carries the read itself
- * as `lateRead`, which the caller may keep listening to.
- * @param {number} ms
- * @param {{ current: any }} timerRef - holds the timer, so unmounting can clear it
- */
-function currentPositionWithin(ms, timerRef) {
-  const read = Promise.resolve().then(() => getCurrentPositionAsync({ accuracy: LOCATION_ACCURACY }));
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      const timeout = new Error(`No position within ${ms} ms`);
-      timeout.lateRead = read;
-      reject(timeout);
-    }, ms);
-    timerRef.current = timer;
-    const settle = (done) => (value) => {
-      clearTimeout(timer);
-      done(value);
-    };
-    read.then(settle(resolve), settle(reject));
-  });
-}
+// The position timeout and accuracy live in services/location.js since spec 14 ("Meu perfil" reads
+// the position with the same rules); still exported from here for existing importers.
+export { LOCATION_TIMEOUT_MS, LOCATION_ACCURACY } from '../services/location';
 
 /**
  * Says `message` to a screen reader without cutting off what it is saying (iOS queues it; Android
@@ -141,6 +108,14 @@ function Main({ navigation }) {
       clearTimeout(positionTimer.current);
     };
   }, []);
+
+  // "Meu perfil" offers "Usar o centro do mapa" only while the map has a region (spec 14 R9): it
+  // reads the region this screen shows (null before the map and after this screen is gone).
+  const reportMapRegion = useReportMapRegion();
+  useEffect(() => {
+    reportMapRegion(currentRegion);
+  }, [reportMapRegion, currentRegion]);
+  useEffect(() => () => reportMapRegion(null), [reportMapRegion]);
 
   // Location can fail (services off, no fix, permission denied): say so instead of a blank screen
   // or an unhandled rejection, and let the user try again. `ask: true` (first check, "Tentar

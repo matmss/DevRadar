@@ -95,6 +95,32 @@ async function searchNearby(techs) {
   return data.devs;
 }
 
+/**
+ * `login`'s own profile through the real GET /devs/me (what "Meu perfil" loads), or null when it
+ * has none (404 dev_not_found).
+ * @param {string} [login]
+ * @returns {Promise<object | null>}
+ */
+async function ownProfile(login = E2E_USER_LOGIN) {
+  const token = await sessionTokenFor(login);
+  try {
+    const { data } = await http.get('/devs/me', { headers: { Authorization: `Bearer ${token}` } });
+    return data;
+  } catch (err) {
+    if (err.response && err.response.status === 404 && err.response.data && err.response.data.code === 'dev_not_found') return null;
+    throw err;
+  }
+}
+
+/**
+ * Deletes `login`'s own profile through the real DELETE /devs/me, as another device would.
+ * @param {string} [login]
+ */
+async function deleteOwnProfile(login = E2E_USER_LOGIN) {
+  const token = await sessionTokenFor(login);
+  await http.delete('/devs/me', { headers: { Authorization: `Bearer ${token}` } });
+}
+
 module.exports = {
   NEARBY,
   resetBackend,
@@ -103,4 +129,6 @@ module.exports = {
   seedDisplacedDeveloper,
   registerDeveloperViaApi,
   searchNearby,
+  ownProfile,
+  deleteOwnProfile,
 };

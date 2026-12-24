@@ -414,8 +414,17 @@ Routes (`dev/backend/src/routes.js`):
   invalid login. The `MapView` stays mounted under the list (hidden from screen readers), so
   toggling never searches, reconnects or moves the region; a search announces its result count.
   `dev/mobile/src/pages/Profile.js` is just a `WebView` pointed at the dev's GitHub profile URL
-  (only for a valid GitHub login, `services/githubLogin.js`) —
-  there's no native profile screen.
+  (only for a valid GitHub login, `services/githubLogin.js`) — other devs have no native profile screen.
+- `dev/mobile/src/pages/MyProfile.js` (route `MyProfile`, spec `dev/docs/14-mobile-profile-spec.md`
+  delivery 1) registers or edits the user's own profile, opened by "Meu perfil" (`my-profile-button`)
+  in the map's header; the map stays mounted under it. On open `GET /devs/me` picks the form (200
+  "Atualizar", 404 `dev_not_found` "Salvar" plus a device read, anything else an error with retry);
+  saves send only `techs`/`latitude`/`longitude` (`services/profile.js`, pt-BR messages, never the
+  server's text). Techs are chips (`components/TechChips.js`, `services/techChips.js`: split on
+  commas when added, exact duplicates refused, the backend's 30 x 50 code points); the location is
+  the device's (the map's rules, `services/location.js`) or the map's centre (`ProfileContext.js`,
+  reset per session), sent as read. 401 ends the session as elsewhere; the 409 "Sair" is
+  `signOut`. Delete, the no-profile banner and the map refresh after a change are delivery 2.
 - Both web and mobile read their backend URL from an env var with a `localhost:3333`
   fallback: `VITE_API_URL` (web, `import.meta.env`, Vite's convention; `REACT_APP_API_URL` is no
   longer read) / `EXPO_PUBLIC_API_URL` (mobile, Expo's native convention). Both are inlined at

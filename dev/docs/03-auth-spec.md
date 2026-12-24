@@ -187,7 +187,8 @@ Scenario: Live profile update
   When a nearby matching dev updates their profile
   Then their marker moves/updates without a new search (dev-updated)
 ```
-Mobile registration and profile editing are out of scope.
+Mobile registration and profile editing were out of scope here; they are specified in
+`14-mobile-profile-spec.md` (decided 2026-12-24).
 
 ### US-8 Legacy profiles
 ```
@@ -288,5 +289,5 @@ Scenario: Old sessions
 
 ## Out of scope
 Username/password or other providers; roles/admin/moderation; refresh tokens; mobile registration or
-profile edit screens; privacy settings (approximate location, opt-out); further CORS work (done in #61);
+profile edit screens (since specified in `14-mobile-profile-spec.md`); privacy settings (approximate location, opt-out); further CORS work (done in #61);
 CSRF beyond OAuth `state` (Bearer tokens avoid cookie CSRF); BUG-009.

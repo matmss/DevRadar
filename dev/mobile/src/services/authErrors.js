@@ -80,8 +80,9 @@ export function signInFailureMessage(result) {
 
 /**
  * The backend gave up on a profile write after too many concurrent changes (503 profile_busy):
- * not an auth failure (the session stays), and a retry can succeed. The app makes no profile
- * writes today; any request that gets this answer shows "try again" (requestFailureMessage).
+ * not an auth failure (the session stays), and a retry can succeed. "Meu perfil"
+ * (pages/MyProfile.js, services/profile.js) shows MESSAGES.profileBusy for it on a create or update;
+ * any other request that gets this answer shows "try again" too (requestFailureMessage).
  * @param {unknown} error - an axios error
  * @returns {boolean}
  */
