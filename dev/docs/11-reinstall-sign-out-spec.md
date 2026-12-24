@@ -1,6 +1,6 @@
 # Spec 11: Sign out after a reinstall (BUG-019)
 
-Status: ready for DEV. Decisions dated 2026-12-17. They are final and not to be reopened.
+Status: delivered (PR #120, `10ac346`, 2026-12-18). Decisions dated 2026-12-17. They are final and not to be reopened.
 
 ## 1. Problem and value
 On iOS the session token (`devradar.session_token`, expo-secure-store, Keychain, `WHEN_UNLOCKED_THIS_DEVICE_ONLY`) survives deleting the app. A reinstalled app restores the old session without a sign-in. The user expects a fresh install to be signed out. Leaving the old session on a device that was handed over or reset is also a privacy risk. Android is not affected today, because its stored session is deleted with the app.

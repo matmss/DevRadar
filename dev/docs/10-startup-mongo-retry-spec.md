@@ -1,6 +1,6 @@
 # DevRadar: retry the first MongoDB connection at startup (follow-up F-5, before multi-instance PR5 and PR6)
 
-Status: decided (user decisions of 2026-12-15 in section 8), implemented on branch `fix/startup-mongo-retry`, amended after QA's review (section 9). Owner: PO. Implements: DEV. Depends on: nothing. Precedes: PR5 (`08-health-endpoint-spec.md`) and PR6 (`09-graceful-shutdown-spec.md`), which need no change beyond the cross-references in section 6.
+Status: decided (user decisions of 2026-12-15 in section 8), amended after QA's review (section 9), delivered (PR #115, `b58598f`, 2026-12-16). Owner: PO. Implements: DEV. Depends on: nothing. Precedes: PR5 (`08-health-endpoint-spec.md`) and PR6 (`09-graceful-shutdown-spec.md`), which need no change beyond the cross-references in section 6.
 
 ## 1. Problem
 

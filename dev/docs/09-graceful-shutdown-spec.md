@@ -1,6 +1,6 @@
 # DevRadar: graceful shutdown on SIGTERM/SIGINT (multi-instance PR6, follow-up F-2)
 
-Status: decided (user decisions of 2026-12-16 in section 8), implemented on branch `feat/graceful-shutdown` (`dev/backend/src/shutdown.js`, `config/shutdown.js`). Owner: PO. Implements: DEV. Depends on: PR5 (`08-health-endpoint-spec.md`: `/readyz` and `context.beginDraining()`, merged) and the startup retry (`10-startup-mongo-retry-spec.md`, merged).
+Status: decided (user decisions of 2026-12-16 in section 8), delivered (PR #118, `4a89ab6`, 2026-12-17; `dev/backend/src/shutdown.js`, `config/shutdown.js`). Owner: PO. Implements: DEV. Depends on: PR5 (`08-health-endpoint-spec.md`: `/readyz` and `context.beginDraining()`, merged) and the startup retry (`10-startup-mongo-retry-spec.md`, merged).
 
 ## 1. Problem
 

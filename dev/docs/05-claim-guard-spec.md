@@ -1,6 +1,6 @@
 # DevRadar: the avatar-id claim guard (B1), closing the Q5 risk
 
-Status: **decided, ready for DEV.** Backlog item B1 of `dev/docs/04-legacy-merge-spec.md`
+Status: **decided, delivered** (PR #80, `52adab6`, 2026-11-21). Backlog item B1 of `dev/docs/04-legacy-merge-spec.md`
 (section 3 Option B1; user decision 1 of section 8, "close Q5 as the next item"). Written by the PO
 agent against `main` at `85a17c7`. This defines **what** to build and how we accept it; **how** is
 DEV's. Follows `dev/docs/03-auth-spec.md` (Q5, Q10, US-8) and `dev/docs/00-architecture.md`
