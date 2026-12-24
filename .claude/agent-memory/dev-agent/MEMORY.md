@@ -2,7 +2,8 @@
 - [Worktree bash limits](feedback_worktree_bash.md) - compound shell writes, loops, cd+git get refused in worktree mode; use Write/Edit; old-code check via scratchpad copies
 - [Write tool unicode escapes](feedback_write_tool_unicode_escapes.md) - backslash-u escapes become raw chars (NUL, U+2028, U+202E); use code points, write U+XXXX in prose, scan after
 - [expo prebuild drops Detox wiring](project_expo_prebuild_detox.md) - prebuild regenerates dev/mobile/android; keep only the manifest diff, restore gradle files
-- [Web suite reuses :3000](feedback_web_suite_port_reuse.md) - check ports, CI=1; test:web JSON stats go to stdout, not qa/reports/web.json
+- [CI always() steps](feedback_ci_always_steps.md) - prerequisites of always() steps must run always; verdicts count non-test failures
+- [Web suite reuses :3000](feedback_web_suite_port_reuse.md) - check ports, CI=1; since spec 13 test:web writes qa/reports/web.json (before: stdout)
 - [Worktree installs](project_worktree_install.md) - npm ci in dev/backend, dev/web, dev/mobile, qa/; CI npm 11.20; check browser rev, PW_CHROMIUM_PATH
 - [PR full vs nightly @regression](project_ci_subset_order.md) - nightly runs only @regression, neighbours differ; run both; check web.json order first
 - [Test loopback + timing](project_backend_suite_timing.md) - foreign answers = "::" vs 127.0.0.1 (BUG-013); forceExit; --tags; mobile Main.test.js times out under load
@@ -14,5 +15,6 @@
 - [One backend feature](project_cucumber_single_feature.md) - CLI paths merge with cucumber.js; use npm test -- --config <relative scratch config>
 - [Fix doc inaccuracies inline](feedback_fix_doc_inaccuracies_inline.md) - docs PRs fix stale CLAUDE.md/README/arch/comments in-PR, record in spec
 - [iOS E2E quirks](project_ios_e2e_quirks.md) - marker testIDs (avatar-<_id>, BUG-018), Keychain survives uninstall, Maestro flow order, CI-mode Metro
-- [iOS toolchain on Intel Mac](project_ios_toolchain.md) - no brew cocoapods (llhttp upgrade broke node), DEVELOPER_DIR=Xcode, applesimutils tap
+- [iOS toolchain on Intel Mac](project_ios_toolchain.md) - rbenv 3.3 pods now; no brew cocoapods; DEVELOPER_DIR=Xcode; revert hermes checksum noise in Podfile.lock
 - [Mongo hang testing](project_mongo_hang_testing.md) - driver ignored op timeoutMS on ping (~90 s); SIGSTOP a scratch mongod for real hangs
+- [Mobile E2E offline checks](project_mobile_e2e_offline_checks.md) - no device: stub detox to validate jest-cucumber steps; maestro check-syntax needs Java 17

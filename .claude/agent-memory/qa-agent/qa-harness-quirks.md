@@ -181,3 +181,25 @@ Added during the multi-instance PR6 review (graceful shutdown, 2026-12-16):
 - Res 'close' fires when the CLIENT hangs up, not when the handler ends: "requests in flight" counted by res 'close' miss aborted requests whose handler still runs. Hold a pre-queue read (devOwnership findDevByLogin = `Dev.collection.findOne({ github_username })`) with an own-property override, then `req.destroy()` the client.
 - `mongoose.connection.close()` during an in-flight first connect (readyState 2, MongoDB down) never settles until the attempt ends (serverSelectionTimeoutMS, 30 s default); `connection.getClient().close(true)` ends it at once (connect rejects MongoTopologyClosedError). The startup-retry backoff after attempt 1 is 500-1000 ms, so "signal right after the first failed attempt" scenarios can land in attempt 2 under load.
 - PR6 re-check (aa1effb): a leak check for long-lived tracking structures needs no internals: WeakRef the objects, force GC in Jest with `v8.setFlagsFromString('--expose-gc'); const gc = vm.runInNewContext('gc')`, and keep a control group (unit/shutdownRecheck.test.js). Never call the module's status()/purge in that test, it hides the leak. Bash calls over ~180 s get moved to the background: keep bounded wait loops under 170 s.
+
+Added during the BUG-019 reinstall sign-out review, spec 11 (2026-12-17):
+
+- expo-modules-core runs every module's AsyncFunctions (secure-store, file-system, ...) on ONE serial queue (iOS DispatchQueue "expo.modules.AsyncFunctionQueue", Android a HandlerThread). Model native mocks as a FIFO promise chain, or "late delete after a new save" races look possible when they are not (scratchpad r19-fix, QA unit reinstallSignOutReview.test.js).
+- expo-secure-store iOS `deleteValueWithKeyAsync` ignores every SecItemDelete status: it never rejects. Android's delete rejects only when a SharedPreferences commit fails. A missing key is fine on both.
+- Maestro's iOS `clearState` = terminate + simctl uninstall + install (strings in ~/.maestro/lib/maestro-ios-driver.jar util/LocalSimulatorUtils.class: clearAppState, reinstallApp). javap is a stub without a JDK; `grep -a -o` the class file.
+- jest.mock factories may not reference module-scope functions (only `mock*`-prefixed names): hang helpers on the globalThis native-state object.
+- Scratch trees for dev/mobile tests also need dev/backend/.env.example (config.test.js); QA's iosE2eReview/e2eLaunchBuildReview need .detoxrc.js, e2e/ and git, so ignore their scratch failures.
+
+Added during the spec 13 CI-artifacts review (2026-12-23):
+
+- Real reporter output for "failed outside a test" (for summary/report parsers): Jest 29 file with a syntax error or no test = `numFailedTests: 0`, `numFailedTestSuites` > 0, `success: false`, `assertionResults: []`; Cucumber 13 failing BeforeAll = JSON `[]` ("0 scenarios"); Playwright 1.65 failing globalSetup = stats all 0 plus `errors[]`; Vitest JUnit turns an import error / empty file into a synthetic `<testcase>` with `<failure>` (counted fine). Tiny scratch projects using qa/node_modules binaries by absolute path produce them in seconds.
+- Playwright `--reporter=json` on the CLI writes to stdout and drops the config's reporters (no web.json, no web-html); qa/run-all-tests.sh still does that (QA-CI13-3).
+- qa/reports tracks 3 sample files (web.json, web-html/index.html, backend-report.html, 2026-08-25). Any CI step that "cleans" them without `if: always()` is skipped on install failure/cancel, and always() uploads then ship the samples.
+- DEV's ciArtifacts.test.js requires playwright.config.js, which loads the web harness backend: backend unit Jest needs `npm ci` in dev/backend too, or 2 tests fail with "Cannot find module .../dev/backend/node_modules/mongoose".
+- Fix-proof runner for workflow/script tests: scratchpad ci13/fix/{run.sh,fix.js} (copy .github/workflows, qa/scripts, qa/backend-tests unit, web-tests config, dev/backend src with node_modules symlinked; FIX=no for baseline).
+
+Added during the BUG-017 nearby-list review (spec 12, 2026-12-19):
+
+- react-test-renderer never flattens Views, but Fabric (RN 0.86, new arch mandatory) does: a View whose props only toggle accessibility hiding (`importantForAccessibility` 'auto' <-> 'no-hide-descendants', `accessibilityElementsHidden`) flips between flattened and native, so its children (e.g. the native MapView) are re-parented on every flip. Rule source: dev/mobile/node_modules/react-native/ReactCommon/react/renderer/components/view/ViewShadowNode.cpp (+ platform/android HostPlatformViewTraitsInitializer.h). Model it on host props in Jest (qa/mobile-tests/unit/nearbyListReview.test.js `formsNativeView`); fix is `collapsable={false}`.
+- react-native-maps 1.27.2 Android MapView.onDetachedFromWindow saves state, pauses/stops and clears its features; onAttachedToWindow re-creates (onCreate(saved), onMapReady, re-adds markers). Any re-parenting of the map is a map re-creation on Android.
+- Fix-tree runner for mobile candidate fixes: scratchpad n17/{run.sh,fix.js} (copies dev/mobile src+configs, dev/tests/mobile, qa/mobile-tests/unit; runs QA file + DEV page tests).
