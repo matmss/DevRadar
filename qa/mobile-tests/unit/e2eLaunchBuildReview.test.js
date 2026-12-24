@@ -82,12 +82,16 @@ describe('QA-E2E-2: a re-created activity does not capture the first launch toke
   });
 });
 
+// The steps' emulator helpers live in e2e/support/app.js since spec 14 (shared by every steps file;
+// moved unchanged from map-search.steps.js).
+const EMULATOR_HELPERS = 'e2e/support/app.js';
+
 describe('QA-E2E-5: a Detox run leaves no emulator-wide test settings behind', () => {
   it('the emulator is booted read-only, or the steps restore what they change', () => {
     const detoxrc = require(path.join(MOBILE_TESTS_DIR, '.detoxrc.js'));
     const readonly = detoxrc.devices.emulator.readonly === true;
 
-    const steps = code(read(path.join(MOBILE_TESTS_DIR, 'e2e/map-search.steps.js')));
+    const steps = code(read(path.join(MOBILE_TESTS_DIR, EMULATOR_HELPERS)));
     const changes = {
       errorDialogs: /'hide_error_dialogs',\s*'1'/.test(steps),
       anrDialogs: /'anr_show_background',\s*'0'/.test(steps),
@@ -108,7 +112,7 @@ describe('QA-E2E-5: a Detox run leaves no emulator-wide test settings behind', (
   it('the restored mock location permission is written to disk at once', () => {
     // app-ops are saved lazily: without write-settings an emulator stopped right after the run
     // boots with mock locations still allowed for the shell.
-    const steps = code(read(path.join(MOBILE_TESTS_DIR, 'e2e/map-search.steps.js')));
+    const steps = code(read(path.join(MOBILE_TESTS_DIR, EMULATOR_HELPERS)));
     const restoreBody = steps.slice(steps.indexOf('function restoreEmulatorSettings'));
     const resetAt = restoreBody.search(/'android:mock_location',\s*'default'/);
     const writeAt = restoreBody.search(/'appops',\s*'write-settings'/);
