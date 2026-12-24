@@ -16,7 +16,9 @@ import {
   AccessibilityInfo,
   ActivityIndicator,
   AppState,
+  KeyboardAvoidingView,
   Linking,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -179,6 +181,9 @@ function MyProfile() {
       }
       const selected = { latitude, longitude, source: LOCATION_SOURCE.DEVICE };
       setLocationStatus(null);
+      // A location is selected now: "Defina sua localização antes de salvar." no longer applies
+      // (QA-MP1-3; the read may have been in flight when Salvar was tapped).
+      setLocationMissing(false);
       setLocation(selected);
       announcePolitely(locationText(selected));
     };
@@ -432,98 +437,110 @@ function MyProfile() {
   const saveLabel = saving ? PROFILE_MESSAGES.saving : (mode === MODE.EDIT ? PROFILE_MESSAGES.update : PROFILE_MESSAGES.save);
 
   return (
-    <ScrollView
-      testID="my-profile-screen"
-      style={styles.screen}
-      contentContainerStyle={styles.content}
-      // One tap on a button works with the keyboard open, and the form scrolls above it (AC-32).
-      keyboardShouldPersistTaps="handled"
-      automaticallyAdjustKeyboardInsets
+    // The form scrolls above the keyboard (AC-32). iOS: the ScrollView's own keyboard insets.
+    // Android: the app is edge-to-edge, so adjustResize no longer shrinks the window for the
+    // keyboard (QA-MP1-2); the KeyboardAvoidingView shrinks the ScrollView by the keyboard's height.
+    <KeyboardAvoidingView
+      style={styles.keyboardArea}
+      behavior={Platform.OS === 'android' ? 'height' : undefined}
+      enabled={Platform.OS === 'android'}
     >
-      <TechChips
-        chips={chips}
-        text={techText}
-        error={techsError}
-        disabled={saving}
-        onChangeText={changeTechText}
-        onAdd={addTech}
-        onRemove={removeTech}
-      />
+      <ScrollView
+        testID="my-profile-screen"
+        style={styles.screen}
+        contentContainerStyle={styles.content}
+        // One tap on a button works with the keyboard open.
+        keyboardShouldPersistTaps="handled"
+        automaticallyAdjustKeyboardInsets
+      >
+        <TechChips
+          chips={chips}
+          text={techText}
+          error={techsError}
+          disabled={saving}
+          onChangeText={changeTechText}
+          onAdd={addTech}
+          onRemove={removeTech}
+        />
 
-      <View style={styles.section}>
-        <Text accessibilityRole="header" style={styles.label}>{PROFILE_MESSAGES.locationLabel}</Text>
-        {location ? (
-          <Text
-            testID="profile-location-value"
-            accessibilityLabel={`${PROFILE_MESSAGES.locationLabel}: ${locationText(location)}`}
-            style={styles.locationValue}
-          >
-            {locationText(location)}
-          </Text>
-        ) : null}
-        {locating ? (
-          <View
-            testID="profile-location-loading"
-            accessible
-            accessibilityLabel={PROFILE_MESSAGES.locating}
-            accessibilityState={{ busy: true }}
-            style={styles.locating}
-          >
-            <ActivityIndicator color="#8E4DFF" />
-            <Text style={styles.locatingText}>{PROFILE_MESSAGES.locating}</Text>
-          </View>
-        ) : null}
-        {locationMessage ? (
-          <Text testID="profile-location-error" accessibilityRole="alert" style={styles.errorText}>{locationMessage}</Text>
-        ) : null}
-        {locationStatus === LOCATION_STATUS.BLOCKED ? (
+        <View style={styles.section}>
+          <Text accessibilityRole="header" style={styles.label}>{PROFILE_MESSAGES.locationLabel}</Text>
+          {location ? (
+            <Text
+              testID="profile-location-value"
+              accessibilityLabel={`${PROFILE_MESSAGES.locationLabel}: ${locationText(location)}`}
+              style={styles.locationValue}
+            >
+              {locationText(location)}
+            </Text>
+          ) : null}
+          {locating ? (
+            <View
+              testID="profile-location-loading"
+              accessible
+              accessibilityLabel={PROFILE_MESSAGES.locating}
+              accessibilityState={{ busy: true }}
+              style={styles.locating}
+            >
+              <ActivityIndicator color="#8E4DFF" />
+              <Text style={styles.locatingText}>{PROFILE_MESSAGES.locating}</Text>
+            </View>
+          ) : null}
+          {locationMessage ? (
+            <Text testID="profile-location-error" accessibilityRole="alert" style={styles.errorText}>{locationMessage}</Text>
+          ) : null}
+          {locationStatus === LOCATION_STATUS.BLOCKED ? (
+            <FormButton
+              testID="profile-open-settings"
+              label={PROFILE_MESSAGES.openSettings}
+              accessibilityHint="Abre as configurações do aparelho para permitir a localização"
+              disabled={saving}
+              onPress={openSettings}
+            />
+          ) : null}
+          {statusMessage ? (
+            <FormButton
+              testID="profile-location-retry"
+              label={PROFILE_MESSAGES.retry}
+              secondary
+              disabled={saving}
+              onPress={() => readDevicePosition({ ask: true })}
+            />
+          ) : null}
           <FormButton
-            testID="profile-open-settings"
-            label={PROFILE_MESSAGES.openSettings}
-            accessibilityHint="Abre as configurações do aparelho para permitir a localização"
-            disabled={saving}
-            onPress={openSettings}
-          />
-        ) : null}
-        {statusMessage ? (
-          <FormButton
-            testID="profile-location-retry"
-            label={PROFILE_MESSAGES.retry}
+            testID="profile-location-device"
+            label={PROFILE_MESSAGES.useDevice}
             secondary
-            disabled={saving}
+            disabled={saving || locating}
             onPress={() => readDevicePosition({ ask: true })}
           />
-        ) : null}
-        <FormButton
-          testID="profile-location-device"
-          label={PROFILE_MESSAGES.useDevice}
-          secondary
-          disabled={saving || locating}
-          onPress={() => readDevicePosition({ ask: true })}
-        />
-        {mapRegion ? (
-          <FormButton
-            testID="profile-location-map"
-            label={PROFILE_MESSAGES.useMapCentre}
-            secondary
-            disabled={saving}
-            onPress={chooseMapCentre}
-          />
-        ) : null}
-        <Text testID="profile-location-disclosure" style={styles.disclosure}>{PROFILE_MESSAGES.disclosure}</Text>
-      </View>
+          {mapRegion ? (
+            <FormButton
+              testID="profile-location-map"
+              label={PROFILE_MESSAGES.useMapCentre}
+              secondary
+              disabled={saving}
+              onPress={chooseMapCentre}
+            />
+          ) : null}
+          <Text testID="profile-location-disclosure" style={styles.disclosure}>{PROFILE_MESSAGES.disclosure}</Text>
+        </View>
 
-      <FormButton testID="profile-save" label={saveLabel} disabled={saving} busy={saving} onPress={save} />
-      {notice ? <Text testID="profile-notice" style={styles.notice}>{notice}</Text> : null}
-      {error ? <Text testID="profile-error" accessibilityRole="alert" style={styles.errorText}>{error}</Text> : null}
-      {conflict ? (
-        <FormButton testID="profile-conflict-sign-out" label={PROFILE_MESSAGES.conflictSignOut} secondary onPress={signOut} />
-      ) : null}
-    </ScrollView>
+        <FormButton testID="profile-save" label={saveLabel} disabled={saving} busy={saving} onPress={save} />
+        {notice ? <Text testID="profile-notice" style={styles.notice}>{notice}</Text> : null}
+        {error ? <Text testID="profile-error" accessibilityRole="alert" style={styles.errorText}>{error}</Text> : null}
+        {conflict ? (
+          <FormButton testID="profile-conflict-sign-out" label={PROFILE_MESSAGES.conflictSignOut} secondary onPress={signOut} />
+        ) : null}
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
+  keyboardArea: {
+    flex: 1,
+  },
   screen: {
     flex: 1,
     backgroundColor: '#F2F2F2',

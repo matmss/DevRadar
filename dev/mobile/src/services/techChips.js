@@ -72,14 +72,20 @@ export function splitTechs(text) {
 /**
  * Adds the techs typed in `text` (R3, R4). Parts are taken in order: a part equal to a chip or to
  * an earlier part of the same text (exact, case-sensitive) is dropped; one longer than 50 code
- * points, or one past the 30th chip, stays in the field; any other is added at the end.
+ * points, or one past the 30th chip, stays in the field; any other is added at the end. Only a
+ * repeat of a tech now in the list gets "<tech> já está na lista."; a repeat of a refused part is
+ * dropped silently (one copy stays in the field with its message).
  * @param {string[]} techs - the current chips
  * @param {string} text - the field's text
  * @returns {AddResult}
  */
 export function addTechs(techs, text) {
   const result = [...techs];
-  const seen = new Set(techs);
+  // Techs in the list (chips and parts added from this text): a repeat is "already in the list".
+  const inList = new Set(techs);
+  // Parts of this text refused as over-long or over-limit: a repeat is dropped without that
+  // message, because the tech is not in the list (QA-MP1-4); one copy stays in the field.
+  const refusedParts = new Set();
   const added = [];
   const kept = [];
   const duplicates = [];
@@ -87,18 +93,21 @@ export function addTechs(techs, text) {
   let tooMany = false;
 
   splitTechs(text).forEach((part) => {
-    if (seen.has(part)) {
+    if (inList.has(part)) {
       duplicates.push(part);
       return;
     }
-    seen.add(part);
+    if (refusedParts.has(part)) return;
     if (techLength(part) > MAX_TECH_LENGTH) {
       tooLong = true;
+      refusedParts.add(part);
       kept.push(part);
     } else if (result.length >= MAX_TECHS) {
       tooMany = true;
+      refusedParts.add(part);
       kept.push(part);
     } else {
+      inList.add(part);
       result.push(part);
       added.push(part);
     }

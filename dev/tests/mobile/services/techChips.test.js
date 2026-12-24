@@ -198,11 +198,25 @@ describe('techChips', () => {
         + 'Cada tech pode ter no máximo 50 caracteres. Informe no máximo 30 techs. Techs repetidas não foram adicionadas.');
     });
 
-    it('a refused part that comes again in the same entry is dropped as a duplicate', () => {
+    it('QA-MP1-4: a refused part that comes again stays once, without "já está na lista" (it is no chip)', () => {
       const long = 'L'.repeat(51);
       const result = addTechs([], `${long}, ${long}`);
+      expect(result.techs).toEqual([]);
       expect(result.remaining).toBe(long);
-      expect(result.error).toBe(`Cada tech pode ter no máximo 50 caracteres. ${long} já está na lista.`);
+      expect(result.error).toBe('Cada tech pode ter no máximo 50 caracteres.');
+      expect(result.announcement).toBe('Cada tech pode ter no máximo 50 caracteres.');
+
+      const overLimit = addTechs(techsOf(29), 'A, B, B');
+      expect(overLimit.added).toEqual(['A']);
+      expect(overLimit.remaining).toBe('B');
+      expect(overLimit.error).toBe('Informe no máximo 30 techs.');
+    });
+
+    it('QA-MP1-4: a repeat of a part added from the same entry is still "já está na lista"', () => {
+      const result = addTechs(techsOf(29), 'A, A, B');
+      expect(result.added).toEqual(['A']);
+      expect(result.remaining).toBe('B');
+      expect(result.error).toBe('Informe no máximo 30 techs. A já está na lista.');
     });
 
     it('keeps names such as "C++", "C#" and "Node.js" exactly as typed', () => {

@@ -21,7 +21,7 @@ const mockSession = { signOut: jest.fn() };
 jest.mock('../../../mobile/src/SessionContext', () => ({ useSession: () => mockSession }));
 
 const Location = require('expo-location');
-const { AccessibilityInfo, AppState, Linking } = require('react-native');
+const { AccessibilityInfo, AppState, KeyboardAvoidingView, Linking, Platform } = require('react-native');
 const { getToken } = require('../../../mobile/src/services/session');
 const { default: api, setUnauthorizedHandler } = require('../../../mobile/src/services/api');
 const { ProfileProvider, useProfileState, useReportMapRegion, OWN_PROFILE } = require('../../../mobile/src/ProfileContext');
@@ -548,6 +548,22 @@ describe('MyProfile', () => {
       await view.add('Go');
       await view.press('profile-save');
       expect(writes()[0].body).toEqual({ techs: 'Go', latitude: -23.56, longitude: -46.64 });
+    });
+
+    it('QA-MP1-3: "Defina sua localização antes de salvar." goes once the read in flight at Salvar arrives', async () => {
+      const read = deferred();
+      Location.getCurrentPositionAsync.mockReturnValue(read.promise);
+      const view = await mount();
+      await view.add('Go');
+      await view.press('profile-save');
+      expect(writes()).toEqual([]);
+      expect(view.text('profile-location-error')).toContain('Defina sua localização antes de salvar.');
+      read.resolve(POSITION);
+      await view.flush();
+      expect(view.text('profile-location-value')).toBe('Sua posição atual: -23.5505, -46.6333');
+      expect(view.has('profile-location-error')).toBe(false);
+      await view.press('profile-save');
+      expect(writes()[0].body).toEqual({ techs: 'Go', latitude: -23.5505, longitude: -46.6333 });
     });
 
     it('R9: nothing is stored until "Salvar"', async () => {
@@ -1216,6 +1232,23 @@ describe('MyProfile', () => {
       const [scroll] = view.byTestId('my-profile-screen');
       expect(scroll.props.keyboardShouldPersistTaps).toBe('handled');
       expect(scroll.props.automaticallyAdjustKeyboardInsets).toBe(true);
+      // iOS: the ScrollView's insets do it; no second adjustment around it.
+      const [avoiding] = view.renderer.root.findAll((node) => node.type === KeyboardAvoidingView);
+      expect(avoiding.props.enabled).toBe(false);
+    });
+
+    it('AC-32, QA-MP1-2: on Android (edge-to-edge: the window is not resized) the form shrinks by the keyboard', async () => {
+      const os = Platform.OS;
+      Platform.OS = 'android';
+      try {
+        const view = await mount();
+        const [avoiding] = view.renderer.root.findAll((node) => node.type === KeyboardAvoidingView);
+        expect(avoiding.props).toMatchObject({ behavior: 'height', enabled: true, style: expect.anything() });
+        expect(StyleSheet.flatten(avoiding.props.style)).toEqual({ flex: 1 });
+        expect(avoiding.findAll((node) => node.props.testID === 'my-profile-screen').length).toBeGreaterThan(0);
+      } finally {
+        Platform.OS = os;
+      }
     });
 
     it('AC-33: roles, labels and the Techs and Localização associations', async () => {
