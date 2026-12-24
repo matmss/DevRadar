@@ -1,0 +1,117 @@
+appId: com.matmss.mobile
+---
+# Covers: profile.feature "Registering from the device location makes me appear in a search"
+# (@smoke; spec dev/docs/14-mobile-profile-spec.md 6.3). Without a profile, opens "Meu perfil"
+# from the map's header (the no-profile banner is spec delivery 2: this flow starts from the header
+# button until then), adds one tech chip, saves with the device position, then finds its own row
+# in the map screen's list view after a search. Android and iOS: the list rows are real views
+# (BUG-017 mitigation).
+- runScript:
+    file: scripts/backend.js
+    env:
+      BACKEND_URL: ${MAESTRO_E2E_BACKEND_URL}
+      ACTION: reset
+- runFlow: subflows/launch-signed-in.yaml
+- extendedWaitUntil:
+    visible:
+      id: "map-view"
+    timeout: 30000
+- tapOn:
+    id: "my-profile-button"
+# No profile: the registration form, which reads the device position at once.
+- extendedWaitUntil:
+    visible:
+      id: "profile-tech-input"
+    timeout: 30000
+- extendedWaitUntil:
+    visible:
+      id: "profile-location-value"
+    timeout: 30000
+- assertVisible: "Sua posição atual.*"
+- assertVisible: "0 de 30 techs"
+- assertVisible:
+    id: "profile-location-disclosure"
+- tapOn:
+    id: "profile-tech-input"
+- inputText: "ReactJS"
+# One tap with the keyboard open (spec AC-32).
+- tapOn:
+    id: "profile-tech-add"
+# The chip, by its index and its remove control's label.
+- assertVisible:
+    id: "profile-tech-remove-0"
+- assertVisible: "Remover ReactJS"
+- assertVisible: "1 de 30 techs"
+# Android only: on iOS Maestro cannot dismiss the keyboard; the form scrolls above it instead.
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard
+- scrollUntilVisible:
+    element:
+      id: "profile-save"
+    direction: DOWN
+- tapOn:
+    id: "profile-save"
+- extendedWaitUntil:
+    visible: "Perfil criado"
+    timeout: 15000
+- assertVisible:
+    id: "profile-save"
+    text: "Atualizar"
+- assertNotVisible:
+    id: "profile-error"
+# Stored as the signed-in user (GET /devs/me answers it; fails the flow otherwise).
+- runScript:
+    file: scripts/backend.js
+    env:
+      BACKEND_URL: ${MAESTRO_E2E_BACKEND_URL}
+      ACTION: own-profile
+      LOGIN: e2e-mobile-user
+- assertTrue: ${output.ownTechs == 'ReactJS'}
+# Back to the map: the system back on Android, the header's back button on iOS (labelled with the
+# map's title, or "Back").
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - back
+- runFlow:
+    when:
+      platform: iOS
+      visible: "DevRadar"
+    commands:
+      - tapOn: "DevRadar"
+- runFlow:
+    when:
+      platform: iOS
+      visible: "Back"
+    commands:
+      - tapOn: "Back"
+- extendedWaitUntil:
+    visible:
+      id: "search-input"
+    timeout: 15000
+- assertNotVisible:
+    id: "my-profile-screen"
+# Search from the list view: my own row appears (I am at the device position, with ReactJS).
+- tapOn:
+    id: "nearby-list-toggle"
+- tapOn:
+    id: "search-input"
+- inputText: "ReactJS"
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard
+- tapOn:
+    id: "search-button"
+- extendedWaitUntil:
+    visible:
+      id: "nearby-item-${output.ownDevId}"
+    timeout: 15000
+- assertNotVisible:
+    id: "search-error"
+- assertVisible: "Sair"

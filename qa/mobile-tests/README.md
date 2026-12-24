@@ -3,18 +3,18 @@
 Three kinds of mobile tests live here:
 
 - `unit/`: QA-owned Jest tests for the app (no device). `npm run unit`, on every PR.
-- `e2e/`: Detox + jest-cucumber scenarios (`map-search.feature`), on an emulator/simulator.
+- `e2e/`: Detox + jest-cucumber scenarios (`map-search.feature`, `profile.feature`), on an
+  emulator/simulator. Launch, location and list helpers shared by the steps files are in
+  `e2e/support/app.js`.
 - `maestro/`: Maestro flows, black-box by visible text and testID, on an emulator/simulator.
 
-The device runs stay manual (not in `pr.yml`). Last runs, 2026-12-08: Android (`Pixel_6a_API_34`)
-Detox 3 passed, 4 skipped (`@markers`, below), Maestro 8/8; iOS (`iPhone 17`, iOS 26.3 simulator,
-Xcode 26.3) Detox 7/7 (the `@markers` scenarios included), Maestro 8/8. BUG-009, BUG-016 to
-BUG-019 in `../docs/05-bug-tracker.md` (BUG-019 fixed 2026-12-17; the device runs above predate
-the fix, which removed the `clearKeychain` steps: re-run flows `00`/`04` and the Detox suite on iOS,
-plus the "Reinstall check" below). The six `@nearby-list` scenarios and flow `08` (the map screen's
-list view, spec `dev/docs/12-nearby-list-spec.md`, 2026-12-19) and the list checks in flows `02`/`07`
-have not run on a device yet: Android pending a machine with the memory for it, iOS pending a
-re-run. Expected counts then: Detox Android 9 passed, 4 skipped; iOS 13/13; Maestro 9/9.
+The device runs stay manual (not in `pr.yml`). Last runs, 2026-12-23: Android (`Pixel_6a_API_34`)
+Detox 9 passed, 4 skipped (`@markers`, below), Maestro 9/9; iOS (`iPhone 17`, iOS 26.3 simulator,
+Xcode 26.3) Detox 13/13 (the `@markers` scenarios included), Maestro 9/9 (flow `08` included, no
+`clearKeychain` step since BUG-019's fix). BUG-009, BUG-016 to BUG-019 in
+`../docs/05-bug-tracker.md`. Not run on a device yet: `profile.feature` (5 scenarios, "Meu perfil",
+spec `dev/docs/14-mobile-profile-spec.md` delivery 1, 2026-12-24) and flow `09`; expected counts
+then: Detox Android 14 passed, 4 skipped; iOS 18/18; Maestro 10/10.
 
 ## Mobile E2E sign-in
 
@@ -150,7 +150,7 @@ npm run maestro -- maestro/02-search-by-tech.yaml  # one flow
 
 ### Emulator settings
 
-What the Detox steps do to the emulator (`e2e/map-search.steps.js`), so a run does not depend on
+What the Detox steps do to the emulator (`e2e/support/app.js`, for every steps file), so a run does not depend on
 its state: hide error/ANR dialogs (a "System UI isn't responding" dialog over the app made Detox
 fail with `RootViewWithoutFocusException`), and set the device location through mock `gps` and
 `network` test providers (`cmd location`, after allowing mock locations for the shell): the
@@ -189,6 +189,19 @@ toggle is at the top, so it stays reachable, but rows low on the screen may be c
 row's details are one accessibility element, so Maestro matches its text by a regex that starts with
 the name (`"E2E e2e-react-dev.*"`); Detox finds the inner testIDs on both platforms.
 
+**"Meu perfil" (spec 14):** the header button `my-profile-button` opens the screen
+`my-profile-screen`. Chips are `profile-tech-chip-<index>` (the text, hidden from screen readers)
+and `profile-tech-remove-<index>` (the one accessible element, label "Remover <tech>"); the index
+shifts after a removal, so check a chip's text or label with it. Maestro matches a chip by
+"Remover <tech>" (the remove control's label, on both platforms). Other testIDs: `profile-tech-input`,
+`profile-tech-add`, `profile-tech-count`, `profile-techs-error`, `profile-location-value`,
+`profile-location-device`, `profile-location-map`, `profile-save` (its label is "Salvar",
+"Atualizar" or "Salvando…"), `profile-notice`, `profile-error`. The save button may sit under the
+iOS keyboard: Detox scrolls `my-profile-screen`, Maestro uses `scrollUntilVisible`. Back to the map:
+the system back on Android, the header's back button on iOS. Scenarios reset the backend, then
+seed my profile through `/__test__/seed-dev` if needed (`e2e/support/seed.js` `ownProfile`,
+`deleteOwnProfile`; Maestro `scripts/backend.js` `ACTION: own-profile`).
+
 **Markers on iOS (BUG-018):** Apple Maps shows a marker's children (the avatar) and a callout's
 content as real views, but with the new architecture the `Marker`/`Callout` components' own
 testIDs (`marker-<_id>`, `callout-<_id>`) stay on React views outside the window. The tests find a
@@ -210,6 +223,7 @@ in through `maestro/subflows/launch-signed-in.yaml` and seed data with `maestro/
 | `06-launch-argument-not-a-session` | a non-token argument is ignored; a refused token signs out |
 | `07-live-new-dev` | a registration nearby while the map is open: no error; the live marker on iOS only; the live list row on both |
 | `08-nearby-list-profile` | the list view before a search (empty text), then "ReactJS": the row's "Ver perfil" opens the Profile screen |
+| `09-profile-register` | no profile: "Meu perfil" from the header, add "ReactJS" as a chip, "Salvar" with the device position ("Perfil criado"), back to the map: my own row after a "ReactJS" search (the banner entry comes with spec 14 delivery 2) |
 | `manual/sign-in-with-github.yaml` | the REAL GitHub sign-in (needs an OAuth App and a test account, not run by `npm run maestro`) |
 
 ## Running (iOS)

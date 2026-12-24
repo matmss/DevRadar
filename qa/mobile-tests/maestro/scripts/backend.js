@@ -2,10 +2,12 @@
 // (its harness-only /__test__ routes and the real POST /devs). Maestro runs this in its own
 // JavaScript engine (runScript, `http` and `json` built-ins), with these env variables:
 //   BACKEND_URL  ${MAESTRO_E2E_BACKEND_URL}
-//   ACTION       reset | seed | register
-//                  seed:     store a developer owned by LOGIN's GitHub account (/__test__/seed-dev)
-//                  register: register LOGIN through POST /devs, signed in as LOGIN (pushes new-dev)
-//   LOGIN, TECHS (comma-separated), LATITUDE, LONGITUDE   for seed and register
+//   ACTION       reset | seed | register | own-profile
+//                  seed:        store a developer owned by LOGIN's GitHub account (/__test__/seed-dev)
+//                  register:    register LOGIN through POST /devs, signed in as LOGIN (pushes new-dev)
+//                  own-profile: LOGIN's own profile through GET /devs/me (fails without one); its
+//                               _id in output.ownDevId, its techs (comma-separated) in output.ownTechs
+//   LOGIN, TECHS (comma-separated), LATITUDE, LONGITUDE   for seed and register (LOGIN for own-profile)
 // It never reads or prints the app's session token.
 
 function post(path, body, headers) {
@@ -38,6 +40,13 @@ if (ACTION === 'reset') {
     Authorization: 'Bearer ' + session.token,
   });
   output.registeredDevId = dev._id;
+} else if (ACTION === 'own-profile') {
+  var own = sessionFor(LOGIN);
+  var response = http.get(BACKEND_URL + '/devs/me', { headers: { Authorization: 'Bearer ' + own.token } });
+  if (!response.ok) throw new Error('GET /devs/me answered ' + response.status);
+  var profile = json(response.body);
+  output.ownDevId = profile._id;
+  output.ownTechs = profile.techs.join(',');
 } else {
   throw new Error('Unknown ACTION ' + ACTION);
 }
