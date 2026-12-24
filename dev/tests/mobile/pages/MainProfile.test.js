@@ -471,6 +471,28 @@ describe('Main: my own profile on the map', () => {
         expect(view.rows().filter((id) => id === 'me')).toHaveLength(1);
       });
 
+      it('QA-MP2-5, AC-28: answered after a save that makes me stop matching it, I drop out (one silent refresh after it)', async () => {
+        const { view, slow } = await searchInFlight();
+        searchAnswer = () => [200, { devs: [ANA] }];
+        await view.report('reportProfileSaved', { ...ME, techs: ['Go'] });
+        const before = searches.length;
+        slow.resolve([200, { devs: [ANA, ME] }]);
+        await view.flush();
+        expect(searches).toHaveLength(before + 1);
+        expect(searches[searches.length - 1]).toEqual({ ...SEARCHED_AT, techs: 'ReactJS' });
+        expect(view.rows()).toEqual(['ana']);
+        expect(view.markers()).toEqual(['ana']);
+      });
+
+      it('AC-30: after a delete only, no refresh follows the late answer', async () => {
+        const { view, slow } = await searchInFlight();
+        await view.report('reportProfileDeleted', ME);
+        const before = searches.length;
+        slow.resolve([200, { devs: [ANA, ME] }]);
+        await view.flush();
+        expect(searches).toHaveLength(before);
+      });
+
       it('a change made before a search started is not applied to its answer', async () => {
         const view = await searched([ANA, ME]);
         await view.report('reportProfileDeleted', ME);

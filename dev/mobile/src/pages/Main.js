@@ -108,10 +108,11 @@ function Main({ navigation }) {
   // While a silent refresh runs: { changes }, every change made to `devs` meanwhile (live pushes,
   // my own delete), applied again on top of its answer so that none is lost or undone.
   const refreshing = useRef(null);
-  // My own profile changes, in order (each a current list -> next list function): a search that
-  // was in flight when one happened applies it to its answer, which the server may have read
-  // before the change (QA-MP2-4). Only these, not live pushes: those belong to the subscription the
-  // search replaces.
+  // My own profile changes, in order ({ kind, apply }, `apply` a current list -> next list
+  // function): a search that was in flight when one happened applies it to its answer, which the
+  // server may have read before the change (QA-MP2-4), and after a save among them runs the silent
+  // refresh once, since only the server knows whether I still match it (QA-MP2-5). Only these, not
+  // live pushes: those belong to the subscription the search replaces.
   const ownChanges = useRef([]);
 
   useEffect(() => {
@@ -275,15 +276,14 @@ function Main({ navigation }) {
     if (!profileChange || handledChange.current === profileChange) return;
     handledChange.current = profileChange;
     const { kind, dev } = profileChange;
-    if (!dev) {
-      if (kind === PROFILE_CHANGE.SAVED) refreshLastSearch();
-      return;
+    let apply = current => current;
+    if (dev) {
+      apply = kind === PROFILE_CHANGE.DELETED
+        ? current => removeDev(current, dev)
+        : current => replaceDev(current, dev);
     }
-    const change = kind === PROFILE_CHANGE.DELETED
-      ? current => removeDev(current, dev)
-      : current => replaceDev(current, dev);
-    ownChanges.current.push(change);
-    changeDevs(change);
+    ownChanges.current.push({ kind, apply });
+    if (dev) changeDevs(apply);
     if (kind === PROFILE_CHANGE.SAVED) refreshLastSearch();
   }, [profileChange, changeDevs, refreshLastSearch]);
 
@@ -331,11 +331,14 @@ function Main({ navigation }) {
     const found = response.data.devs;
     // My own changes made while it ran: my deleted entry never comes back (spec 14 AC-30).
     const missed = ownChanges.current.slice(ownChangesBefore);
-    setDevs(Array.isArray(found) ? missed.reduce((list, change) => change(list), found) : found);
+    setDevs(Array.isArray(found) ? missed.reduce((list, change) => change.apply(list), found) : found);
     setSearchCentre({ latitude, longitude });
     lastSearch.current = { latitude, longitude, techs, token };
     announcePolitely(resultCountMessage(Array.isArray(found) ? found.length : 0));
     connect(latitude, longitude, techs, token);
+    // A save it missed may make me match it or not any more (AC-28): ask again, silently. Never
+    // for deletes only: their answer could only bring my entry back.
+    if (missed.some(change => change.kind === PROFILE_CHANGE.SAVED)) refreshLastSearch();
   }
 
   function handleRegionChanged(region) {

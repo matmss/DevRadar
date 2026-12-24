@@ -97,14 +97,15 @@ export function ProfileProvider({ session, children }) {
     setOwnProfile(UNKNOWN_PROFILE);
     setBannerDismissed(false);
     setProfileChange(null);
+    // Here, not in the effect below: that runs after the children's effects, so a "Meu perfil"
+    // mounted in the same commit would wait once for the old session's writes.
+    writes.current = new Set();
   }
 
   // The session's profile state, for the banner (R11): 200 registered, 404 dev_not_found none,
   // anything else stays unknown (no banner; "Meu perfil" says why and retries). A 401 ends the
   // session in SessionProvider. An answer for another session, or after a report, is dropped.
   useEffect(() => {
-    // A new session waits for none of the old one's writes (their answers are dropped anyway).
-    writes.current = new Set();
     if (!session) return undefined;
     const token = getToken();
     if (!token) return undefined;

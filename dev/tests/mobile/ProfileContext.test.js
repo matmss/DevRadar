@@ -345,6 +345,24 @@ describe('ProfileContext', () => {
     });
   });
 
+  it('a screen mounted in the same commit as a new session does not wait for the old session\'s writes', async () => {
+    const renderer = await render({ github_id: 1 });
+    shared.trackWrite(new Promise(() => {}));
+    let waited = null;
+    function NewScreen() {
+      const { writesSettled } = useProfileState();
+      React.useEffect(() => {
+        writesSettled().then(() => { waited = 'settled'; });
+      }, [writesSettled]);
+      return null;
+    }
+    await act(async () => {
+      renderer.update(<ProfileProvider session={{ github_id: 2 }}><Reader /><NewScreen /></ProfileProvider>);
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(waited).toBe('settled');
+  });
+
   it('without a provider the map reads no banner and no change', async () => {
     function AloneMap() {
       map = useMapProfile();
