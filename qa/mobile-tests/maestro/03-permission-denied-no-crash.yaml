@@ -44,11 +44,21 @@ appId: com.matmss.mobile
 # Android may show the system dialog again (answered the same way); iOS ("never") does not ask.
 - tapOn:
     id: "my-profile-button"
-- runFlow:
-    when:
-      visible: "Don.t allow"
+# The dialog shows only once the form's GET /devs/me answered, so it is answered whenever it shows
+# up until the form's message is there (at most 15 rounds of up to 2 s).
+- repeat:
+    while:
+      notVisible:
+        id: "profile-location-error"
+    times: 15
     commands:
-      - tapOn: "Don.t allow"
+      - runFlow:
+          when:
+            visible: "Don.t allow"
+          commands:
+            - tapOn: "Don.t allow"
+      - waitForAnimationToEnd:
+          timeout: 2000
 - extendedWaitUntil:
     visible:
       id: "profile-location-error"

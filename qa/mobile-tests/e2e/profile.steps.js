@@ -297,6 +297,9 @@ defineFeature(feature, (test) => {
   };
   const bannerNotShown = (step) => {
     step('the no-profile banner is not shown', async () => {
+      // Used after a search answered or a save: the app's own profile read (sent at sign-in) has
+      // answered by then; the hold covers a slow answer, so "not shown" is not just "not read yet".
+      await new Promise((resolve) => { setTimeout(resolve, 1500); });
       await expect(element(by.id('profile-banner'))).not.toExist();
     });
   };

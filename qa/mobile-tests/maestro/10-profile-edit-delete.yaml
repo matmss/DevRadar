@@ -44,9 +44,6 @@ appId: com.matmss.mobile
     visible:
       id: "search-input"
     timeout: 30000
-# I have a profile: no banner (spec AC-3).
-- assertNotVisible:
-    id: "profile-banner-create"
 # My row in the list view after a "ReactJS" search.
 - tapOn:
     id: "nearby-list-toggle"
@@ -65,6 +62,10 @@ appId: com.matmss.mobile
       id: "nearby-item-${output.ownDevId}"
     timeout: 15000
 - assertVisible: "E2E e2e-react-dev.*"
+# I have a profile: no banner (spec AC-3). Checked after the search answered: the app read my
+# profile state at sign-in, before it, so an absent banner here is not just an unanswered read.
+- assertNotVisible:
+    id: "profile-banner-create"
 # "Meu perfil": the edit form with the saved chips.
 - tapOn:
     id: "my-profile-button"
