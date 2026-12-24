@@ -27,7 +27,9 @@ appId: com.matmss.mobile
     visible:
       id: "profile-location-value"
     timeout: 30000
-- assertVisible: "Sua posição atual.*"
+# Android matches the text "Sua posição atual: ..."; iOS exposes only the accessibility label
+# "Localização: Sua posição atual: ...", and Maestro matches the whole string (QA-MP1-1).
+- assertVisible: ".*Sua posição atual.*"
 - assertVisible: "0 de 30 techs"
 - assertVisible:
     id: "profile-location-disclosure"
@@ -42,12 +44,20 @@ appId: com.matmss.mobile
     id: "profile-tech-remove-0"
 - assertVisible: "Remover ReactJS"
 - assertVisible: "1 de 30 techs"
-# Android only: on iOS Maestro cannot dismiss the keyboard; the form scrolls above it instead.
+# Close the keyboard: it may cover Salvar, and Maestro taps what is on top. Android: hideKeyboard.
+# iOS (hideKeyboard is unreliable there): tap the tech counter, plain text near the top of the
+# form; the form's ScrollView (keyboardShouldPersistTaps="handled") then dismisses the keyboard.
 - runFlow:
     when:
       platform: Android
     commands:
       - hideKeyboard
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          id: "profile-tech-count"
 - scrollUntilVisible:
     element:
       id: "profile-save"
@@ -70,8 +80,10 @@ appId: com.matmss.mobile
       ACTION: own-profile
       LOGIN: e2e-mobile-user
 - assertTrue: ${output.ownTechs == 'ReactJS'}
-# Back to the map: the system back on Android, the header's back button on iOS (labelled with the
-# map's title, or "Back").
+# Back to the map: the system back on Android. iOS: the header's back button, which UIKit labels
+# with the map's title "DevRadar" when it fits, else "Back" ("Voltar" on a Portuguese simulator)
+# (native-stack v7 ignores headerBackTitleVisible); each step runs only while "Meu perfil" is
+# still shown, and the last resort is the edge swipe back.
 - runFlow:
     when:
       platform: Android
@@ -86,9 +98,35 @@ appId: com.matmss.mobile
 - runFlow:
     when:
       platform: iOS
-      visible: "Back"
+      visible:
+        id: "my-profile-screen"
     commands:
-      - tapOn: "Back"
+      - runFlow:
+          when:
+            visible: "Back"
+          commands:
+            - tapOn: "Back"
+- runFlow:
+    when:
+      platform: iOS
+      visible:
+        id: "my-profile-screen"
+    commands:
+      - runFlow:
+          when:
+            visible: "Voltar"
+          commands:
+            - tapOn: "Voltar"
+- runFlow:
+    when:
+      platform: iOS
+      visible:
+        id: "my-profile-screen"
+    commands:
+      - swipe:
+          start: "1%, 50%"
+          end: "85%, 50%"
+          duration: 400
 - extendedWaitUntil:
     visible:
       id: "search-input"

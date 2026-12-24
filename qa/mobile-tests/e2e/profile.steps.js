@@ -56,6 +56,17 @@ async function tapInForm(id) {
 }
 
 /**
+ * Closes the software keyboard before tapping something low in the form, which it may cover
+ * (Salvar on a phone-sized screen). Taps the tech counter: plain text near the top of the form, so
+ * the form's ScrollView (keyboardShouldPersistTaps="handled") dismisses the keyboard and nothing
+ * else happens. Harmless with the keyboard closed.
+ */
+async function dismissKeyboard() {
+  await bringIntoView('profile-tech-count');
+  await element(by.id('profile-tech-count')).tap();
+}
+
+/**
  * Opens "Meu perfil" from the map's header and waits for the form with a location: the saved one
  * (edit), or the device position (registration reads it at once; a slow first fix is retried as a
  * user would).
@@ -130,8 +141,10 @@ async function expectProfileText(text) {
 
 /**
  * Back from "Meu perfil" to the map. Android: the system back (a first press may only close the
- * keyboard). iOS: the header's back button, labelled with the map's title or "Back" depending on
- * the navigator's back-title setting, else the edge swipe.
+ * keyboard). iOS: the header's back button. native-stack v7 ignores `headerBackTitleVisible`, and
+ * UIKit labels the button with the map's title ("DevRadar") when it fits, else the system "Back"
+ * ("Voltar" on a Portuguese simulator); so: those labels, then the navigation bar's only button
+ * by its UIKit class ("Meu perfil" has no header buttons of its own), then the edge swipe.
  */
 async function goBackToMap() {
   if (device.getPlatform() === 'android') {
@@ -145,14 +158,18 @@ async function goBackToMap() {
       }
     }
   } else {
+    const backButtons = [
+      ...['DevRadar', 'Back', 'Voltar'].map((label) => by.label(label).and(by.traits(['button']))),
+      by.type('_UIButtonBarButton'),
+    ];
     let back = false;
-    for (const label of ['DevRadar', 'Back']) {
+    for (const matcher of backButtons) {
       try {
-        await element(by.label(label).and(by.traits(['button']))).atIndex(0).tap();
+        await element(matcher).atIndex(0).tap();
         back = true;
         break;
       } catch (err) {
-        // not this label
+        // not this one
       }
     }
     if (!back) await element(by.id('my-profile-screen')).swipe('right', 'fast', 0.8, 0.02, 0.5);
@@ -226,6 +243,7 @@ defineFeature(feature, (test) => {
   };
   const tapSave = (step) => {
     step('I tap the save button', async () => {
+      await dismissKeyboard();
       await tapInForm('profile-save');
     });
   };
