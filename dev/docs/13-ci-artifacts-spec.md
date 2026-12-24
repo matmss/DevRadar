@@ -40,7 +40,7 @@ As a reviewer, I want to reach the results from the PR without hunting, so that 
 - AC-11: Given a finished job, then it writes a job summary containing: job name, pass/fail/skip counts, duration if available, and the exact artifact name with a note "download from the Artifacts section at the bottom of this run page".
 - AC-12: Given a failed test, then the summary lists up to 20 failing test names (truncated with a "+N more" line).
 - AC-13: Given the PR checks list, when the reviewer clicks Details on any of the four required checks, then they land on the run page showing the summaries and the Artifacts section.
-- AC-14: No PR comment is posted (user decision 3, section 5). Jobs keep `permissions: contents: read`.
+- AC-14: No PR comment is posted by the four test jobs (user decision 3, section 5). Those jobs keep `permissions: contents: read`. Superseded in part on 2026-12-24: one separate job comments, see section 8.
 - AC-15: Given a Dependabot or fork PR (read-only token), then all uploads and summaries still work. Uploading artifacts needs no extra token permission.
 
 **Story D - Stable, predictable naming**
@@ -113,3 +113,15 @@ Files likely touched, all CI/QA config:
 - **QA-CI13-3 (Low, already on main before this branch), `run-all-tests.sh` ran Playwright with `--reporter=json`.** That replaced the config's reporters, so `npm run test:all` wrote no `web.json` or `web-html/`. `merge-report.js` then read a stale or missing file. Fix: no `--reporter`, and the `mv web-tests/test-results/*.json` line is gone. The config writes `reports/web.json` and `reports/web-html/`, which `merge-report.js` reads and links.
 - **QA-CI13-4 (Low), the `--report` label swallowed the next option.** The label is optional, as the usage text says. It is taken only when the next argument is not an option.
 - **A `regression.yml` ref older than this spec.** A dispatch `ref` or release.yml's tag can check out a tree without `qa/scripts/`. Its summary step then writes "Summary script not in this checkout (the tested ref predates spec 13)" and exits 0, and its trim step logs that nothing was trimmed. The upload still takes whatever that ref's suites wrote. `pr.yml` always tests the PR's merge with main, so it always has the scripts. `ciArtifacts.test.js` runs both regression jobs' script steps in an empty directory.
+
+## 8. PR comment with artifact links (user decision 2026-12-24)
+
+GitHub lists artifacts only on the workflow run page, never on the pull request, so the user reversed decision 3 (no PR comment) and AC-14 now covers the four test jobs only. A fifth `pr.yml` job, `pr-comment` ("PR comment (artifact links)", not a required check), runs after the four jobs whatever they did (`always()`) and posts one comment on the PR, then updates that same comment on every later run:
+
+- One row per job: check name, result (passed, failed, cancelled, skipped), and a link to its artifact with the size, or "not uploaded" / "expired". The newest artifact of a name wins after a re-run, and the comment names the attempt. It also gives the run link, the head commit, the retention (14 days) and a pointer to `qa/docs/04-qa-process.md` section 11. No test names or error messages: those stay in the job summaries.
+- The comment starts with `<!-- devradar-ci-artifacts -->`; the job updates the first `github-actions[bot]` comment that starts with it.
+- **Permissions:** the workflow stays `contents: read`. Only this job has `actions: read` (to list the artifacts) and `pull-requests: write` (to comment). It runs no `npm ci` and no PR dependencies: it sparse-checks out `qa/scripts/` without keeping credentials, `qa/scripts/ci-pr-comment.js` (dependency-free) builds the body with no token in its environment, and only the list and post steps get `GH_TOKEN`.
+- **Skipped** for fork PRs and when `github.actor` is `dependabot[bot]`: both get a read-only token. Those PRs keep the job summaries and the run page's Artifacts list.
+- **Best effort:** every step after checkout has `continue-on-error: true`, and the job is not a required check, so it never blocks a merge. If listing the artifacts fails, the comment still posts with "not uploaded" rows.
+- Tests: `qa/backend-tests/unit/ciPrComment.test.js` (the body, the CLI, the job's rules); `workflowHygiene.test.js` QA-CI-1 allows exactly this grant besides the release job's.
+- Not verified until it runs on GitHub: the comment's rendering, the update on a second push, a cancelled run, a Dependabot PR (expected: job skipped).
