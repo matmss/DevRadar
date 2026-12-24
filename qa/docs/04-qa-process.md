@@ -97,7 +97,7 @@ See `05-bug-tracker.md` for the template, severity/priority matrix, and lifecycl
 
 Spec: `dev/docs/13-ci-artifacts-spec.md`. Every job of `pr.yml` and `regression.yml` uploads its reports as one artifact, even when tests failed, timed out or the run was cancelled (best effort: a cancelled run may have none, and a failed upload never fails the job), and writes a **job summary**.
 
-**Where.** On the PR, click **Details** next to any check: the run page shows each job's summary (tests passed/failed/skipped, duration, up to 20 failing test names, the outcome of the job's steps, a link to the artifact). The **Artifacts** section is at the bottom of the same page. An artifact is a zip: download it, unzip it, open the HTML locally (GitHub does not render it).
+**Where.** On the PR, click **Details** next to any check: the run page shows each job's summary (tests passed/failed/skipped, duration, up to 20 failing test names, the outcome of the job's steps, a link to the artifact). The **Artifacts** section is at the bottom of the same page. Shortcut: on PRs from this repository (not Dependabot or forks), the `pr-comment` job keeps one PR comment, **CI reports**, updated on every run with each check's result and a direct link to its artifact (spec 13 section 8). An artifact is a zip: download it, unzip it, open the HTML locally (GitHub does not render it).
 
 | Workflow, job | Artifact | Kept | Contents |
 |---|---|---|---|

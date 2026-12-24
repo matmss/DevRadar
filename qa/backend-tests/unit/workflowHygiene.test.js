@@ -50,14 +50,17 @@ describe('QA-CI-1: workflow token permissions are least privilege', () => {
     expect(writeScopes(permissions)).toEqual([]);
   });
 
-  test('only release.yml "Publish GitHub Release" asks for write, and only contents', () => {
+  // Two write grants, both deliberate: release.yml "Publish GitHub Release" (contents), and pr.yml
+  // `pr-comment` (pull-requests only; user decision 2026-12-24, its own checks in ciPrComment.test.js:
+  // it installs nothing and the script that builds the comment never sees the token).
+  test('only release.yml "Publish GitHub Release" (contents) and pr.yml pr-comment (pull-requests) ask for write', () => {
     const grants = [];
     for (const file of FILES) {
       for (const [id, job] of Object.entries(load(file).jobs)) {
         for (const scope of writeScopes(job.permissions)) grants.push(`${file}:${id}:${scope}`);
       }
     }
-    expect(grants).toEqual(['release.yml:github-release:contents']);
+    expect(grants.sort()).toEqual(['pr.yml:pr-comment:pull-requests', 'release.yml:github-release:contents']);
   });
 });
 

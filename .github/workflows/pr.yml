@@ -19,7 +19,8 @@ name: PR Checks
 # (backend-report, web-unit-report, mobile-unit-report, web-report; 14 days) and writes a job
 # summary with qa/scripts/ci-summary.js (counts, up to 20 failing test names, the artifact). Both
 # steps have `continue-on-error: true`, so a failed upload or summary never turns a job red, and
-# need no token scope (no PR comment). Upload paths stay under qa/reports/ and, for the web job,
+# need no token scope. The last job, `pr-comment`, then posts or updates one PR comment linking
+# the four artifacts (the only job with write access; see its comment). Upload paths stay under qa/reports/ and, for the web job,
 # Playwright's output dir qa/web-tests/test-results/.
 
 on:
@@ -427,3 +428,71 @@ jobs:
             --report playwright qa/reports/web.json "Functional (Playwright + playwright-bdd)" \
             --evidence qa/web-tests/test-results \
             --step "Web functional suite" "$WEB_OUTCOME"
+
+  # One PR comment linking this run's artifacts (user decision 2026-12-24, reversing spec 13's "no
+  # PR comment"; dev/docs/13-ci-artifacts-spec.md section 8). Not a required check. It runs after the
+  # four jobs, whatever they did, and only on PRs from this repository by a person: Dependabot and
+  # fork PRs get a read-only token and keep the job summaries only. This is the only job with
+  # write access, so it installs nothing: it checks out qa/scripts/ (no credentials kept), the
+  # comment is built by a dependency-free script that never sees the token, and only the list and
+  # post steps get GH_TOKEN. Every step is best effort: a failure here never blocks the PR.
+  pr-comment:
+    name: PR comment (artifact links)
+    needs: [backend, web-unit, mobile-unit, web]
+    if: >-
+      always() &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: qa/scripts
+
+      - name: List this run's artifacts
+        id: list
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts?per_page=100" > "$RUNNER_TEMP/artifacts.json"
+
+      - name: Build the comment
+        id: build
+        continue-on-error: true
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          printf '%s' "$NEEDS_JSON" > "$RUNNER_TEMP/needs.json"
+          node qa/scripts/ci-pr-comment.js \
+            --needs "$RUNNER_TEMP/needs.json" --artifacts "$RUNNER_TEMP/artifacts.json" \
+            --run-url "$RUN_URL" --sha "$SHA" --attempt "$ATTEMPT" --retention-days 14 \
+            > "$RUNNER_TEMP/comment.md"
+
+      - name: Post or update the comment
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          marker='<!-- devradar-ci-artifacts -->'
+          id=$(gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" | head -n 1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F "body=@$RUNNER_TEMP/comment.md" > /dev/null
+            echo "Updated comment $id"
+          else
+            gh api -X POST "repos/$REPO/issues/$PR/comments" -F "body=@$RUNNER_TEMP/comment.md" > /dev/null
+            echo "Posted a new comment"
+          fi
