@@ -132,4 +132,83 @@ describe('QA-MP1-2: "Meu perfil" on Android keeps the form reachable with the ke
     // automaticallyAdjustKeyboardInsets (iOS-only) is set.
     expect({ keyboardListeners: shows.length, roomMade }).toEqual({ keyboardListeners: expect.any(Number), roomMade: true });
   });
+
+  // QA-MP1-5 (fix round 444c0c4): the KeyboardAvoidingView is there, but it shrinks the form by the
+  // keyboard's overlap with the KAV's own frame, computed as `frame.y + frame.height - screenY`
+  // (RN 0.86 KeyboardAvoidingView.js). `frame` comes from onLayout, relative to the parent: y is 0
+  // at the top of the stack screen, under the native header, while the keyboard's screenY is in
+  // window coordinates. Without keyboardVerticalOffset = the header height, the form still ends a
+  // header height (about 80 dp: status bar plus toolbar) below the keyboard's top, which at the
+  // end of the scroll is Salvar (48 dp) plus the content's 40 dp bottom padding.
+  it('QA-MP1-5: below the stack header, the form ends at the keyboard\'s top, not under it', async () => {
+    const { HeaderHeightContext } = require('@react-navigation/elements');
+    const { ProfileProvider } = require('../../../dev/mobile/src/ProfileContext');
+    const { default: MyProfile } = require('../../../dev/mobile/src/pages/MyProfile');
+
+    // A Pixel 6a-sized window (dp): native-stack header 80 (24 status bar + 56 toolbar), the
+    // screen below it 834 high, a 320 dp keyboard whose top is at window y 594.
+    const WINDOW_HEIGHT = 914;
+    const HEADER_HEIGHT = 80;
+    const SCREEN_HEIGHT = WINDOW_HEIGHT - HEADER_HEIGHT;
+    const KEYBOARD_TOP = WINDOW_HEIGHT - KEYBOARD_HEIGHT;
+    const inWindow = (callback) => callback(0, HEADER_HEIGHT, 411, SCREEN_HEIGHT);
+
+    await act(async () => {
+      renderer = TestRenderer.create(
+        <HeaderHeightContext.Provider value={HEADER_HEIGHT}>
+          <ProfileProvider session={{ github_id: 1, github_username: 'octocat' }}>
+            <MyProfile />
+          </ProfileProvider>
+        </HeaderHeightContext.Provider>,
+        // A fix that measures where the screen sits in the window gets the same geometry.
+        { createNodeMock: () => ({ measureInWindow: inWindow, measure: (cb) => cb(0, 0, 411, SCREEN_HEIGHT, 0, HEADER_HEIGHT) }) },
+      );
+    });
+    const settle = async () => {
+      for (let i = 0; i < 3; i++) {
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+      }
+    };
+    await settle();
+    expect(renderer.root.findAll((node) => node.props.testID === 'profile-save' && typeof node.type === 'string').length).toBeGreaterThan(0);
+
+    // The screen's outermost view, and what the native layout reports for it (relative to the
+    // screen container, as onLayout does).
+    const outer = () => renderer.root.findAll((node) => typeof node.type === 'string')[0];
+    const flat = () => {
+      const { StyleSheet } = require('react-native');
+      return StyleSheet.flatten(outer().props.style) || {};
+    };
+    const layOut = async (height) => {
+      const { onLayout } = outer().props;
+      if (!onLayout) return;
+      await act(async () => {
+        await onLayout({ persist() {}, nativeEvent: { layout: { x: 0, y: 0, width: 411, height } } });
+      });
+      await settle();
+    };
+    await layOut(SCREEN_HEIGHT);
+
+    // Android reports the keyboard (RN ReactRootView: screenY = the visible frame's bottom).
+    const shows = keyboardListeners.filter(({ event }) => event === 'keyboardDidShow');
+    expect(shows.length).toBeGreaterThan(0);
+    await act(async () => {
+      shows.forEach(({ listener }) => listener({
+        endCoordinates: { height: KEYBOARD_HEIGHT, screenY: KEYBOARD_TOP, screenX: 0, width: 411 },
+        duration: 0,
+        easing: 'keyboard',
+      }));
+    });
+    await settle();
+    // The new height is laid out natively, and reported again.
+    const shrunk = typeof flat().height === 'number' ? flat().height : SCREEN_HEIGHT;
+    await layOut(shrunk);
+
+    const style = flat();
+    const height = typeof style.height === 'number' ? style.height : SCREEN_HEIGHT;
+    const paddingBottom = typeof style.paddingBottom === 'number' ? style.paddingBottom : 0;
+    const formBottomInWindow = HEADER_HEIGHT + height - paddingBottom;
+    // Fails today: 674 (the form's last 80 dp, Salvar included, under the keyboard).
+    expect(formBottomInWindow).toBeLessThanOrEqual(KEYBOARD_TOP + 1);
+  });
 });
