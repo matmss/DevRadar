@@ -1,16 +1,17 @@
-// "Meu perfil" (spec dev/docs/14-mobile-profile-spec.md): register or edit the signed-in user's own
-// dev profile, its techs as chips and its location from the device or the map's centre.
+// "Meu perfil" (spec dev/docs/14-mobile-profile-spec.md): register, edit or delete the signed-in
+// user's own dev profile, its techs as chips and its location from the device or the map's centre.
 //
 // Only reachable signed in (routes.js, route "MyProfile"; "Profile" is the GitHub WebView). The
 // profile state comes from GET /devs/me each time the screen opens (R11). Every request sends the
 // session token; a 401 ends the session in SessionProvider (the api service's interceptor), which
 // replaces this screen with the sign-in screen, so a 401 shows nothing here. Answers that arrive
-// after that, after another session started or after leaving the screen are dropped (R13), and
-// leaving discards the unsaved input.
+// after that or after another session started are dropped (R13), and leaving discards the unsaved
+// input. After leaving, a write's outcome still reaches ProfileContext (same session only), so the
+// map's banner, entries and last search agree with the server (AC-27, AC-28, AC-30).
 //
-// Spec delivery 2 adds "Excluir meu perfil" with its confirmation (edit mode, after the save
-// button), the no-profile banner on the map and the map refresh after a change; they read the
-// profile state this screen reports to ProfileContext.
+// Every outcome is reported to ProfileContext: what GET /devs/me found, a save (the map shows my
+// saved values and refreshes its last search) and a delete (the map removes my entry, the banner
+// comes back).
 import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
@@ -37,6 +38,7 @@ import {
   PROFILE_LOAD,
   PROFILE_MESSAGES,
   WRITE_FAILURE,
+  deleteOwnProfile,
   holdsSentValues,
   isValidPosition,
   loadOwnProfile,
@@ -78,10 +80,26 @@ function announcePolitely(message) {
   if (message) AccessibilityInfo.announceForAccessibilityWithOptions(message, { queue: true });
 }
 
-/** A button of this screen: role, label = its text, disabled and busy states (AC-33, AC-36). */
-function FormButton({ testID, label, onPress, disabled = false, busy = false, secondary = false, accessibilityHint }) {
+const BUTTON_STYLE = {
+  primary: ['primaryButton', 'primaryButtonText'],
+  secondary: ['secondaryButton', 'secondaryButtonText'],
+  // Delete: outlined, and the confirmation's "Confirmar exclusão" filled, in the error red (as the
+  // web's delete controls).
+  dangerOutline: ['dangerOutlineButton', 'dangerOutlineButtonText'],
+  danger: ['dangerButton', 'primaryButtonText'],
+};
+
+/**
+ * A button of this screen: role, label = its text, disabled and busy states (AC-33, AC-36).
+ * `buttonRef` gets the Pressable's host view (focus requests).
+ */
+function FormButton({
+  testID, label, onPress, disabled = false, busy = false, secondary = false, variant, accessibilityHint, buttonRef,
+}) {
+  const [buttonStyle, textStyle] = BUTTON_STYLE[variant || (secondary ? 'secondary' : 'primary')];
   return (
     <Pressable
+      ref={buttonRef}
       testID={testID}
       accessibilityRole="button"
       accessibilityLabel={label}
@@ -90,18 +108,26 @@ function FormButton({ testID, label, onPress, disabled = false, busy = false, se
       disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => [
-        secondary ? styles.secondaryButton : styles.primaryButton,
+        styles[buttonStyle],
         (pressed || disabled) && styles.dimmed,
       ]}
     >
-      <Text style={secondary ? styles.secondaryButtonText : styles.primaryButtonText}>{label}</Text>
+      <Text style={styles[textStyle]}>{label}</Text>
     </Pressable>
   );
 }
 
+/**
+ * A screen reader's focus to `node` (a host ref), never the keyboard (AC-40's rule for the
+ * delete controls: focus is never lost to the top of the screen).
+ */
+function focusOn(node) {
+  if (node) AccessibilityInfo.sendAccessibilityEvent(node, 'focus');
+}
+
 function MyProfile() {
-  const { signOut } = useSession();
-  const { mapRegion, reportOwnProfile } = useProfileState();
+  const { signOut, state: sessionState } = useSession();
+  const { mapRegion, reportOwnProfile, reportProfileSaved, reportProfileDeleted } = useProfileState();
 
   const [load, setLoad] = useState(LOAD.LOADING);
   const [mode, setMode] = useState(MODE.CREATE);
@@ -113,6 +139,9 @@ function MyProfile() {
   const [locationStatus, setLocationStatus] = useState(null);
   const [locationMissing, setLocationMissing] = useState(false);
   const [saving, setSaving] = useState(false);
+  // The delete confirmation is open (AC-19), and the delete is in flight.
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [notice, setNotice] = useState(null);
   const [error, setError] = useState(null);
   const [conflict, setConflict] = useState(false);
@@ -132,6 +161,15 @@ function MyProfile() {
   const locationChoice = useRef(0);
   const readsInFlight = useRef(0);
   const positionTimers = useRef(new Set());
+  // My profile as last loaded or saved: what a delete removes from the map (its _id, github_id
+  // and login find my entry).
+  const savedDev = useRef(null);
+  const deleteButton = useRef(null);
+  const cancelButton = useRef(null);
+  // Where the screen-reader focus goes once the delete controls re-rendered, since the control
+  // that had it is gone: 'cancel' (the confirmation opened: its safe choice), 'delete' (it
+  // closed, AC-20, AC-22).
+  const pendingFocus = useRef(null);
 
   useEffect(() => {
     mounted.current = true;
@@ -236,7 +274,9 @@ function MyProfile() {
       return;
     }
     const dev = outcome.status === PROFILE_LOAD.REGISTERED ? outcome.dev : null;
+    savedDev.current = dev;
     reportOwnProfile(dev);
+    setConfirmingDelete(false);
     setTechText('');
     setTechsError(null);
     setLocationMissing(false);
@@ -334,6 +374,7 @@ function MyProfile() {
     setNotice(null);
     setError(null);
     setConflict(false);
+    setConfirmingDelete(false);
 
     // Text not added yet is added first; a refused part sends nothing (R6, AC-T8).
     const pending = addPendingText();
@@ -366,20 +407,34 @@ function MyProfile() {
     } catch (err) {
       failure = err;
     }
+    // Signed out or signed in again meanwhile: not this session's answer.
+    const sameSession = getToken() === token;
+    const outcome = failure ? writeFailure(failure, action) : null;
+    // Already registered (elsewhere, or an answer lost before): the stored profile is unchanged.
+    const alreadyRegistered = !failure && action === 'create' && !holdsSentValues(dev, body);
+    // What the map and the banner learn, also when the screen is gone by now.
+    if (sameSession) {
+      if (!failure) {
+        savedDev.current = dev;
+        if (alreadyRegistered) reportOwnProfile(dev);
+        else reportProfileSaved(dev);
+      } else if (outcome.kind === WRITE_FAILURE.GONE) {
+        reportProfileDeleted(savedDev.current || ownIdentity());
+        savedDev.current = null;
+      }
+    }
     if (!mounted.current) return;
     savingNow.current = false;
     setSaving(false);
-    // Signed out or signed in again meanwhile: not this session's answer.
-    if (getToken() !== token) return;
+    if (!sameSession) return;
 
     if (failure) {
-      const { kind, message } = writeFailure(failure, action);
+      const { kind, message } = outcome;
       // A 401 already ended the session.
       if (kind === WRITE_FAILURE.AUTH) return;
       console.warn('Could not save your profile:', failure.response ? failure.response.status : failure.message);
       if (kind === WRITE_FAILURE.GONE) {
         // Deleted elsewhere: registration, with the chips and the location kept (AC-18).
-        reportOwnProfile(null);
         setMode(MODE.CREATE);
       }
       setConflict(kind === WRITE_FAILURE.CONFLICT);
@@ -388,9 +443,8 @@ function MyProfile() {
       return;
     }
 
-    reportOwnProfile(dev);
     setMode(MODE.EDIT);
-    if (action === 'create' && !holdsSentValues(dev, body)) {
+    if (alreadyRegistered) {
       // Already registered (elsewhere, or an answer lost before): the stored profile is unchanged,
       // and the input stays in the edit form, one tap from saving it (AC-14).
       setNotice(PROFILE_MESSAGES.alreadyRegistered);
@@ -403,6 +457,100 @@ function MyProfile() {
     setNotice(saved);
     announcePolitely(saved);
   }
+
+  /** Who I am, for finding my entry on the map when my profile itself was never read. */
+  function ownIdentity() {
+    const user = sessionState && sessionState.user;
+    return user ? { github_id: user.github_id, github_username: user.github_username } : null;
+  }
+
+  // "Excluir meu perfil" opens the in-screen confirmation; nothing is sent yet (AC-19).
+  function askToDelete() {
+    if (savingNow.current || mode !== MODE.EDIT) return;
+    setNotice(null);
+    setError(null);
+    setConflict(false);
+    pendingFocus.current = 'cancel';
+    setConfirmingDelete(true);
+    announcePolitely(PROFILE_MESSAGES.deleteConfirmation);
+  }
+
+  // "Cancelar": closed, nothing sent or changed (AC-20).
+  function cancelDelete() {
+    if (savingNow.current) return;
+    pendingFocus.current = 'delete';
+    setConfirmingDelete(false);
+  }
+
+  // "Confirmar exclusão": DELETE /devs/me (AC-21, AC-22). 204, or 404 dev_not_found (already gone,
+  // e.g. an answer lost before, AC-25), is registration mode with nothing filled in; nothing is
+  // registered again without a new "Salvar". Any other failure closes the confirmation and keeps
+  // the profile on screen with the AC-23 message.
+  async function confirmDelete() {
+    if (savingNow.current || mode !== MODE.EDIT || load !== LOAD.READY) return;
+    const token = getToken();
+    if (!token) return;
+    // A device read still running belongs to the profile being deleted: dropped.
+    locationChoice.current += 1;
+    if (locationStatus === LOCATION_STATUS.LOCATING) setLocationStatus(null);
+    savingNow.current = true;
+    setDeleting(true);
+    setNotice(null);
+    setError(null);
+
+    let failure = null;
+    try {
+      await deleteOwnProfile();
+    } catch (err) {
+      failure = err;
+    }
+    const sameSession = getToken() === token;
+    const outcome = failure ? writeFailure(failure, 'delete') : null;
+    const gone = !failure || outcome.kind === WRITE_FAILURE.GONE;
+    if (sameSession && gone) {
+      reportProfileDeleted(savedDev.current || ownIdentity());
+      savedDev.current = null;
+    }
+    if (!mounted.current) return;
+    savingNow.current = false;
+    setDeleting(false);
+    setConfirmingDelete(false);
+    if (!sameSession) return;
+
+    if (!gone) {
+      // A 401 already ended the session.
+      if (outcome.kind === WRITE_FAILURE.AUTH) return;
+      console.warn('Could not delete your profile:', failure.response ? failure.response.status : failure.message);
+      pendingFocus.current = 'delete';
+      setError(outcome.message);
+      announcePolitely(outcome.message);
+      return;
+    }
+
+    setMode(MODE.CREATE);
+    setChips([]);
+    setTechText('');
+    setTechsError(null);
+    setLocation(null);
+    setLocationMissing(false);
+    setLocationStatus(null);
+    setNotice(PROFILE_MESSAGES.deleted);
+    announcePolitely(PROFILE_MESSAGES.deleted);
+    // A new registration starts from the device position, read without a prompt (R10).
+    readDevicePosition({ ask: false });
+  }
+
+  // The focus the confirmation asked for, once its controls are on screen.
+  useEffect(() => {
+    const wanted = pendingFocus.current;
+    if (wanted === 'cancel' && confirmingDelete) {
+      pendingFocus.current = null;
+      focusOn(cancelButton.current);
+    } else if (wanted === 'delete' && !confirmingDelete) {
+      pendingFocus.current = null;
+      focusOn(deleteButton.current);
+    }
+  });
 
   if (load === LOAD.LOADING) {
     return (
@@ -438,6 +586,8 @@ function MyProfile() {
     .filter(Boolean)
     .join(' ');
   const saveLabel = saving ? PROFILE_MESSAGES.saving : (mode === MODE.EDIT ? PROFILE_MESSAGES.update : PROFILE_MESSAGES.save);
+  // One profile write at a time: while saving or deleting, every control is disabled (R12).
+  const busy = saving || deleting;
 
   return (
     // The form scrolls above the keyboard (AC-32). iOS: the ScrollView's own keyboard insets.
@@ -463,7 +613,7 @@ function MyProfile() {
           chips={chips}
           text={techText}
           error={techsError}
-          disabled={saving}
+          disabled={busy}
           onChangeText={changeTechText}
           onAdd={addTech}
           onRemove={removeTech}
@@ -500,7 +650,7 @@ function MyProfile() {
               testID="profile-open-settings"
               label={PROFILE_MESSAGES.openSettings}
               accessibilityHint="Abre as configurações do aparelho para permitir a localização"
-              disabled={saving}
+              disabled={busy}
               onPress={openSettings}
             />
           ) : null}
@@ -509,7 +659,7 @@ function MyProfile() {
               testID="profile-location-retry"
               label={PROFILE_MESSAGES.retry}
               secondary
-              disabled={saving}
+              disabled={busy}
               onPress={() => readDevicePosition({ ask: true })}
             />
           ) : null}
@@ -517,7 +667,7 @@ function MyProfile() {
             testID="profile-location-device"
             label={PROFILE_MESSAGES.useDevice}
             secondary
-            disabled={saving || locating}
+            disabled={busy || locating}
             onPress={() => readDevicePosition({ ask: true })}
           />
           {mapRegion ? (
@@ -525,18 +675,52 @@ function MyProfile() {
               testID="profile-location-map"
               label={PROFILE_MESSAGES.useMapCentre}
               secondary
-              disabled={saving}
+              disabled={busy}
               onPress={chooseMapCentre}
             />
           ) : null}
           <Text testID="profile-location-disclosure" style={styles.disclosure}>{PROFILE_MESSAGES.disclosure}</Text>
         </View>
 
-        <FormButton testID="profile-save" label={saveLabel} disabled={saving} busy={saving} onPress={save} />
+        <FormButton testID="profile-save" label={saveLabel} disabled={busy} busy={saving} onPress={save} />
         {notice ? <Text testID="profile-notice" style={styles.notice}>{notice}</Text> : null}
         {error ? <Text testID="profile-error" accessibilityRole="alert" style={styles.errorText}>{error}</Text> : null}
         {conflict ? (
           <FormButton testID="profile-conflict-sign-out" label={PROFILE_MESSAGES.conflictSignOut} secondary onPress={signOut} />
+        ) : null}
+
+        {/* Edit mode only, after the save button (AC-15). The confirmation takes the button's
+            place while open, as on the web (AC-19). */}
+        {mode === MODE.EDIT && !confirmingDelete ? (
+          <FormButton
+            testID="profile-delete"
+            label={PROFILE_MESSAGES.delete}
+            variant="dangerOutline"
+            disabled={busy}
+            onPress={askToDelete}
+            buttonRef={deleteButton}
+          />
+        ) : null}
+        {mode === MODE.EDIT && confirmingDelete ? (
+          <View testID="profile-delete-confirmation" style={styles.confirmation}>
+            <Text style={styles.confirmationText}>{PROFILE_MESSAGES.deleteConfirmation}</Text>
+            <FormButton
+              testID="profile-delete-confirm"
+              label={deleting ? PROFILE_MESSAGES.deleting : PROFILE_MESSAGES.confirmDelete}
+              variant="danger"
+              disabled={busy}
+              busy={deleting}
+              onPress={confirmDelete}
+            />
+            <FormButton
+              testID="profile-delete-cancel"
+              label={PROFILE_MESSAGES.cancelDelete}
+              secondary
+              disabled={busy}
+              onPress={cancelDelete}
+              buttonRef={cancelButton}
+            />
+          </View>
         ) : null}
       </ScrollView>
     </KeyboardAvoidingView>
@@ -636,6 +820,45 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
     fontSize: 16,
     textAlign: 'center',
+  },
+  dangerOutlineButton: {
+    marginTop: 32,
+    minHeight: 48,
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    borderRadius: 24,
+    borderWidth: 2,
+    borderColor: '#C0392B',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  dangerOutlineButtonText: {
+    color: '#C0392B',
+    fontWeight: 'bold',
+    fontSize: 16,
+    textAlign: 'center',
+  },
+  dangerButton: {
+    marginTop: 12,
+    minHeight: 48,
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    borderRadius: 24,
+    backgroundColor: '#C0392B',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  confirmation: {
+    marginTop: 32,
+    padding: 16,
+    borderRadius: 8,
+    borderWidth: 2,
+    borderColor: '#C0392B',
+    backgroundColor: '#FFF',
+  },
+  confirmationText: {
+    fontSize: 16,
+    color: '#333',
   },
   dimmed: {
     opacity: 0.6,

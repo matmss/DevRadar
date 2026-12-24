@@ -1,5 +1,5 @@
 // The signed-in user's own profile for "Meu perfil" (spec dev/docs/14-mobile-profile-spec.md):
-// GET /devs/me, POST /devs and PUT /devs/me, and what each answer means on screen. Identity comes
+// GET /devs/me, POST /devs, PUT /devs/me and DELETE /devs/me, and what each answer means on screen. Identity comes
 // from the session token only (R1): the body is exactly techs, latitude and longitude (R2). The
 // server's English `error` and `details` are never shown (R14). 401s are not handled here: the api
 // service's interceptor ends the session (SessionContext.js), which leaves this screen.
@@ -26,6 +26,18 @@ export const PROFILE_MESSAGES = {
   busy: MESSAGES.profileBusy,
   unreachable: 'Não foi possível falar com o servidor, verifique sua conexão e tente novamente.',
   saveFailed: 'Não foi possível salvar o perfil, tente novamente.',
+  // Delete (AC-19 to AC-22).
+  delete: 'Excluir meu perfil',
+  deleteConfirmation: 'Excluir seu perfil do DevRadar? Ele deixa de aparecer para outros devs.',
+  confirmDelete: 'Confirmar exclusão',
+  deleting: 'Excluindo…',
+  cancelDelete: 'Cancelar',
+  deleted: 'Perfil excluído',
+  deleteFailed: 'Não foi possível excluir o perfil, tente novamente.',
+  // The no-profile banner on the map (AC-2).
+  banner: 'Você ainda não aparece para outros devs.',
+  bannerCreate: 'Criar perfil',
+  bannerDismiss: 'Agora não',
   // Location (R8 to R10).
   locationLabel: 'Localização',
   useDevice: 'Usar minha localização atual',
@@ -185,27 +197,31 @@ export const WRITE_FAILURE = {
 };
 
 /**
- * What a failed create or update shows (AC-23; delete is spec delivery 2). Never the server's
- * own text.
+ * What a failed create, update or delete shows (the AC-23 table). Never the server's own text.
+ * A delete answered 404 `dev_not_found` is GONE: the profile no longer exists, which is what the
+ * delete asked for (AC-21); the caller shows it as a success.
  * @param {unknown} err - an axios error
- * @param {'create' | 'update'} action
+ * @param {'create' | 'update' | 'delete'} action
  * @returns {{ kind: string, message: string | null }}
  */
 export function writeFailure(err, action) {
-  if (err && err.unexpectedAnswer) return { kind: WRITE_FAILURE.MESSAGE, message: PROFILE_MESSAGES.saveFailed };
+  const failed = action === 'delete' ? PROFILE_MESSAGES.deleteFailed : PROFILE_MESSAGES.saveFailed;
+  if (err && err.unexpectedAnswer) return { kind: WRITE_FAILURE.MESSAGE, message: failed };
   const response = err && err.response;
   if (!response) return { kind: WRITE_FAILURE.MESSAGE, message: PROFILE_MESSAGES.unreachable };
   const { status } = response;
   if (status === 401) return { kind: WRITE_FAILURE.AUTH, message: null };
-  if (status === 400) return { kind: WRITE_FAILURE.MESSAGE, message: PROFILE_MESSAGES.invalid };
+  // A delete sends no data, so a 400 is "anything else" for it.
+  if (status === 400 && action !== 'delete') return { kind: WRITE_FAILURE.MESSAGE, message: PROFILE_MESSAGES.invalid };
   if (action === 'update' && isDevNotFound(err)) return { kind: WRITE_FAILURE.GONE, message: PROFILE_MESSAGES.gone };
+  if (action === 'delete' && isDevNotFound(err)) return { kind: WRITE_FAILURE.GONE, message: null };
   if (action === 'create' && status === 409 && hasCode(err, 'github_username_conflict')) {
     return { kind: WRITE_FAILURE.CONFLICT, message: PROFILE_MESSAGES.conflict };
   }
   // Any 429: the profile limiter answers `rate_limited`, and a proxy's 429 means the same to the user.
   if (status === 429) return { kind: WRITE_FAILURE.MESSAGE, message: PROFILE_MESSAGES.rateLimited };
   if (isProfileBusy(err)) return { kind: WRITE_FAILURE.MESSAGE, message: PROFILE_MESSAGES.busy };
-  return { kind: WRITE_FAILURE.MESSAGE, message: PROFILE_MESSAGES.saveFailed };
+  return { kind: WRITE_FAILURE.MESSAGE, message: failed };
 }
 
 /**
@@ -224,4 +240,12 @@ export async function writeOwnProfile(action, body) {
     throw Object.assign(new Error('The answer holds no profile'), { unexpectedAnswer: true });
   }
   return dev;
+}
+
+/**
+ * DELETE /devs/me: a hard delete of the signed-in user's own profile (204). It sends no body.
+ * @returns {Promise<void>}
+ */
+export async function deleteOwnProfile() {
+  await api.delete('/devs/me');
 }

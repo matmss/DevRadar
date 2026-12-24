@@ -20,7 +20,7 @@ import { MaterialIcons } from '@expo/vector-icons';
 
 import api from '../services/api';
 import { LOCATION_TIMEOUT_MS, currentPositionWithin } from '../services/location';
-import { useReportMapRegion } from '../ProfileContext';
+import { PROFILE_CHANGE, useMapProfile, useReportMapRegion } from '../ProfileContext';
 import {
   connect,
   disconnect,
@@ -28,10 +28,11 @@ import {
   subscribeToDevUpdates,
   subscribeToDevDeletions,
 } from '../services/socket';
-import { upsertDev, removeDev } from '../services/devList';
+import { upsertDev, replaceDev, removeDev } from '../services/devList';
 import { githubLoginOf } from '../services/githubLogin';
 import { NEARBY_MESSAGES, resultCountMessage, sortNearestFirst } from '../services/nearbyList';
 import NearbyList from '../components/NearbyList';
+import ProfileBanner from '../components/ProfileBanner';
 import { getToken } from '../services/session';
 import { MESSAGES, requestFailureMessage } from '../services/authErrors';
 
@@ -100,6 +101,13 @@ function Main({ navigation }) {
   const openProfile = useCallback((login) => {
     navigation.navigate('Profile', { github_username: login });
   }, [navigation]);
+  // The last search that answered, { latitude, longitude, techs, token }: what a change in "Meu
+  // perfil" refreshes (spec 14 AC-28), with the same centre and techs, whatever the map and the
+  // search field show now.
+  const lastSearch = useRef(null);
+  // While a silent refresh runs: { changes }, every change made to `devs` meanwhile (live pushes,
+  // my own delete), applied again on top of its answer so that none is lost or undone.
+  const refreshing = useRef(null);
 
   useEffect(() => {
     mounted.current = true;
@@ -204,17 +212,75 @@ function Main({ navigation }) {
     }
   }
 
+  /** Changes `devs` with `change` (current list -> next list); kept for a refresh in flight. */
+  const changeDevs = useCallback((change) => {
+    setDevs(change);
+    if (refreshing.current) refreshing.current.changes.push(change);
+  }, []);
+
   // One listener per event for the screen's lifetime (it used to add another on every change of
   // `devs`). Live pushes change the markers without a new search: a new or updated dev replaces
   // its marker in place (or is added), a deleted dev's marker is removed (services/devList.js).
   useEffect(() => {
     const unsubscribers = [
-      subscribeToNewDevs(dev => setDevs(current => upsertDev(current, dev))),
-      subscribeToDevUpdates(dev => setDevs(current => upsertDev(current, dev))),
-      subscribeToDevDeletions(dev => setDevs(current => removeDev(current, dev))),
+      subscribeToNewDevs(dev => changeDevs(current => upsertDev(current, dev))),
+      subscribeToDevUpdates(dev => changeDevs(current => upsertDev(current, dev))),
+      subscribeToDevDeletions(dev => changeDevs(current => removeDev(current, dev))),
     ];
     return () => unsubscribers.forEach(unsubscribe => unsubscribe());
+  }, [changeDevs]);
+
+  // After a save in "Meu perfil": the last search again, silently (spec 14 AC-28, AC-29, AC-31).
+  // Same centre and techs, so the live subscription stays as it is (not reopened); no region or
+  // search text change, no result count announced, no error shown: a failure keeps the results
+  // (a 401 still ends the session, in SessionProvider). Its answer replaces the results only if no
+  // newer refresh started and no other search answered meanwhile.
+  const refreshLastSearch = useCallback(async () => {
+    const search = lastSearch.current;
+    if (!search || getToken() !== search.token) return;
+    const pending = { changes: [] };
+    refreshing.current = pending;
+    let response;
+    try {
+      response = await api.get('/search', {
+        params: { latitude: search.latitude, longitude: search.longitude, techs: search.techs },
+      });
+    } catch (err) {
+      if (refreshing.current === pending) refreshing.current = null;
+      if (mounted.current && !(err.response && err.response.status === 401)) {
+        console.warn('Could not refresh the search:', err.response ? err.response.status : err.message);
+      }
+      return;
+    }
+    const latest = refreshing.current === pending;
+    if (latest) refreshing.current = null;
+    if (!latest || !mounted.current || getToken() !== search.token || lastSearch.current !== search) return;
+    const found = response.data && response.data.devs;
+    if (!Array.isArray(found)) return;
+    setDevs(pending.changes.reduce((list, change) => change(list), found));
   }, []);
+
+  // What "Meu perfil" changed (ProfileContext), while this screen stays mounted under it: a save
+  // shows my saved values on my entry, if I have one, then refreshes the last search (I appear or
+  // drop out as I match it); a delete removes my entry at once, even if no live event comes
+  // (spec 14 AC-30). Changes made before this screen mounted are not this screen's.
+  const { bannerVisible, dismissBanner, profileChange } = useMapProfile();
+  const handledChange = useRef(profileChange);
+  useEffect(() => {
+    if (!profileChange || handledChange.current === profileChange) return;
+    handledChange.current = profileChange;
+    const { kind, dev } = profileChange;
+    if (kind === PROFILE_CHANGE.DELETED) {
+      if (dev) changeDevs(current => removeDev(current, dev));
+      return;
+    }
+    if (dev) changeDevs(current => replaceDev(current, dev));
+    refreshLastSearch();
+  }, [profileChange, changeDevs, refreshLastSearch]);
+
+  const openMyProfile = useCallback(() => {
+    navigation.navigate('MyProfile');
+  }, [navigation]);
 
   // Leaving the map (sign-out, session ended) closes the live subscription.
   useEffect(() => () => disconnect(), []);
@@ -255,6 +321,7 @@ function Main({ navigation }) {
     const found = response.data.devs;
     setDevs(found);
     setSearchCentre({ latitude, longitude });
+    lastSearch.current = { latitude, longitude, techs, token };
     announcePolitely(resultCountMessage(Array.isArray(found) ? found.length : 0));
     connect(latitude, longitude, techs, token);
   }
@@ -316,6 +383,10 @@ function Main({ navigation }) {
 
   return(
     <View style={styles.screen}>
+      {/* The map, its overlays and the list fill what the no-profile banner leaves (spec 14 AC-2):
+          the banner sits below them, never over the search form, the toggle, the search error or
+          the list rows. */}
+      <View style={styles.mapArea}>
       {/* Hidden from screen readers while the list covers it (it stays mounted, spec D1).
           collapsable={false}: with only its default props (map view) Fabric would flatten this
           View away, so every toggle would move the native map to another native parent, which
@@ -404,6 +475,8 @@ function Main({ navigation }) {
           ) : null}
         />
       ) : null}
+      </View>
+      {bannerVisible ? <ProfileBanner onCreate={openMyProfile} onDismiss={dismissBanner} /> : null}
     </View>
   );
 
@@ -411,6 +484,9 @@ function Main({ navigation }) {
 
 const styles = StyleSheet.create({
   screen: {
+    flex: 1,
+  },
+  mapArea: {
     flex: 1,
   },
   map: {

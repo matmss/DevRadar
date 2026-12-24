@@ -1,5 +1,5 @@
 // src/services/devList.js: how live pushes change the map's list without a new search.
-const { isSameDev, isRenderableDev, upsertDev, removeDev } = require('../../../mobile/src/services/devList');
+const { isSameDev, isRenderableDev, upsertDev, replaceDev, removeDev } = require('../../../mobile/src/services/devList');
 
 /** @param {string} id @param {string} login @param {object} [extra] */
 function dev(id, login, extra = {}) {
@@ -131,6 +131,35 @@ describe('devList', () => {
     it('returns the same list when nothing matches or the push is malformed', () => {
       expect(removeDev(list, { _id: 'zz', github_username: 'nobody' })).toBe(list);
       expect(removeDev(list, null)).toBe(list);
+    });
+  });
+
+  // My own save in "Meu perfil" (spec 14 AC-28): my entry shows the saved values if I have one;
+  // whether I belong in the search is the refreshed search's answer, so it never adds me.
+  describe('replaceDev', () => {
+    const list = [dev('a1', 'alice'), dev('g1', 'gaearon'), dev('c1', 'carol')];
+
+    it('replaces my entry in place, by _id', () => {
+      const saved = dev('g1', 'gaearon', { techs: ['Go'] });
+      const next = replaceDev(list, saved);
+      expect(next.map(item => item._id)).toEqual(['a1', 'g1', 'c1']);
+      expect(next[1]).toBe(saved);
+    });
+
+    it('matches by GitHub account id too, and drops duplicates of me', () => {
+      const withIds = [dev('old', 'gaearon', { github_id: 810438 }), dev('a1', 'alice'), dev('dup', 'gaearon', { github_id: 810438 })];
+      const saved = dev('g1', 'gaearon', { github_id: 810438, techs: ['Go'] });
+      expect(replaceDev(withIds, saved).map(item => item._id)).toEqual(['g1', 'a1']);
+    });
+
+    it('never adds me when I am not on the list', () => {
+      expect(replaceDev(list, dev('zz', 'nobody'))).toBe(list);
+      expect(replaceDev([], dev('g1', 'gaearon'))).toEqual([]);
+    });
+
+    it('ignores a dev that cannot be drawn', () => {
+      expect(replaceDev(list, { _id: 'g1', github_username: 'gaearon' })).toBe(list);
+      expect(replaceDev(list, null)).toBe(list);
     });
   });
 });
