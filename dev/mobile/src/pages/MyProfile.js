@@ -11,7 +11,7 @@
 // Spec delivery 2 adds "Excluir meu perfil" with its confirmation (edit mode, after the save
 // button), the no-profile banner on the map and the map refresh after a change; they read the
 // profile state this screen reports to ProfileContext.
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -26,6 +26,7 @@ import {
   View,
 } from 'react-native';
 import { requestForegroundPermissionsAsync, getForegroundPermissionsAsync } from 'expo-location';
+import { HeaderHeightContext } from '@react-navigation/elements';
 
 import TechChips from '../components/TechChips';
 import { useProfileState } from '../ProfileContext';
@@ -115,6 +116,8 @@ function MyProfile() {
   const [notice, setNotice] = useState(null);
   const [error, setError] = useState(null);
   const [conflict, setConflict] = useState(false);
+  // The stack header's height above this screen (0 outside a navigator with a header).
+  const headerHeight = useContext(HeaderHeightContext) ?? 0;
 
   // False once the screen is gone: late answers are dropped (R13).
   const mounted = useRef(true);
@@ -440,10 +443,13 @@ function MyProfile() {
     // The form scrolls above the keyboard (AC-32). iOS: the ScrollView's own keyboard insets.
     // Android: the app is edge-to-edge, so adjustResize no longer shrinks the window for the
     // keyboard (QA-MP1-2); the KeyboardAvoidingView shrinks the ScrollView by the keyboard's height.
+    // Its frame is relative to the screen, below the stack header, while the keyboard's top is in
+    // window coordinates: the header's height is the offset between the two (QA-MP1-5).
     <KeyboardAvoidingView
       style={styles.keyboardArea}
       behavior={Platform.OS === 'android' ? 'height' : undefined}
       enabled={Platform.OS === 'android'}
+      keyboardVerticalOffset={headerHeight}
     >
       <ScrollView
         testID="my-profile-screen"

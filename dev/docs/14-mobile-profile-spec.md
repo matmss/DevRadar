@@ -137,7 +137,7 @@ Out of scope:
 - AC-40. Given a screen reader and I remove a chip, then focus moves to the next chip, else the previous one, else the tech field. It is never lost to the top of the screen.
 
 ### General
-- AC-37. The PR touches no backend or web code, adds no dependency or native change, and existing mobile tests and flows still pass.
+- AC-37. The PR touches no backend or web code, adds no dependency or native change, and existing mobile tests and flows still pass. Note (delivery 1, user decision 2026-12-24, Q5): `dev/mobile` now declares `@react-navigation/elements` (`^2.9.45`), which native-stack already installed at that version, for the stack header's height (AC-32 on Android); no new code is installed, so "no dependency" holds in substance.
 
 ## 6. QA plan
 
@@ -183,6 +183,7 @@ Add the requirements and scenarios to `qa/docs/01` to `03`, update `CLAUDE.md` c
 | Q2. How do users discover the profile screen? | A (recommended): "Meu perfil" in the header plus a dismissible banner when there is no profile. B: header button only. C: open the form after sign-in when there is no profile | **A** |
 | Q3. How precise is the saved location? | A (recommended): as read, with a disclosure text. B: rounded to about 100 m. C: rounded to about 1 km | **A** |
 | Q4. How are techs entered? | A (recommended): one comma-separated text field, as on the web. B: one at a time as removable chips | **B** |
+| Q5 (during delivery 1). May `dev/mobile` declare `@react-navigation/elements`, already installed (2.9.45) by native-stack, to keep "Salvar" above the Android keyboard (QA-MP1-5)? | A (recommended): yes, declare it. B: no | **A** |
 
 Defaults set by this spec, not asked: the duplicate and cap handling (R4), adding pending text at save (R6), and keeping stored duplicates (R7).
 

@@ -26,6 +26,7 @@ const { getToken } = require('../../../mobile/src/services/session');
 const { default: api, setUnauthorizedHandler } = require('../../../mobile/src/services/api');
 const { ProfileProvider, useProfileState, useReportMapRegion, OWN_PROFILE } = require('../../../mobile/src/ProfileContext');
 const { default: MyProfile } = require('../../../mobile/src/pages/MyProfile');
+const { HeaderHeightContext } = require('@react-navigation/elements');
 const { LOCATION_TIMEOUT_MS, LOCATION_ACCURACY } = require('../../../mobile/src/services/location');
 
 const USER = { github_id: 1, github_username: 'octocat' };
@@ -117,15 +118,20 @@ let mounted = [];
 let appStateListeners;
 
 /** Mounts "Meu perfil" (with the map region `region`, null for none) and lets it load. */
-async function mount({ region = null } = {}) {
+async function mount({ region = null, headerHeight } = {}) {
   let renderer;
+  const screen = (
+    <ProfileProvider session={USER}>
+      <RegionProbe initial={region} />
+      <StateProbe />
+      <MyProfile />
+    </ProfileProvider>
+  );
   await act(async () => {
     renderer = TestRenderer.create(
-      <ProfileProvider session={USER}>
-        <RegionProbe initial={region} />
-        <StateProbe />
-        <MyProfile />
-      </ProfileProvider>,
+      headerHeight === undefined
+        ? screen
+        : <HeaderHeightContext.Provider value={headerHeight}>{screen}</HeaderHeightContext.Provider>,
       // Host refs (focus requests, AC-40) are plain objects naming the element.
       { createNodeMock: (element) => ({ testID: element.props.testID }) },
     );
@@ -1246,6 +1252,23 @@ describe('MyProfile', () => {
         expect(avoiding.props).toMatchObject({ behavior: 'height', enabled: true, style: expect.anything() });
         expect(StyleSheet.flatten(avoiding.props.style)).toEqual({ flex: 1 });
         expect(avoiding.findAll((node) => node.props.testID === 'my-profile-screen').length).toBeGreaterThan(0);
+      } finally {
+        Platform.OS = os;
+      }
+    });
+
+    it('AC-32, QA-MP1-5: the keyboard offset is the stack header\'s height (0 outside a navigator)', async () => {
+      const os = Platform.OS;
+      Platform.OS = 'android';
+      try {
+        const offset = async (options) => {
+          const view = await mount(options);
+          const [avoiding] = view.renderer.root.findAll((node) => node.type === KeyboardAvoidingView);
+          return avoiding.props.keyboardVerticalOffset;
+        };
+        expect(await offset({ headerHeight: 80 })).toBe(80);
+        expect(await offset({ headerHeight: 104.5 })).toBe(104.5);
+        expect(await offset()).toBe(0);
       } finally {
         Platform.OS = os;
       }
