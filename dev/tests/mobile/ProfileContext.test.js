@@ -305,6 +305,46 @@ describe('ProfileContext', () => {
     });
   });
 
+  describe('writes in flight (QA-MP2-2, R12 across screens)', () => {
+    it('writesSettled waits for every tracked write, also one tracked while waiting', async () => {
+      await render({ github_id: 1 });
+      const first = deferred();
+      const second = deferred();
+      shared.trackWrite(first.promise);
+      let settled = false;
+      const waiting = shared.writesSettled().then(() => { settled = true; });
+      shared.trackWrite(second.promise);
+      await act(async () => first.resolve());
+      expect(settled).toBe(false);
+      await act(async () => second.resolve());
+      await waiting;
+      expect(settled).toBe(true);
+    });
+
+    it('a rejected write settles too; none in flight resolves at once', async () => {
+      await render({ github_id: 1 });
+      await expect(shared.writesSettled()).resolves.toBeUndefined();
+      shared.trackWrite(Promise.reject(new Error('x')));
+      await expect(shared.writesSettled()).resolves.toBeUndefined();
+    });
+
+    it('reportCount counts the reports of "Meu perfil"', async () => {
+      await render({ github_id: 1 });
+      const before = shared.reportCount();
+      await act(async () => shared.reportOwnProfile(null));
+      await act(async () => shared.reportProfileSaved({ _id: 'me' }));
+      await act(async () => shared.reportProfileDeleted(null));
+      expect(shared.reportCount()).toBe(before + 3);
+    });
+
+    it('a new session waits for none of the old session\'s writes', async () => {
+      const renderer = await render({ github_id: 1 });
+      shared.trackWrite(new Promise(() => {}));
+      await act(async () => renderer.update(tree({ github_id: 1 })));
+      await expect(shared.writesSettled()).resolves.toBeUndefined();
+    });
+  });
+
   it('without a provider the map reads no banner and no change', async () => {
     function AloneMap() {
       map = useMapProfile();

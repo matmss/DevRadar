@@ -127,7 +127,9 @@ function focusOn(node) {
 
 function MyProfile() {
   const { signOut, state: sessionState } = useSession();
-  const { mapRegion, reportOwnProfile, reportProfileSaved, reportProfileDeleted } = useProfileState();
+  const {
+    mapRegion, reportOwnProfile, reportProfileSaved, reportProfileDeleted, trackWrite, writesSettled, reportCount,
+  } = useProfileState();
 
   const [load, setLoad] = useState(LOAD.LOADING);
   const [mode, setMode] = useState(MODE.CREATE);
@@ -166,9 +168,10 @@ function MyProfile() {
   const savedDev = useRef(null);
   const deleteButton = useRef(null);
   const cancelButton = useRef(null);
+  const techField = useRef(null);
   // Where the screen-reader focus goes once the delete controls re-rendered, since the control
   // that had it is gone: 'cancel' (the confirmation opened: its safe choice), 'delete' (it
-  // closed, AC-20, AC-22).
+  // closed, AC-20, AC-22), 'field' (the profile was deleted: the registration starts there).
   const pendingFocus = useRef(null);
 
   useEffect(() => {
@@ -203,8 +206,9 @@ function MyProfile() {
   // system prompt; without it (back in the app) only the permission is read. The same accuracy and
   // 15 s limit as the map screen; a read that answers after its timeout still counts if no other
   // location was chosen since.
-  const readDevicePosition = useCallback(async ({ ask = true } = {}) => {
-    if (!ask && readsInFlight.current > 0) return;
+  // `force`: read even if an older read is still running (it was dropped by a newer choice).
+  const readDevicePosition = useCallback(async ({ ask = true, force = false } = {}) => {
+    if (!ask && !force && readsInFlight.current > 0) return;
     locationChoice.current += 1;
     const choice = locationChoice.current;
     const stillWanted = () => mounted.current && locationChoice.current === choice;
@@ -265,8 +269,22 @@ function MyProfile() {
     loadAttempt.current += 1;
     const attempt = loadAttempt.current;
     setLoad(LOAD.LOADING);
-    const outcome = await loadOwnProfile();
-    if (!mounted.current || loadAttempt.current !== attempt || getToken() !== token) return;
+    const stillWanted = () => mounted.current && loadAttempt.current === attempt && getToken() === token;
+    let outcome;
+    for (;;) {
+      // A write sent by an earlier "Meu perfil" (left while it ran) settles first: its outcome is
+      // newer than anything this read would say, and no form means no second write meanwhile (R12,
+      // QA-MP2-2).
+      // eslint-disable-next-line no-await-in-loop
+      await writesSettled();
+      if (!stillWanted()) return;
+      const reportsBefore = reportCount();
+      // eslint-disable-next-line no-await-in-loop
+      outcome = await loadOwnProfile();
+      if (!stillWanted()) return;
+      // A write's outcome reported while this read was in flight is newer than its answer: again.
+      if (reportCount() === reportsBefore) break;
+    }
     if (outcome.status === PROFILE_LOAD.AUTH_FAILED) return;
     if (outcome.status === PROFILE_LOAD.FAILED) {
       setLoad(LOAD.FAILED);
@@ -294,7 +312,7 @@ function MyProfile() {
       readDevicePosition({ ask: true });
     }
     setLoad(LOAD.READY);
-  }, [chipsFor, readDevicePosition, reportOwnProfile]);
+  }, [chipsFor, readDevicePosition, reportOwnProfile, writesSettled, reportCount]);
 
   useEffect(() => {
     loadProfile();
@@ -399,6 +417,9 @@ function MyProfile() {
     if (locationStatus === LOCATION_STATUS.LOCATING) setLocationStatus(null);
     savingNow.current = true;
     setSaving(true);
+    // Settled once the outcome is reported: a "Meu perfil" opened meanwhile reads after it.
+    let writeReported;
+    trackWrite(new Promise((resolve) => { writeReported = resolve; }));
 
     let dev = null;
     let failure = null;
@@ -423,6 +444,7 @@ function MyProfile() {
         savedDev.current = null;
       }
     }
+    writeReported();
     if (!mounted.current) return;
     savingNow.current = false;
     setSaving(false);
@@ -497,6 +519,8 @@ function MyProfile() {
     setDeleting(true);
     setNotice(null);
     setError(null);
+    let writeReported;
+    trackWrite(new Promise((resolve) => { writeReported = resolve; }));
 
     let failure = null;
     try {
@@ -511,6 +535,7 @@ function MyProfile() {
       reportProfileDeleted(savedDev.current || ownIdentity());
       savedDev.current = null;
     }
+    writeReported();
     if (!mounted.current) return;
     savingNow.current = false;
     setDeleting(false);
@@ -536,8 +561,11 @@ function MyProfile() {
     setLocationStatus(null);
     setNotice(PROFILE_MESSAGES.deleted);
     announcePolitely(PROFILE_MESSAGES.deleted);
-    // A new registration starts from the device position, read without a prompt (R10).
-    readDevicePosition({ ask: false });
+    // "Excluir meu perfil" is gone: the screen reader continues at the tech field.
+    pendingFocus.current = 'field';
+    // A new registration starts from the device position, read without a prompt (R10), also if a
+    // read was still running when the delete was confirmed (it was dropped, QA-MP2-3).
+    readDevicePosition({ ask: false, force: true });
   }
 
   // The focus the confirmation asked for, once its controls are on screen.
@@ -549,6 +577,9 @@ function MyProfile() {
     } else if (wanted === 'delete' && !confirmingDelete) {
       pendingFocus.current = null;
       focusOn(deleteButton.current);
+    } else if (wanted === 'field') {
+      pendingFocus.current = null;
+      focusOn(techField.current);
     }
   });
 
@@ -617,6 +648,7 @@ function MyProfile() {
           onChangeText={changeTechText}
           onAdd={addTech}
           onRemove={removeTech}
+          fieldRef={techField}
         />
 
         <View style={styles.section}>

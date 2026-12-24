@@ -210,6 +210,17 @@ describe('profile service', () => {
       expect(requests[0].data).toBeUndefined();
     });
 
+    it.each([
+      ['a 200 page (a proxy or captive portal)', () => [200, '<html>Wi-Fi</html>']],
+      ['an empty 200', () => [200, '']],
+      ['a 202', () => [202, {}]],
+    ])('QA-MP2-1: only 204 is a delete: %s is the AC-22 error', async (_, reply) => {
+      answer = reply;
+      const err = await deleteOwnProfile().catch((e) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect(writeFailure(err, 'delete')).toEqual({ kind: WRITE_FAILURE.MESSAGE, message: 'Não foi possível excluir o perfil, tente novamente.' });
+    });
+
     it('rejects with the answer on a failure', async () => {
       answer = () => [404, { code: 'dev_not_found' }];
       const err = await deleteOwnProfile().catch((e) => e);

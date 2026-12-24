@@ -1339,6 +1339,8 @@ describe('MyProfile', () => {
       expect(view.has('profile-delete-confirmation')).toBe(false);
       expect(announcedTexts()).toContain('Perfil excluído');
       expect(announcedTexts().filter((text) => text === 'Perfil excluído')).toHaveLength(1);
+      // "Excluir meu perfil" is gone: the screen reader goes on at the tech field.
+      expect(focused()).toContainEqual(['profile-tech-input', 'focus']);
       // The banner comes back, and the map removes my entry (by the deleted profile's ids).
       expect(profileState.status).toBe(OWN_PROFILE.NONE);
       expect(mapState.bannerVisible).toBe(true);
@@ -1593,6 +1595,102 @@ describe('MyProfile', () => {
       expect(profileState.status).toBe(OWN_PROFILE.REGISTERED);
       expect(mapState.profileChange).toBeNull();
       expect(view.pressable('profile-save').props.disabled).toBe(false);
+    });
+
+    it('QA-MP2-2, R12: "Meu perfil" opened while an earlier one\'s write runs shows no form and reads only after it', async () => {
+      const pending = deferred();
+      backend['GET /devs/me'] = () => [200, SAVED];
+      backend['DELETE /devs/me'] = () => pending.promise;
+      let renderer;
+      let setScreen;
+      function Host() {
+        const [screen, show] = useState(1);
+        setScreen = show;
+        return screen ? <MyProfile key={screen} /> : null;
+      }
+      await act(async () => {
+        renderer = TestRenderer.create(
+          <ProfileProvider session={USER}><StateProbe /><Host /></ProfileProvider>,
+          { createNodeMock: (element) => ({ testID: element.props.testID }) },
+        );
+      });
+      mounted.push(renderer);
+      await act(async () => { await settle(); });
+      await act(async () => { await settle(); });
+      const pressable = (testID) => {
+        const found = renderer.root.findAll((node) => node.props.testID === testID && typeof node.props.onPress === 'function');
+        return found[found.length - 1];
+      };
+      const has = (testID) => renderer.root.findAll((node) => node.props.testID === testID && typeof node.type === 'string').length > 0;
+      await act(async () => { pressable('profile-delete').props.onPress(); });
+      await act(async () => { pressable('profile-delete-confirm').props.onPress(); });
+      // Left, then opened again while the delete runs.
+      await act(async () => { setScreen(0); });
+      const reads = requests.filter((r) => r.key === 'GET /devs/me').length;
+      await act(async () => { setScreen(2); });
+      await act(async () => { await settle(); });
+      expect(has('profile-loading')).toBe(true);
+      expect(has('profile-save')).toBe(false);
+      expect(requests.filter((r) => r.key === 'GET /devs/me')).toHaveLength(reads);
+
+      backend['GET /devs/me'] = () => NO_PROFILE;
+      pending.resolve([204, '']);
+      await act(async () => { await settle(); });
+      await act(async () => { await settle(); });
+      expect(requests.filter((r) => r.key === 'GET /devs/me')).toHaveLength(reads + 1);
+      expect(pressable('profile-save').props.accessibilityLabel).toBe('Salvar');
+      expect(profileState.status).toBe(OWN_PROFILE.NONE);
+      expect(writes().map((w) => w.key)).toEqual(['DELETE /devs/me']);
+    });
+
+    it('QA-MP2-2: a write outcome reported while the screen\'s own read runs makes it read again', async () => {
+      const first = deferred();
+      let reads = 0;
+      backend['GET /devs/me'] = () => {
+        reads += 1;
+        return reads === 2 ? first.promise : [200, SAVED];
+      };
+      let reporter;
+      function Reporter() {
+        reporter = useProfileState();
+        return null;
+      }
+      let renderer;
+      await act(async () => {
+        renderer = TestRenderer.create(
+          <ProfileProvider session={USER}><StateProbe /><Reporter /><MyProfile /></ProfileProvider>,
+          { createNodeMock: (element) => ({ testID: element.props.testID }) },
+        );
+      });
+      mounted.push(renderer);
+      await act(async () => { await settle(); });
+      // The screen's read (the second GET) is in flight; a delete elsewhere is reported.
+      await act(async () => { reporter.reportProfileDeleted(SAVED); });
+      backend['GET /devs/me'] = () => NO_PROFILE;
+      first.resolve([200, SAVED]);
+      await act(async () => { await settle(); });
+      await act(async () => { await settle(); });
+      const found = renderer.root.findAll((node) => node.props.testID === 'profile-save' && typeof node.props.onPress === 'function');
+      expect(found[found.length - 1].props.accessibilityLabel).toBe('Salvar');
+      expect(profileState.status).toBe(OWN_PROFILE.NONE);
+    });
+
+    it('QA-MP2-3, R10: a device read running when the delete succeeds does not stop the form from reading the position', async () => {
+      const view = await editForm();
+      const slow = deferred();
+      Location.getCurrentPositionAsync.mockReturnValueOnce(slow.promise);
+      await view.press('profile-location-device');
+      expect(view.has('profile-location-loading')).toBe(true);
+      const readsBefore = Location.getCurrentPositionAsync.mock.calls.length;
+      await openConfirmation(view);
+      await view.press('profile-delete-confirm');
+      expect(view.pressable('profile-save').props.accessibilityLabel).toBe('Salvar');
+      // A new read started at once, without a prompt; the dropped one's answer changes nothing.
+      expect(Location.getCurrentPositionAsync.mock.calls.length).toBe(readsBefore + 1);
+      expect(view.text('profile-location-value')).toMatch(/^Sua posição atual/);
+      await act(async () => { slow.resolve({ coords: { latitude: 1, longitude: 2 } }); });
+      await act(async () => { await settle(); });
+      expect(view.text('profile-location-value')).toMatch(/^Sua posição atual/);
     });
 
     it('logs a failed delete with its status only (no token, no body)', async () => {

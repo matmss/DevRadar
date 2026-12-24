@@ -6,7 +6,10 @@
 //    after every write). The map's no-profile banner shows only for "none" (AC-2, AC-3);
 //  - the banner's "Agora não": hidden until the next app launch or sign-in (AC-2);
 //  - the last change "Meu perfil" made (a save or a delete), which the map applies to its entries
-//    and its last search (AC-28 to AC-31).
+//    and its last search (AC-28 to AC-31);
+//  - the profile writes in flight, whichever "Meu perfil" screen sent them: a screen opened while
+//    one runs reads GET /devs/me only once it settled, and shows no form until then, so the screen,
+//    the banner and the map agree and there is one write at a time across screens (R12, QA-MP2-2).
 // All of it resets when the session ends or changes (spec section 10): routes.js passes the
 // signed-in user object, which SessionProvider replaces on every sign-in.
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
@@ -44,6 +47,9 @@ const ProfileStateContext = createContext({
   reportOwnProfile: noop,
   reportProfileSaved: noop,
   reportProfileDeleted: noop,
+  trackWrite: noop,
+  writesSettled: () => Promise.resolve(),
+  reportCount: () => 0,
 });
 // What the map screen reads: no map region in it, so the map's own region reports never
 // re-render it through this context. Without a provider: no banner, no change.
@@ -79,6 +85,8 @@ export function ProfileProvider({ session, children }) {
   // if nothing was reported meanwhile, so it never overwrites a newer state (e.g. a profile just
   // created).
   const reports = useRef(0);
+  // The profile writes in flight (promises), for this session.
+  const writes = useRef(new Set());
 
   // A new session (or none) starts with nothing known. Adjusted while rendering, not in an effect,
   // so no screen of the new session ever sees the previous one's state (as dev/web/src/App.jsx).
@@ -95,6 +103,8 @@ export function ProfileProvider({ session, children }) {
   // anything else stays unknown (no banner; "Meu perfil" says why and retries). A 401 ends the
   // session in SessionProvider. An answer for another session, or after a report, is dropped.
   useEffect(() => {
+    // A new session waits for none of the old one's writes (their answers are dropped anyway).
+    writes.current = new Set();
     if (!session) return undefined;
     const token = getToken();
     if (!token) return undefined;
@@ -137,9 +147,30 @@ export function ProfileProvider({ session, children }) {
 
   const dismissBanner = useCallback(() => setBannerDismissed(true), []);
 
+  /** A profile write was sent: `promise` settles when its outcome has been reported. */
+  const trackWrite = useCallback((promise) => {
+    const set = writes.current;
+    const settled = Promise.resolve(promise).then(() => {}, () => {});
+    set.add(settled);
+    settled.then(() => set.delete(settled));
+  }, []);
+
+  /** @returns {Promise<void>} once every profile write in flight has settled */
+  const writesSettled = useCallback(async () => {
+    while (writes.current.size > 0) {
+      // eslint-disable-next-line no-await-in-loop
+      await Promise.all([...writes.current]);
+    }
+  }, []);
+
+  /** @returns {number} how many reports "Meu perfil" made so far: a read compares it to drop stale answers */
+  const reportCount = useCallback(() => reports.current, []);
+
   const value = useMemo(
-    () => ({ mapRegion, ownProfile, reportOwnProfile, reportProfileSaved, reportProfileDeleted }),
-    [mapRegion, ownProfile, reportOwnProfile, reportProfileSaved, reportProfileDeleted],
+    () => ({
+      mapRegion, ownProfile, reportOwnProfile, reportProfileSaved, reportProfileDeleted, trackWrite, writesSettled, reportCount,
+    }),
+    [mapRegion, ownProfile, reportOwnProfile, reportProfileSaved, reportProfileDeleted, trackWrite, writesSettled, reportCount],
   );
   const bannerVisible = ownProfile.status === OWN_PROFILE.NONE && !bannerDismissed;
   const mapValue = useMemo(
@@ -167,7 +198,10 @@ export function useReportMapRegion() {
  *   ownProfile: { status: string, dev: object | null },
  *   reportOwnProfile: (dev: object | null) => void,
  *   reportProfileSaved: (dev: object) => void,
- *   reportProfileDeleted: (dev: object | null) => void }}
+ *   reportProfileDeleted: (dev: object | null) => void,
+ *   trackWrite: (promise: Promise<unknown>) => void,
+ *   writesSettled: () => Promise<void>,
+ *   reportCount: () => number }}
  */
 export function useProfileState() {
   return useContext(ProfileStateContext);

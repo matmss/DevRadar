@@ -108,6 +108,11 @@ function Main({ navigation }) {
   // While a silent refresh runs: { changes }, every change made to `devs` meanwhile (live pushes,
   // my own delete), applied again on top of its answer so that none is lost or undone.
   const refreshing = useRef(null);
+  // My own profile changes, in order (each a current list -> next list function): a search that
+  // was in flight when one happened applies it to its answer, which the server may have read
+  // before the change (QA-MP2-4). Only these, not live pushes: those belong to the subscription the
+  // search replaces.
+  const ownChanges = useRef([]);
 
   useEffect(() => {
     mounted.current = true;
@@ -270,12 +275,16 @@ function Main({ navigation }) {
     if (!profileChange || handledChange.current === profileChange) return;
     handledChange.current = profileChange;
     const { kind, dev } = profileChange;
-    if (kind === PROFILE_CHANGE.DELETED) {
-      if (dev) changeDevs(current => removeDev(current, dev));
+    if (!dev) {
+      if (kind === PROFILE_CHANGE.SAVED) refreshLastSearch();
       return;
     }
-    if (dev) changeDevs(current => replaceDev(current, dev));
-    refreshLastSearch();
+    const change = kind === PROFILE_CHANGE.DELETED
+      ? current => removeDev(current, dev)
+      : current => replaceDev(current, dev);
+    ownChanges.current.push(change);
+    changeDevs(change);
+    if (kind === PROFILE_CHANGE.SAVED) refreshLastSearch();
   }, [profileChange, changeDevs, refreshLastSearch]);
 
   const openMyProfile = useCallback(() => {
@@ -292,6 +301,7 @@ function Main({ navigation }) {
     const token = getToken();
     if (!token) return;
     setSearchError(null);
+    const ownChangesBefore = ownChanges.current.length;
 
     let response;
     try {
@@ -319,7 +329,9 @@ function Main({ navigation }) {
     if (!mounted.current || getToken() !== token) return;
 
     const found = response.data.devs;
-    setDevs(found);
+    // My own changes made while it ran: my deleted entry never comes back (spec 14 AC-30).
+    const missed = ownChanges.current.slice(ownChangesBefore);
+    setDevs(Array.isArray(found) ? missed.reduce((list, change) => change(list), found) : found);
     setSearchCentre({ latitude, longitude });
     lastSearch.current = { latitude, longitude, techs, token };
     announcePolitely(resultCountMessage(Array.isArray(found) ? found.length : 0));

@@ -441,6 +441,46 @@ describe('Main: my own profile on the map', () => {
       expect(view.rows().sort()).toEqual(['bruno', 'me']);
     });
 
+    describe('a search of mine in flight when "Meu perfil" changes my profile (QA-MP2-4)', () => {
+      async function searchInFlight() {
+        const view = await searched([ANA, ME]);
+        const slow = deferred();
+        searchAnswer = () => slow.promise;
+        await view.search('ReactJS');
+        return { view, slow };
+      }
+
+      it('AC-30: answered after my delete, it does not bring my entry back', async () => {
+        const { view, slow } = await searchInFlight();
+        await view.report('reportProfileDeleted', ME);
+        expect(view.rows()).toEqual(['ana']);
+        slow.resolve([200, { devs: [ANA, ME] }]);
+        await view.flush();
+        expect(view.rows()).toEqual(['ana']);
+        expect(view.markers()).toEqual(['ana']);
+      });
+
+      it('AC-28: answered after my save, it shows my saved values, not the ones it read', async () => {
+        const { view, slow } = await searchInFlight();
+        const saved = { ...ME, techs: ['ReactJS', 'Go'] };
+        searchAnswer = () => [200, { devs: [ANA, saved] }];
+        await view.report('reportProfileSaved', saved);
+        slow.resolve([200, { devs: [ANA, ME] }]);
+        await view.flush();
+        expect(view.rowTechs('me')).toBe('ReactJS, Go');
+        expect(view.rows().filter((id) => id === 'me')).toHaveLength(1);
+      });
+
+      it('a change made before a search started is not applied to its answer', async () => {
+        const view = await searched([ANA, ME]);
+        await view.report('reportProfileDeleted', ME);
+        // Registered again elsewhere since: the next search finds me, and I stay.
+        searchAnswer = () => [200, { devs: [ANA, ME] }];
+        await view.search('ReactJS');
+        expect(view.rows().sort()).toEqual(['ana', 'me']);
+      });
+    });
+
     it('AC-29: no search yet: no search runs', async () => {
       meAnswer = () => [200, ME];
       const view = await mount();

@@ -243,9 +243,14 @@ export async function writeOwnProfile(action, body) {
 }
 
 /**
- * DELETE /devs/me: a hard delete of the signed-in user's own profile (204). It sends no body.
+ * DELETE /devs/me: a hard delete of the signed-in user's own profile. It sends no body. Only the
+ * API's 204 is a delete: any other success (a proxy's or captive portal's page, an empty 200) is
+ * shown as a failed delete, as a create or update without a dev is (QA-MP2-1).
  * @returns {Promise<void>}
  */
 export async function deleteOwnProfile() {
-  await api.delete('/devs/me');
+  const response = await api.delete('/devs/me');
+  if (response.status !== 204) {
+    throw Object.assign(new Error(`The delete was answered ${response.status}, not 204`), { unexpectedAnswer: true });
+  }
 }
