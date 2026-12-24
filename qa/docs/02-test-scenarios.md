@@ -746,6 +746,66 @@ Feature: Search and view developers on the map
   Scenario: Screen readers hear each new location message once
 ```
 
+## Feature: Mobile — "Meu perfil": register and edit my profile — covers FR-6.8, spec 14 delivery 1
+
+Automated on a device in `qa/mobile-tests/e2e/profile.feature` (`@profile`, Android and iOS:
+presence through the list view's rows, never Android markers) and Maestro
+`09-profile-register.yaml`. Everything else (each AC-23 answer, the 30/50 caps, focus, roles and
+announcements, late answers, double taps) is Jest: `dev/tests/mobile/pages/MyProfile.test.js`,
+`routes.test.js`, `ProfileContext.test.js`, `services/techChips.test.js`, `services/profile.test.js`.
+Delete, the no-profile banner and the map refresh after a change are spec 14 delivery 2.
+
+```gherkin
+Feature: Register and edit my profile from the app ("Meu perfil")
+
+  @smoke @P1 @profile
+  Scenario: Registering from the device location makes me appear in a search
+    Given I have no profile
+    And the app is signed in on the map
+    When I open "Meu perfil"
+    And I add the tech "ReactJS" with the "Adicionar" button
+    And I tap the save button
+    Then the profile screen says "Perfil criado"
+    And the save button reads "Atualizar"
+    And my profile is stored with the techs "ReactJS" at the device location
+    When I go back to the map and search "ReactJS" in the nearby devs list
+    Then my row appears in the list
+
+  @P1 @profile
+  Scenario: Adding a chip with the return key and removing another updates my profile
+    # Seeded "ReactJS, Go" plus another ReactJS developer: after "Rust" by the return key and
+    # removing "ReactJS", a "ReactJS" search shows the other row but not mine; "Rust" shows mine.
+
+  @P2 @profile
+  Scenario: Saving without techs sends nothing
+    # "Informe pelo menos uma tech.", no profile stored.
+
+  @P2 @profile
+  Scenario: A profile deleted elsewhere turns "Atualizar" into registration with my chips kept
+    # DELETE /devs/me from the host while the edit form is open: "Seu perfil não existe mais,
+    # cadastre-se novamente", "Salvar", chips "ReactJS, Go".
+
+  @P2 @profile
+  Scenario: A comma-separated entry becomes several chips and a duplicate is refused
+    # "ReactJS, Go, Node.js" gives three chips in order; "Go" again: "Go já está na lista.", field empty.
+
+  # Jest only (spec 6.1: 409, 429, 503 and 500 are verified there only)
+  Scenario: "Meu perfil" is in the header in every location state, and back finds the map unchanged
+  Scenario: Loading the profile fails: an error with "Tentar novamente", no form, no prompt
+  Scenario: A 51-character tech (or 51 two-unit characters) stays in the field; 50 are accepted
+  Scenario: With 29 chips, "A, B" adds A, keeps B and says the limit
+  Scenario: Text not added yet is added at save; a refused part sends nothing
+  Scenario: Stored duplicates and over-cap techs are shown and block the save until fixed
+  Scenario: "Usar o centro do mapa" is offered only while the map has a region, and wins over a late device read
+  Scenario: "Salvar" answered with an existing different profile keeps my input in edit mode
+  Scenario: Each create/update failure shows its pt-BR message, keeps the input and never retries
+  Scenario: 409 github_username_conflict offers "Sair", which signs out
+  Scenario: A 401 on a save ends the session with the usual sign-in message
+  Scenario: A fast double tap sends one request; every control is disabled while saving
+  Scenario: Answers after leaving the screen or the session are ignored
+  Scenario: After removing a chip, the screen reader focus goes to the next chip, the previous or the field
+```
+
 ## Feature: The first MongoDB connection at startup is retried (Backend) — covers NFR-8, F-5
 
 Automated in `qa/backend-tests/features/startup-retry.feature` (`@startup-retry @regression`, the
