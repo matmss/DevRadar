@@ -746,14 +746,17 @@ Feature: Search and view developers on the map
   Scenario: Screen readers hear each new location message once
 ```
 
-## Feature: Mobile — "Meu perfil": register and edit my profile — covers FR-6.8, spec 14 delivery 1
+## Feature: Mobile — "Meu perfil": register, edit and delete my profile — covers FR-6.8, FR-6.9, spec 14
 
 Automated on a device in `qa/mobile-tests/e2e/profile.feature` (`@profile`, Android and iOS:
 presence through the list view's rows, never Android markers) and Maestro
-`09-profile-register.yaml`. Everything else (each AC-23 answer, the 30/50 caps, focus, roles and
-announcements, late answers, double taps) is Jest: `dev/tests/mobile/pages/MyProfile.test.js`,
-`routes.test.js`, `ProfileContext.test.js`, `services/techChips.test.js`, `services/profile.test.js`.
-Delete, the no-profile banner and the map refresh after a change are spec 14 delivery 2.
+`09-profile-register.yaml` (from the banner), `10-profile-edit-delete.yaml` and
+`03-permission-denied-no-crash.yaml` ("Meu perfil" with the location denied). Everything else (each
+AC-23 answer, the 30/50 caps, focus, roles and announcements, late answers, double taps, the
+banner's layout, the silent refresh's races) is Jest: `dev/tests/mobile/pages/MyProfile.test.js`,
+`pages/MainProfile.test.js`, `routes.test.js`, `ProfileContext.test.js`,
+`maestroFlowTexts.test.js`, `services/techChips.test.js`, `services/profile.test.js`,
+`services/devList.test.js`. Delete, the banner and the map refresh are spec 14 delivery 2.
 
 ```gherkin
 Feature: Register and edit my profile from the app ("Meu perfil")
@@ -762,6 +765,7 @@ Feature: Register and edit my profile from the app ("Meu perfil")
   Scenario: Registering from the device location makes me appear in a search
     Given I have no profile
     And the app is signed in on the map
+    And the no-profile banner is shown
     When I open "Meu perfil"
     And I add the tech "ReactJS" with the "Adicionar" button
     And I tap the save button
@@ -770,11 +774,23 @@ Feature: Register and edit my profile from the app ("Meu perfil")
     And my profile is stored with the techs "ReactJS" at the device location
     When I go back to the map and search "ReactJS" in the nearby devs list
     Then my row appears in the list
+    And the no-profile banner is not shown
 
   @P1 @profile
   Scenario: Adding a chip with the return key and removing another updates my profile
     # Seeded "ReactJS, Go" plus another ReactJS developer: after "Rust" by the return key and
     # removing "ReactJS", a "ReactJS" search shows the other row but not mine; "Rust" shows mine.
+
+  @P1 @profile
+  Scenario: Deleting my profile with the confirmation removes my row and brings the banner back
+    # Seeded "ReactJS" plus another ReactJS developer, found in the list view; "Excluir meu perfil",
+    # the confirmation (profile still stored), "Confirmar exclusão": "Perfil excluído", "Salvar", no
+    # chips, nothing stored. Back on the list: the other row stays, mine is gone without a new
+    # search, the banner is back.
+
+  @P2 @profile
+  Scenario: Cancelling the delete confirmation keeps my profile
+    # "Cancelar": the confirmation closes, "Atualizar", chips "ReactJS", the profile still stored.
 
   @P2 @profile
   Scenario: Saving without techs sends nothing
@@ -804,6 +820,20 @@ Feature: Register and edit my profile from the app ("Meu perfil")
   Scenario: A fast double tap sends one request; every control is disabled while saving
   Scenario: Answers after leaving the screen or the session are ignored
   Scenario: After removing a chip, the screen reader focus goes to the next chip, the previous or the field
+  Scenario: Opening the delete confirmation is announced and moves the focus to "Cancelar"; closing it returns the focus to "Excluir meu perfil"
+  Scenario: Each delete failure (429, 503, no answer, timeout, 500, 400, another 404) closes the confirmation, keeps the profile and shows its message
+  Scenario: A delete answered 404 dev_not_found (gone already, or a lost answer retried) ends like a 204
+  Scenario: While deleting, every control is disabled, "Excluindo…" is shown, and a double tap sends one request
+  Scenario: After a delete the form reads the device position without a prompt; nothing is registered until "Salvar"
+  Scenario: A write answered after leaving the screen still updates the banner and the map (same session only)
+  Scenario: The banner shows only for 404 dev_not_found, never for an unknown state, only with the map, below the map and list
+  Scenario: "Agora não" hides the banner until the next launch or sign-in
+  Scenario: After a save, my entry shows my values and the last successful search is re-run silently (same centre and techs)
+  Scenario: No search yet (or only failed ones): a save runs no search
+  Scenario: A failed refresh keeps the results and shows no error; a 401 on it ends the session
+  Scenario: Live pushes during the refresh are kept; a newer search or save wins over an older refresh; I never appear twice
+  Scenario: A delete removes my marker and row at once, also while a refresh is in flight
+  Scenario: The text selectors of Maestro flows 03, 09 and 10 match on iOS as on Android
 ```
 
 ## Feature: The first MongoDB connection at startup is retried (Backend) — covers NFR-8, F-5
