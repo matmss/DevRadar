@@ -9,6 +9,11 @@
 //   to the subscription that search then replaces, so nothing removes it until the next search.
 //   Main protects a silent refresh in flight (its `refreshing` changes are re-applied) but not a
 //   user search in flight.
+// QA-MP2-5 (fix round, 2e18e87): the same race with a save that makes me stop matching the search.
+//   Main applies my saved dev to the late answer (replaceDev), so I stay on the map and the list
+//   with values that no longer match it, and the silent refresh that would drop me was applied
+//   before (then overwritten) or dropped as older than that search. AC-28: "disappear if I no
+//   longer do".
 import React from 'react';
 import { StyleSheet } from 'react-native';
 import TestRenderer, { act } from 'react-test-renderer';
@@ -241,6 +246,29 @@ describe('spec 14 PR 2 review: my delete and a search in flight', () => {
     expect(view.rows()).toEqual(['ana']);
 
     // The slow search answers with what the server read before the delete.
+    slow.resolve([200, { devs: [ANA, ME] }]);
+    await view.flush();
+    expect(view.rows()).toEqual(['ana']);
+    expect(view.markers()).toEqual(['ana']);
+  });
+  it('QA-MP2-5, AC-28: a search answered after a save that makes me stop matching it does not keep me on the map', async () => {
+    searchAnswer = () => [200, { devs: [ANA, ME] }];
+    const view = await mount();
+    await view.search('ReactJS');
+    await view.press('nearby-list-toggle');
+    expect(view.rows()).toEqual(expect.arrayContaining(['ana', 'me']));
+
+    // A new "ReactJS" search, slow to answer; the server reads it before my save.
+    const slow = deferred();
+    searchAnswer = () => slow.promise;
+    await view.search('ReactJS');
+
+    // Meanwhile "Meu perfil" saves me with "Go" only: I no longer match "ReactJS". The silent
+    // refresh (same centre and techs) answers with the server's state now: without me.
+    searchAnswer = () => [200, { devs: [ANA] }];
+    await view.report('reportProfileSaved', { ...ME, techs: ['Go'] });
+
+    // The slow search answers with what the server read before the save.
     slow.resolve([200, { devs: [ANA, ME] }]);
     await view.flush();
     expect(view.rows()).toEqual(['ana']);
