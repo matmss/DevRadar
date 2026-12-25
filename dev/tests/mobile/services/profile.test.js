@@ -1,5 +1,6 @@
-// src/services/profile.js: GET /devs/me, POST /devs and PUT /devs/me for "Meu perfil", and what
-// each answer means (spec dev/docs/14-mobile-profile-spec.md R1, R2, R8, R11, R14, AC-14, AC-23).
+// src/services/profile.js: GET /devs/me, POST /devs, PUT /devs/me and DELETE /devs/me for "Meu
+// perfil", and what each answer means (spec dev/docs/14-mobile-profile-spec.md R1, R2, R8, R11,
+// R14, AC-14, AC-21 to AC-23).
 // The real api instance (its interceptors run); only its HTTP adapter is replaced.
 jest.mock('../../../mobile/src/services/session', () => ({ getToken: jest.fn(() => 'token-1') }));
 
@@ -8,6 +9,7 @@ const {
   PROFILE_LOAD,
   PROFILE_MESSAGES,
   WRITE_FAILURE,
+  deleteOwnProfile,
   formatCoordinate,
   holdsSentValues,
   isDevNotFound,
@@ -167,6 +169,62 @@ describe('profile service', () => {
         message: 'Não foi possível falar com o servidor, verifique sua conexão e tente novamente.',
       });
       expect(writeFailure(err, 'update').message).toBe(PROFILE_MESSAGES.unreachable);
+    });
+  });
+
+  describe('writeFailure: the AC-23 table for delete (AC-21, AC-22)', () => {
+    const DELETE_FAILED = 'Não foi possível excluir o perfil, tente novamente.';
+
+    it.each([
+      [401, { code: 'token_invalid' }, { kind: WRITE_FAILURE.AUTH, message: null }],
+      // Already gone is what the delete asked for: shown as AC-21, with no message of its own.
+      [404, { code: 'dev_not_found', error: 'Developer not found' }, { kind: WRITE_FAILURE.GONE, message: null }],
+      [404, { code: 'not_found' }, { kind: WRITE_FAILURE.MESSAGE, message: DELETE_FAILED }],
+      [429, { code: 'rate_limited' }, { kind: WRITE_FAILURE.MESSAGE, message: 'Muitas alterações em pouco tempo, tente novamente em alguns minutos.' }],
+      [503, { code: 'profile_busy' }, { kind: WRITE_FAILURE.MESSAGE, message: 'Perfil ocupado, tente novamente.' }],
+      [503, { code: 'not_ready' }, { kind: WRITE_FAILURE.MESSAGE, message: DELETE_FAILED }],
+      [500, { error: 'Internal Server Error', code: 'internal_error' }, { kind: WRITE_FAILURE.MESSAGE, message: DELETE_FAILED }],
+      // A delete sends no data: a 400 is "anything else", never "revise as techs".
+      [400, { error: 'Invalid request' }, { kind: WRITE_FAILURE.MESSAGE, message: DELETE_FAILED }],
+      // The conflict is a create-only answer.
+      [409, { code: 'github_username_conflict' }, { kind: WRITE_FAILURE.MESSAGE, message: DELETE_FAILED }],
+    ])('delete answered %i %j', (status, body, expected) => {
+      expect(writeFailure(httpError(status, body), 'delete')).toEqual(expected);
+    });
+
+    it.each([
+      ['no response', networkError()],
+      ['a timeout', timeoutError()],
+    ])('%s: the no-response message', (_, err) => {
+      expect(writeFailure(err, 'delete')).toEqual({ kind: WRITE_FAILURE.MESSAGE, message: PROFILE_MESSAGES.unreachable });
+    });
+  });
+
+  describe('deleteOwnProfile', () => {
+    it('sends DELETE /devs/me with the session token and no body', async () => {
+      answer = () => [204, ''];
+      await expect(deleteOwnProfile()).resolves.toBeUndefined();
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({ method: 'delete', url: '/devs/me' });
+      expect(requests[0].headers.Authorization).toBe('Bearer token-1');
+      expect(requests[0].data).toBeUndefined();
+    });
+
+    it.each([
+      ['a 200 page (a proxy or captive portal)', () => [200, '<html>Wi-Fi</html>']],
+      ['an empty 200', () => [200, '']],
+      ['a 202', () => [202, {}]],
+    ])('QA-MP2-1: only 204 is a delete: %s is the AC-22 error', async (_, reply) => {
+      answer = reply;
+      const err = await deleteOwnProfile().catch((e) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect(writeFailure(err, 'delete')).toEqual({ kind: WRITE_FAILURE.MESSAGE, message: 'Não foi possível excluir o perfil, tente novamente.' });
+    });
+
+    it('rejects with the answer on a failure', async () => {
+      answer = () => [404, { code: 'dev_not_found' }];
+      const err = await deleteOwnProfile().catch((e) => e);
+      expect(isDevNotFound(err)).toBe(true);
     });
   });
 

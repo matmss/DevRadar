@@ -24,9 +24,10 @@ const INPUT_FOCUS = 'input';
  *   onChangeText: (text: string) => void,
  *   onAdd: () => void,
  *   onRemove: (index: number) => void,
- * }} props
+ *   fieldRef?: { current: any },
+ * }} props - `fieldRef` also gets the tech field's host view (the parent's focus requests)
  */
-function TechChips({ chips, text, error, disabled, onChangeText, onAdd, onRemove }) {
+function TechChips({ chips, text, error, disabled, onChangeText, onAdd, onRemove, fieldRef }) {
   const inputRef = useRef(null);
   const removeRefs = useRef(new Map());
   // Where the screen-reader focus goes once a removal has re-rendered the chips (AC-40).
@@ -55,7 +56,10 @@ function TechChips({ chips, text, error, disabled, onChangeText, onAdd, onRemove
       <Text style={styles.label} {...HIDDEN_FROM_SCREEN_READERS}>{TECH_MESSAGES.label}</Text>
       <View style={styles.inputRow}>
         <TextInput
-          ref={inputRef}
+          ref={(node) => {
+            inputRef.current = node;
+            if (fieldRef) fieldRef.current = node;
+          }}
           testID="profile-tech-input"
           style={[styles.input, disabled && styles.inputDisabled]}
           accessibilityLabel={TECH_MESSAGES.label}

@@ -1,6 +1,9 @@
 // The map's list of devs, updated by live pushes (services/socket.js) without a new search:
 //   new-dev, dev-updated  -> upsertDev: replace the dev's entry in place, or add it
 //   dev-deleted           -> removeDev
+// and by the user's own profile changes in "Meu perfil" (spec dev/docs/14-mobile-profile-spec.md
+// AC-28, AC-30): a save replaces my entry only if it is there (replaceDev; whether I match the
+// search is the refreshed search's answer), a delete removes it (removeDev).
 // The backend only pushes to subscribers the dev matches (position and techs; for dev-updated,
 // the NEW ones, auth spec Q4), so a pushed dev that is not on the map yet now belongs there.
 // A dev is the same entry if it has the same _id; otherwise, if both carry a GitHub account id
@@ -77,6 +80,18 @@ function upsertDev(devs, dev) {
 }
 
 /**
+ * The list with `dev` in place of its current entry, only if it has one: unlike upsertDev it never
+ * adds. Duplicates of the dev are dropped.
+ * @param {object[]} devs
+ * @param {object} dev
+ * @returns {object[]} a new array, or `devs` itself if `dev` is not on it or not renderable
+ */
+function replaceDev(devs, dev) {
+  if (!isRenderableDev(dev) || !devs.some((item) => isSameDev(item, dev))) return devs;
+  return upsertDev(devs, dev);
+}
+
+/**
  * The list without the dev (matched like isSameDev: _id, then github_id, then github_username).
  * @param {object[]} devs
  * @param {{ _id?: unknown, github_id?: unknown, github_username?: unknown } | null | undefined} dev
@@ -88,4 +103,4 @@ function removeDev(devs, dev) {
   return next.length === devs.length ? devs : next;
 }
 
-export { isSameDev, isRenderableDev, upsertDev, removeDev };
+export { isSameDev, isRenderableDev, upsertDev, replaceDev, removeDev };

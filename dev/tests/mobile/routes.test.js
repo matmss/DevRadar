@@ -1,6 +1,8 @@
 // src/routes.js: the "Meu perfil" entry in the map's header (spec dev/docs/14-mobile-profile-spec.md
-// AC-1). The real navigator, SessionProvider, Main and MyProfile; mocked at their boundaries
-// (secure store, HTTP adapter, socket.io-client, location, maps).
+// AC-1), and the banner, the screen and the map agreeing on my profile after every create and
+// delete (delivery 2: AC-2, AC-7, AC-21, AC-28, AC-30, section 10). The real navigator,
+// SessionProvider, ProfileProvider, Main and MyProfile; mocked at their boundaries (secure store,
+// HTTP adapter, socket.io-client, location, maps).
 import React from 'react';
 import { StyleSheet } from 'react-native';
 import TestRenderer, { act } from 'react-test-renderer';
@@ -309,5 +311,168 @@ describe('routes: "Meu perfil" in the map header (spec 14 AC-1)', () => {
     expect(SecureStore.__store.has(TOKEN_KEY)).toBe(false);
     expect(byTestId('my-profile-screen')).toHaveLength(0);
     expect(byTestId('profile-tech-chip-0')).toHaveLength(0);
+  });
+});
+
+describe('routes: the banner, "Meu perfil" and the map agree on my profile (spec 14 delivery 2)', () => {
+  let warn;
+  // My profile as the fake backend stores it (null: none), and the devs /search finds besides me.
+  let stored;
+  const OTHER = {
+    _id: 'other',
+    github_id: 42,
+    github_username: 'ana',
+    name: 'Ana',
+    techs: ['ReactJS'],
+    location: { type: 'Point', coordinates: [-46.634, -23.551] },
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    SecureStore.__store.clear();
+    SecureStore.__store.set(TOKEN_KEY, 'stored-token');
+    lifecycle.mounts = 0;
+    lifecycle.unmounts = 0;
+    Location.requestForegroundPermissionsAsync.mockResolvedValue({ granted: true, canAskAgain: true });
+    Location.getForegroundPermissionsAsync.mockResolvedValue({ granted: true, canAskAgain: true });
+    Location.getCurrentPositionAsync.mockResolvedValue(POSITION);
+    requests = [];
+    stored = null;
+    api.defaults.adapter = async (config) => {
+      const key = `${config.method.toUpperCase()} ${config.url}`;
+      requests.push(key);
+      const answer = (status, data) => ({ status, statusText: String(status), headers: {}, config, data });
+      const fail = (status, data) => {
+        throw Object.assign(new Error(`Request failed with status code ${status}`), { config, response: answer(status, data) });
+      };
+      const body = config.data ? JSON.parse(config.data) : null;
+      const fromBody = () => ({
+        _id: 'me',
+        github_id: USER.github_id,
+        github_username: USER.github_username,
+        name: USER.name,
+        techs: body.techs.split(',').map((tech) => tech.trim()),
+        location: { type: 'Point', coordinates: [body.longitude, body.latitude] },
+      });
+      switch (key) {
+        case 'GET /auth/me': return answer(200, USER);
+        case 'GET /devs/me': return stored ? answer(200, stored) : fail(404, { code: 'dev_not_found' });
+        case 'POST /devs': stored = stored || fromBody(); return answer(200, stored);
+        case 'PUT /devs/me': if (!stored) fail(404, { code: 'dev_not_found' }); stored = fromBody(); return answer(200, stored);
+        case 'DELETE /devs/me': if (!stored) fail(404, { code: 'dev_not_found' }); stored = null; return answer(204, '');
+        case 'GET /search': {
+          const techs = String(config.params.techs).split(',');
+          const devs = [OTHER, stored].filter((dev) => dev && dev.techs.some((tech) => techs.includes(tech)));
+          return answer(200, { devs });
+        }
+        default: throw Object.assign(new Error(`unexpected ${key}`), { config });
+      }
+    };
+  });
+  afterEach(async () => {
+    if (renderer) await act(async () => renderer.unmount());
+    renderer = null;
+    warn.mockRestore();
+  });
+
+  async function launch() {
+    await act(async () => {
+      renderer = TestRenderer.create(<SessionProvider><Routes /></SessionProvider>);
+    });
+    await flush();
+    await flush();
+  }
+  async function back() {
+    const navigation = renderer.root.findAll((node) => node.props.navigation && node.props.route && node.props.route.name === 'MyProfile')[0].props.navigation;
+    await act(async () => { navigation.goBack(); });
+    await flush();
+  }
+  async function typeIn(testID, text) {
+    const [input] = renderer.root.findAll((node) => node.props.testID === testID && typeof node.props.onChangeText === 'function');
+    await act(async () => { input.props.onChangeText(text); });
+  }
+  const rows = () => renderer.root
+    .findAll((node) => typeof node.type === 'string' && /^nearby-item-[^-]+$/.test(String(node.props.testID)))
+    .map((node) => node.props.testID.slice('nearby-item-'.length));
+  const notice = () => {
+    const [node] = byTestId('profile-notice');
+    return node && node.props.children;
+  };
+
+  it('AC-2, AC-7: no profile: the banner\'s "Criar perfil" opens "Meu perfil"; after "Salvar" the banner is gone', async () => {
+    await launch();
+    expect(byTestId('map-view')).toHaveLength(1);
+    expect(byTestId('profile-banner')).toHaveLength(1);
+    expect(requests.filter((request) => request === 'GET /devs/me')).toHaveLength(1);
+
+    await press('profile-banner-create');
+    expect(screenOnTop('my-profile-screen')).toBe(true);
+    await typeIn('profile-tech-input', 'ReactJS');
+    await press('profile-tech-add');
+    await press('profile-save');
+    expect(notice()).toBe('Perfil criado');
+    // The banner is gone already, under "Meu perfil".
+    expect(byTestId('profile-banner')).toHaveLength(0);
+    // No search yet: none runs (AC-29).
+    expect(requests).not.toContain('GET /search');
+
+    await back();
+    expect(byTestId('profile-banner')).toHaveLength(0);
+    expect(lifecycle).toEqual({ mounts: 1, unmounts: 0 });
+  });
+
+  it('AC-28, AC-21, AC-30: after a search, an update refreshes it silently; a delete removes my row and brings the banner back', async () => {
+    stored = {
+      _id: 'me',
+      github_id: USER.github_id,
+      github_username: USER.github_username,
+      techs: ['Go'],
+      location: { type: 'Point', coordinates: [-46.6333, -23.5505] },
+    };
+    await launch();
+    expect(byTestId('profile-banner')).toHaveLength(0);
+    await typeIn('search-input', 'ReactJS');
+    await press('search-button');
+    await press('nearby-list-toggle');
+    expect(rows()).toEqual(['other']);
+    const connects = fakeSocket.connect.mock.calls.length;
+
+    // Update: now I match "ReactJS", and appear without a new tap on search.
+    await press('my-profile-button');
+    await typeIn('profile-tech-input', 'ReactJS');
+    await press('profile-tech-add');
+    await press('profile-save');
+    expect(notice()).toBe('Perfil atualizado');
+    expect(requests.filter((request) => request === 'GET /search')).toHaveLength(2);
+    expect(rows().sort()).toEqual(['me', 'other']);
+    expect(fakeSocket.connect).toHaveBeenCalledTimes(connects);
+
+    // Delete, confirmed: my row is gone at once (no live event in this test) and the banner returns.
+    await press('profile-delete');
+    await press('profile-delete-confirm');
+    expect(notice()).toBe('Perfil excluído');
+    expect(rows()).toEqual(['other']);
+    expect(byTestId('profile-banner')).toHaveLength(1);
+    expect(requests.filter((request) => request === 'GET /search')).toHaveLength(2);
+    await back();
+    expect(rows()).toEqual(['other']);
+    expect(byTestId('profile-banner')).toHaveLength(1);
+    expect(byTestId('search-input')).toHaveLength(1);
+  });
+
+  it('"Agora não" hides the banner; a sign-out and a new session start over (section 10)', async () => {
+    await launch();
+    await press('profile-banner-dismiss');
+    expect(byTestId('profile-banner')).toHaveLength(0);
+    await press('sign-out-button');
+    expect(byTestId('sign-in-screen')).toHaveLength(1);
+    expect(byTestId('profile-banner')).toHaveLength(0);
+    // The next launch with a stored session (a new process: a new SessionProvider) shows it again.
+    await act(async () => renderer.unmount());
+    renderer = null;
+    SecureStore.__store.set(TOKEN_KEY, 'stored-token');
+    await launch();
+    expect(byTestId('profile-banner')).toHaveLength(1);
   });
 });

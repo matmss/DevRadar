@@ -1,5 +1,6 @@
 // src/pages/MyProfile.js + src/components/TechChips.js: "Meu perfil" (spec
-// dev/docs/14-mobile-profile-spec.md, delivery 1: entry, chips, create and edit). The real api
+// dev/docs/14-mobile-profile-spec.md: entry, chips, create and edit (delivery 1), delete and what
+// the map learns of each change (delivery 2)). The real api
 // service (its interceptors run) with a fake HTTP adapter, the real ProfileProvider; expo-location,
 // the session token and useSession are mocked. routes.test.js covers the header entry and the real
 // session (401, "Sair").
@@ -24,7 +25,9 @@ const Location = require('expo-location');
 const { AccessibilityInfo, AppState, KeyboardAvoidingView, Linking, Platform } = require('react-native');
 const { getToken } = require('../../../mobile/src/services/session');
 const { default: api, setUnauthorizedHandler } = require('../../../mobile/src/services/api');
-const { ProfileProvider, useProfileState, useReportMapRegion, OWN_PROFILE } = require('../../../mobile/src/ProfileContext');
+const {
+  ProfileProvider, useMapProfile, useProfileState, useReportMapRegion, OWN_PROFILE, PROFILE_CHANGE,
+} = require('../../../mobile/src/ProfileContext');
 const { default: MyProfile } = require('../../../mobile/src/pages/MyProfile');
 const { HeaderHeightContext } = require('@react-navigation/elements');
 const { LOCATION_TIMEOUT_MS, LOCATION_ACCURACY } = require('../../../mobile/src/services/location');
@@ -109,8 +112,11 @@ function RegionProbe({ initial }) {
   return null;
 }
 let profileState;
+// What the map screen reads: the banner and the last change.
+let mapState;
 function StateProbe() {
   profileState = useProfileState().ownProfile;
+  mapState = useMapProfile();
   return null;
 }
 
@@ -237,6 +243,7 @@ describe('MyProfile', () => {
       'GET /devs/me': () => NO_PROFILE,
       'POST /devs': (body) => [200, storedFrom(body)],
       'PUT /devs/me': (body) => [200, storedFrom(body)],
+      'DELETE /devs/me': () => [204, ''],
     };
     installBackend();
   });
@@ -266,8 +273,9 @@ describe('MyProfile', () => {
       expect(loading.props.accessibilityState).toEqual({ busy: true });
       expect(view.has('profile-tech-input')).toBe(false);
       expect(view.has('profile-save')).toBe(false);
-      expect(requests.map((r) => r.key)).toEqual(['GET /devs/me']);
-      expect(requests[0].authorization).toBe('Bearer token-1');
+      // The screen's own read, and the ProfileProvider's once per session (for the map's banner).
+      expect(requests.map((r) => r.key)).toEqual(['GET /devs/me', 'GET /devs/me']);
+      expect(requests.every((r) => r.authorization === 'Bearer token-1')).toBe(true);
       pending.resolve(NO_PROFILE);
       await view.flush();
       expect(view.has('profile-loading')).toBe(false);
@@ -306,7 +314,8 @@ describe('MyProfile', () => {
       backend['GET /devs/me'] = () => NO_PROFILE;
       await view.press('profile-load-retry');
       expect(view.saveLabel()).toBe('Salvar');
-      expect(requests.filter((r) => r.key === 'GET /devs/me')).toHaveLength(2);
+      // The ProfileProvider's read, the screen's, and the retry.
+      expect(requests.filter((r) => r.key === 'GET /devs/me')).toHaveLength(3);
     });
 
     it('a 401 goes to the session handler and shows no profile error', async () => {
@@ -1229,6 +1238,562 @@ describe('MyProfile', () => {
       read.resolve(POSITION);
       await act(async () => { await settle(); });
       expect(announcedTexts()).not.toContain('Sua posição atual: -23.5505, -46.6333');
+    });
+  });
+
+  describe('delete (US-3)', () => {
+    const focused = () => AccessibilityInfo.sendAccessibilityEvent.mock.calls.map(([node, event]) => [
+      node.testID || (node.props && node.props.testID), event,
+    ]);
+    const deletes = () => requests.filter((request) => request.key === 'DELETE /devs/me');
+
+    async function editForm(options) {
+      backend['GET /devs/me'] = () => [200, SAVED];
+      return mount(options);
+    }
+    async function openConfirmation(view) {
+      await view.press('profile-delete');
+      expect(view.has('profile-delete-confirmation')).toBe(true);
+    }
+
+    it('AC-15: edit mode offers "Excluir meu perfil" after the save button; registration does not', async () => {
+      const view = await editForm();
+      const button = view.pressable('profile-delete');
+      expect(button.props).toMatchObject({ accessibilityRole: 'button', accessibilityLabel: 'Excluir meu perfil' });
+      expect(button.props.accessibilityState).toEqual({ disabled: false, busy: false });
+      expect(button.findAllByProps({ children: 'Excluir meu perfil' }).length).toBeGreaterThan(0);
+      const order = view.renderer.root
+        .findAll((node) => typeof node.type === 'string' && typeof node.props.testID === 'string')
+        .map((node) => node.props.testID);
+      expect(order.indexOf('profile-save')).toBeLessThan(order.indexOf('profile-delete'));
+      expect(view.has('profile-delete-confirmation')).toBe(false);
+
+      backend['GET /devs/me'] = () => NO_PROFILE;
+      const create = await mount();
+      expect(create.has('profile-delete')).toBe(false);
+    });
+
+    it('AC-19, AC-34: the in-screen confirmation, announced once, focus on "Cancelar"; nothing is sent', async () => {
+      const view = await editForm();
+      AccessibilityInfo.announceForAccessibilityWithOptions.mockClear();
+      await openConfirmation(view);
+      const [confirmation] = view.byTestId('profile-delete-confirmation');
+      expect(confirmation.findAllByProps({ children: 'Excluir seu perfil do DevRadar? Ele deixa de aparecer para outros devs.' }).length)
+        .toBeGreaterThan(0);
+      expect(view.pressable('profile-delete-confirm').props).toMatchObject({ accessibilityRole: 'button', accessibilityLabel: 'Confirmar exclusão' });
+      expect(view.pressable('profile-delete-cancel').props).toMatchObject({ accessibilityRole: 'button', accessibilityLabel: 'Cancelar' });
+      // The confirmation takes the button's place.
+      expect(view.has('profile-delete')).toBe(false);
+      expect(announced()).toEqual([['Excluir seu perfil do DevRadar? Ele deixa de aparecer para outros devs.', { queue: true }]]);
+      expect(focused()).toEqual([['profile-delete-cancel', 'focus']]);
+      expect(writes()).toEqual([]);
+    });
+
+    it('AC-20: "Cancelar" closes it; nothing is sent or changed, and the focus goes back to "Excluir meu perfil"', async () => {
+      const view = await editForm();
+      await view.add('Rust');
+      await openConfirmation(view);
+      AccessibilityInfo.sendAccessibilityEvent.mockClear();
+      await view.press('profile-delete-cancel');
+      expect(view.has('profile-delete-confirmation')).toBe(false);
+      expect(view.has('profile-delete')).toBe(true);
+      expect(focused()).toEqual([['profile-delete', 'focus']]);
+      expect(writes()).toEqual([]);
+      expect(view.chips()).toEqual(['ReactJS', 'Node.js', 'Go', 'Rust']);
+      expect(view.saveLabel()).toBe('Atualizar');
+      expect(profileState.status).toBe(OWN_PROFILE.REGISTERED);
+      expect(mapState.profileChange).toBeNull();
+    });
+
+    it.each([
+      ['204', () => [204, '']],
+      ['404 dev_not_found (already gone)', () => NO_PROFILE],
+    ])('AC-21: confirmed and answered %s: registration mode, nothing filled in, "Perfil excluído"; the map and banner learn it', async (_, answer) => {
+      const pending = deferred();
+      backend['DELETE /devs/me'] = () => pending.promise;
+      const view = await editForm({ region: REGION });
+      await view.add('Rust');
+      await view.type('Elm');
+      await openConfirmation(view);
+      AccessibilityInfo.announceForAccessibilityWithOptions.mockClear();
+      await view.press('profile-delete-confirm');
+
+      // In flight: "Excluindo…", busy.
+      expect(deletes()).toHaveLength(1);
+      expect(deletes()[0].authorization).toBe('Bearer token-1');
+      expect(deletes()[0].body).toBeUndefined();
+      const confirm = view.pressable('profile-delete-confirm');
+      expect(confirm.props.accessibilityLabel).toBe('Excluindo…');
+      expect(confirm.props.accessibilityState).toEqual({ disabled: true, busy: true });
+      expect(confirm.findAllByProps({ children: 'Excluindo…' }).length).toBeGreaterThan(0);
+
+      pending.resolve(answer());
+      await view.flush();
+      expect(view.saveLabel()).toBe('Salvar');
+      expect(view.chips()).toEqual([]);
+      expect(view.input().props.value).toBe('');
+      expect(view.text('profile-tech-count')).toBe('0 de 30 techs');
+      expect(view.text('profile-notice')).toBe('Perfil excluído');
+      expect(view.has('profile-error')).toBe(false);
+      expect(view.has('profile-delete')).toBe(false);
+      expect(view.has('profile-delete-confirmation')).toBe(false);
+      expect(announcedTexts()).toContain('Perfil excluído');
+      expect(announcedTexts().filter((text) => text === 'Perfil excluído')).toHaveLength(1);
+      // "Excluir meu perfil" is gone: the screen reader goes on at the tech field.
+      expect(focused()).toContainEqual(['profile-tech-input', 'focus']);
+      // The banner comes back, and the map removes my entry (by the deleted profile's ids).
+      expect(profileState.status).toBe(OWN_PROFILE.NONE);
+      expect(mapState.bannerVisible).toBe(true);
+      expect(mapState.profileChange).toEqual({ kind: PROFILE_CHANGE.DELETED, dev: SAVED });
+      // A new registration starts from the device position, without a prompt (R10).
+      expect(Location.requestForegroundPermissionsAsync).not.toHaveBeenCalled();
+      expect(Location.getForegroundPermissionsAsync).toHaveBeenCalledTimes(1);
+      expect(view.text('profile-location-value')).toBe('Sua posição atual: -23.5505, -46.6333');
+      // Nothing is registered again without a new "Salvar".
+      expect(writes().map((w) => w.key)).toEqual(['DELETE /devs/me']);
+      await view.press('profile-save');
+      expect(writes().map((w) => w.key)).toEqual(['DELETE /devs/me']);
+      expect(view.text('profile-techs-error')).toBe('Informe pelo menos uma tech.');
+    });
+
+    it('AC-21: after the delete, a new registration works', async () => {
+      const view = await editForm();
+      await openConfirmation(view);
+      await view.press('profile-delete-confirm');
+      await view.add('Elixir');
+      await view.press('profile-save');
+      expect(writes().map((w) => w.key)).toEqual(['DELETE /devs/me', 'POST /devs']);
+      expect(writes()[1].body).toEqual({ techs: 'Elixir', latitude: -23.5505, longitude: -46.6333 });
+      expect(view.text('profile-notice')).toBe('Perfil criado');
+      expect(view.has('profile-delete')).toBe(true);
+    });
+
+    it('AC-21: the device read after the delete only reads the permission: denied shows its message, never a prompt', async () => {
+      Location.getForegroundPermissionsAsync.mockResolvedValue(DENIED);
+      const view = await editForm();
+      await openConfirmation(view);
+      await view.press('profile-delete-confirm');
+      expect(view.saveLabel()).toBe('Salvar');
+      expect(Location.requestForegroundPermissionsAsync).not.toHaveBeenCalled();
+      expect(view.has('profile-location-value')).toBe(false);
+      expect(view.text('profile-location-error')).toBe('Permita o acesso à localização para usar sua posição atual.');
+    });
+
+    it.each([
+      ['429 rate_limited', () => [429, { error: 'Too many requests', code: 'rate_limited', details: [] }],
+        'Muitas alterações em pouco tempo, tente novamente em alguns minutos.'],
+      ['503 profile_busy', () => [503, { error: 'Profile busy', code: 'profile_busy', details: [] }], 'Perfil ocupado, tente novamente.'],
+      ['no response', () => [0], 'Não foi possível falar com o servidor, verifique sua conexão e tente novamente.'],
+      ['a timeout', () => ['timeout'], 'Não foi possível falar com o servidor, verifique sua conexão e tente novamente.'],
+      ['500', () => [500, { error: 'Internal Server Error', code: 'internal_error', details: [] }],
+        'Não foi possível excluir o perfil, tente novamente.'],
+      ['400', () => [400, { error: 'Invalid request', details: [] }], 'Não foi possível excluir o perfil, tente novamente.'],
+      ['an unexpected 404', () => [404, { error: 'Not Found', code: 'not_found' }], 'Não foi possível excluir o perfil, tente novamente.'],
+    ])('AC-22, AC-23: answered %s: the confirmation closes, my profile stays, the message; no retry by itself', async (_, answer, message) => {
+      backend['DELETE /devs/me'] = answer;
+      const view = await editForm({ region: REGION });
+      await view.add('Rust');
+      await view.press('profile-location-map');
+      await openConfirmation(view);
+      AccessibilityInfo.announceForAccessibilityWithOptions.mockClear();
+      AccessibilityInfo.sendAccessibilityEvent.mockClear();
+      await view.press('profile-delete-confirm');
+
+      expect(view.has('profile-delete-confirmation')).toBe(false);
+      expect(view.text('profile-error')).toBe(message);
+      expect(announcedTexts()).toEqual([message]);
+      expect(focused()).toEqual([['profile-delete', 'focus']]);
+      expect(JSON.stringify(view.renderer.toJSON())).not.toMatch(/Invalid request|Internal Server Error|Too many|Profile busy|Not Found/);
+      // My profile and my unsaved input are still shown, and the controls are back.
+      expect(view.saveLabel()).toBe('Atualizar');
+      expect(view.chips()).toEqual(['ReactJS', 'Node.js', 'Go', 'Rust']);
+      expect(view.text('profile-location-value')).toBe('Centro do mapa: -23.56, -46.64');
+      expect(view.pressable('profile-delete').props.disabled).toBe(false);
+      expect(view.pressable('profile-save').props.disabled).toBe(false);
+      expect(view.has('profile-notice')).toBe(false);
+      expect(profileState.status).toBe(OWN_PROFILE.REGISTERED);
+      expect(mapState.profileChange).toBeNull();
+      expect(mockSession.signOut).not.toHaveBeenCalled();
+      expect(unauthorized).not.toHaveBeenCalled();
+      const wait = message === 'Perfil ocupado, tente novamente.' ? 1200 : 50;
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, wait)); });
+      expect(deletes()).toHaveLength(1);
+    });
+
+    it('503 profile_busy: a manual retry is available at once and can succeed', async () => {
+      let busy = true;
+      backend['DELETE /devs/me'] = () => (busy ? [503, { code: 'profile_busy' }] : [204, '']);
+      const view = await editForm();
+      await openConfirmation(view);
+      await view.press('profile-delete-confirm');
+      expect(view.text('profile-error')).toBe('Perfil ocupado, tente novamente.');
+      busy = false;
+      await openConfirmation(view);
+      // Opening the confirmation again clears the old error.
+      expect(view.has('profile-error')).toBe(false);
+      await view.press('profile-delete-confirm');
+      expect(view.text('profile-notice')).toBe('Perfil excluído');
+      expect(deletes()).toHaveLength(2);
+    });
+
+    it('401: the session handler ends the session; no profile error is shown', async () => {
+      backend['DELETE /devs/me'] = () => [401, { code: 'token_expired' }];
+      const view = await editForm();
+      await openConfirmation(view);
+      AccessibilityInfo.announceForAccessibilityWithOptions.mockClear();
+      await view.press('profile-delete-confirm');
+      expect(unauthorized).toHaveBeenCalledWith('token_expired', 'token-1');
+      expect(view.has('profile-error')).toBe(false);
+      expect(announcedTexts()).toEqual([]);
+      expect(profileState.status).toBe(OWN_PROFILE.REGISTERED);
+    });
+
+    it('AC-24: offline, then the same taps work once back online', async () => {
+      let online = false;
+      backend['DELETE /devs/me'] = () => (online ? [204, ''] : [0]);
+      const view = await editForm();
+      await openConfirmation(view);
+      await view.press('profile-delete-confirm');
+      expect(view.text('profile-error')).toBe('Não foi possível falar com o servidor, verifique sua conexão e tente novamente.');
+      expect(mapState.profileChange).toBeNull();
+      online = true;
+      await openConfirmation(view);
+      await view.press('profile-delete-confirm');
+      expect(view.text('profile-notice')).toBe('Perfil excluído');
+    });
+
+    it('AC-25: a delete whose answer was lost: the retry is answered 404 dev_not_found and ends as AC-21', async () => {
+      let lost = true;
+      backend['DELETE /devs/me'] = () => (lost ? ['timeout'] : NO_PROFILE);
+      const view = await editForm();
+      await openConfirmation(view);
+      await view.press('profile-delete-confirm');
+      lost = false;
+      await openConfirmation(view);
+      await view.press('profile-delete-confirm');
+      expect(view.saveLabel()).toBe('Salvar');
+      expect(view.text('profile-notice')).toBe('Perfil excluído');
+      expect(profileState.status).toBe(OWN_PROFILE.NONE);
+    });
+
+    it('AC-26, R12: while deleting, every control is disabled and a fast double tap sends one request', async () => {
+      const pending = deferred();
+      backend['DELETE /devs/me'] = () => pending.promise;
+      Location.requestForegroundPermissionsAsync.mockResolvedValue(DENIED);
+      const view = await editForm({ region: REGION });
+      await view.press('profile-location-device');
+      await openConfirmation(view);
+      await act(async () => {
+        view.pressable('profile-delete-confirm').props.onPress();
+        view.pressable('profile-delete-confirm').props.onPress();
+      });
+      expect(deletes()).toHaveLength(1);
+
+      ['profile-delete-confirm', 'profile-delete-cancel', 'profile-save', 'profile-tech-add', 'profile-tech-remove-0',
+        'profile-location-device', 'profile-location-map', 'profile-location-retry'].forEach((testID) => {
+        const control = view.pressable(testID);
+        expect([testID, control.props.disabled]).toEqual([testID, true]);
+        expect(control.props.accessibilityState).toMatchObject({ disabled: true });
+      });
+      expect(view.input().props.editable).toBe(false);
+
+      // Taps that land anyway change nothing and send nothing.
+      await view.type('Elm');
+      await view.pressNow('profile-tech-add');
+      await view.pressNow('profile-tech-remove-0');
+      await view.pressNow('profile-save');
+      await view.pressNow('profile-delete-cancel');
+      await view.pressNow('profile-location-map');
+      expect(view.chips()).toEqual(['ReactJS', 'Node.js', 'Go']);
+      expect(view.has('profile-delete-confirmation')).toBe(true);
+      expect(writes().map((w) => w.key)).toEqual(['DELETE /devs/me']);
+      await act(async () => { appStateListeners.forEach((fn) => fn('active')); });
+      expect(Location.getForegroundPermissionsAsync).not.toHaveBeenCalled();
+
+      pending.resolve([204, '']);
+      await view.flush();
+      expect(writes().map((w) => w.key)).toEqual(['DELETE /devs/me']);
+      expect(view.pressable('profile-save').props.disabled).toBe(false);
+    });
+
+    it('a device read in flight when the delete is confirmed is dropped', async () => {
+      const read = deferred();
+      const view = await editForm();
+      Location.getCurrentPositionAsync.mockReturnValue(read.promise);
+      await view.press('profile-location-device');
+      expect(view.has('profile-location-loading')).toBe(true);
+      Location.getForegroundPermissionsAsync.mockResolvedValue(DENIED);
+      await openConfirmation(view);
+      backend['DELETE /devs/me'] = () => [500, {}];
+      await view.press('profile-delete-confirm');
+      read.resolve({ coords: { latitude: 1, longitude: 2 } });
+      await view.flush();
+      expect(view.text('profile-location-value')).toBe('Localização salva: -23.6, -46.7');
+    });
+
+    it('AC-27: leaving while the delete is in flight: nothing crashes, the map and banner still learn it, reopening shows the server', async () => {
+      const pending = deferred();
+      backend['DELETE /devs/me'] = () => pending.promise;
+      const view = await editForm();
+      await openConfirmation(view);
+      await view.press('profile-delete-confirm');
+      await view.unmount();
+      pending.resolve([204, '']);
+      await act(async () => { await settle(); });
+      expect(announcedTexts()).not.toContain('Perfil excluído');
+
+      backend['GET /devs/me'] = () => NO_PROFILE;
+      const again = await mount();
+      expect(again.saveLabel()).toBe('Salvar');
+      expect(again.has('profile-delete')).toBe(false);
+    });
+
+    it('AC-27: the outcome of a delete answered after leaving reaches the context (same session)', async () => {
+      const pending = deferred();
+      backend['DELETE /devs/me'] = () => pending.promise;
+      backend['GET /devs/me'] = () => [200, SAVED];
+      let renderer;
+      let showScreen;
+      function Host() {
+        const [shown, setShown] = useState(true);
+        showScreen = setShown;
+        return shown ? <MyProfile /> : null;
+      }
+      await act(async () => {
+        renderer = TestRenderer.create(
+          <ProfileProvider session={USER}><StateProbe /><Host /></ProfileProvider>,
+          { createNodeMock: (element) => ({ testID: element.props.testID }) },
+        );
+      });
+      mounted.push(renderer);
+      await act(async () => { await settle(); });
+      await act(async () => { await settle(); });
+      const pressable = (testID) => {
+        const found = renderer.root.findAll((node) => node.props.testID === testID && typeof node.props.onPress === 'function');
+        return found[found.length - 1];
+      };
+      await act(async () => { pressable('profile-delete').props.onPress(); });
+      await act(async () => { pressable('profile-delete-confirm').props.onPress(); });
+      await act(async () => { showScreen(false); });
+      pending.resolve([204, '']);
+      await act(async () => { await settle(); });
+      expect(profileState.status).toBe(OWN_PROFILE.NONE);
+      expect(mapState.profileChange).toEqual({ kind: PROFILE_CHANGE.DELETED, dev: SAVED });
+    });
+
+    it('R13: a delete answered after a sign-out or a session change is ignored', async () => {
+      const pending = deferred();
+      backend['DELETE /devs/me'] = () => pending.promise;
+      const view = await editForm();
+      await openConfirmation(view);
+      await view.press('profile-delete-confirm');
+      getToken.mockReturnValue('token-2');
+      pending.resolve([204, '']);
+      await view.flush();
+      expect(view.has('profile-notice')).toBe(false);
+      expect(view.saveLabel()).toBe('Atualizar');
+      expect(profileState.status).toBe(OWN_PROFILE.REGISTERED);
+      expect(mapState.profileChange).toBeNull();
+      expect(view.pressable('profile-save').props.disabled).toBe(false);
+    });
+
+    it('QA-MP2-2, R12: "Meu perfil" opened while an earlier one\'s write runs shows no form and reads only after it', async () => {
+      const pending = deferred();
+      backend['GET /devs/me'] = () => [200, SAVED];
+      backend['DELETE /devs/me'] = () => pending.promise;
+      let renderer;
+      let setScreen;
+      function Host() {
+        const [screen, show] = useState(1);
+        setScreen = show;
+        return screen ? <MyProfile key={screen} /> : null;
+      }
+      await act(async () => {
+        renderer = TestRenderer.create(
+          <ProfileProvider session={USER}><StateProbe /><Host /></ProfileProvider>,
+          { createNodeMock: (element) => ({ testID: element.props.testID }) },
+        );
+      });
+      mounted.push(renderer);
+      await act(async () => { await settle(); });
+      await act(async () => { await settle(); });
+      const pressable = (testID) => {
+        const found = renderer.root.findAll((node) => node.props.testID === testID && typeof node.props.onPress === 'function');
+        return found[found.length - 1];
+      };
+      const has = (testID) => renderer.root.findAll((node) => node.props.testID === testID && typeof node.type === 'string').length > 0;
+      await act(async () => { pressable('profile-delete').props.onPress(); });
+      await act(async () => { pressable('profile-delete-confirm').props.onPress(); });
+      // Left, then opened again while the delete runs.
+      await act(async () => { setScreen(0); });
+      const reads = requests.filter((r) => r.key === 'GET /devs/me').length;
+      await act(async () => { setScreen(2); });
+      await act(async () => { await settle(); });
+      expect(has('profile-loading')).toBe(true);
+      expect(has('profile-save')).toBe(false);
+      expect(requests.filter((r) => r.key === 'GET /devs/me')).toHaveLength(reads);
+
+      backend['GET /devs/me'] = () => NO_PROFILE;
+      pending.resolve([204, '']);
+      await act(async () => { await settle(); });
+      await act(async () => { await settle(); });
+      expect(requests.filter((r) => r.key === 'GET /devs/me')).toHaveLength(reads + 1);
+      expect(pressable('profile-save').props.accessibilityLabel).toBe('Salvar');
+      expect(profileState.status).toBe(OWN_PROFILE.NONE);
+      expect(writes().map((w) => w.key)).toEqual(['DELETE /devs/me']);
+    });
+
+    it('QA-MP2-2: a write outcome reported while the screen\'s own read runs makes it read again', async () => {
+      const first = deferred();
+      let reads = 0;
+      backend['GET /devs/me'] = () => {
+        reads += 1;
+        return reads === 2 ? first.promise : [200, SAVED];
+      };
+      let reporter;
+      function Reporter() {
+        reporter = useProfileState();
+        return null;
+      }
+      let renderer;
+      await act(async () => {
+        renderer = TestRenderer.create(
+          <ProfileProvider session={USER}><StateProbe /><Reporter /><MyProfile /></ProfileProvider>,
+          { createNodeMock: (element) => ({ testID: element.props.testID }) },
+        );
+      });
+      mounted.push(renderer);
+      await act(async () => { await settle(); });
+      // The screen's read (the second GET) is in flight; a delete elsewhere is reported.
+      await act(async () => { reporter.reportProfileDeleted(SAVED); });
+      backend['GET /devs/me'] = () => NO_PROFILE;
+      first.resolve([200, SAVED]);
+      await act(async () => { await settle(); });
+      await act(async () => { await settle(); });
+      const found = renderer.root.findAll((node) => node.props.testID === 'profile-save' && typeof node.props.onPress === 'function');
+      expect(found[found.length - 1].props.accessibilityLabel).toBe('Salvar');
+      expect(profileState.status).toBe(OWN_PROFILE.NONE);
+    });
+
+    it('QA-MP2-3, R10: a device read running when the delete succeeds does not stop the form from reading the position', async () => {
+      const view = await editForm();
+      const slow = deferred();
+      Location.getCurrentPositionAsync.mockReturnValueOnce(slow.promise);
+      await view.press('profile-location-device');
+      expect(view.has('profile-location-loading')).toBe(true);
+      const readsBefore = Location.getCurrentPositionAsync.mock.calls.length;
+      await openConfirmation(view);
+      await view.press('profile-delete-confirm');
+      expect(view.pressable('profile-save').props.accessibilityLabel).toBe('Salvar');
+      // A new read started at once, without a prompt; the dropped one's answer changes nothing.
+      expect(Location.getCurrentPositionAsync.mock.calls.length).toBe(readsBefore + 1);
+      expect(view.text('profile-location-value')).toMatch(/^Sua posição atual/);
+      await act(async () => { slow.resolve({ coords: { latitude: 1, longitude: 2 } }); });
+      await act(async () => { await settle(); });
+      expect(view.text('profile-location-value')).toMatch(/^Sua posição atual/);
+    });
+
+    it('logs a failed delete with its status only (no token, no body)', async () => {
+      backend['DELETE /devs/me'] = () => [500, { error: 'secret detail' }];
+      const view = await editForm();
+      await openConfirmation(view);
+      await view.press('profile-delete-confirm');
+      expect(warn).toHaveBeenCalledWith('Could not delete your profile:', 500);
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/token-1|secret detail/);
+    });
+
+    it('"Atualizar" while the confirmation is open closes it and saves', async () => {
+      const view = await editForm();
+      await openConfirmation(view);
+      await view.press('profile-save');
+      expect(view.has('profile-delete-confirmation')).toBe(false);
+      expect(writes().map((w) => w.key)).toEqual(['PUT /devs/me']);
+      expect(view.text('profile-notice')).toBe('Perfil atualizado');
+    });
+
+    it('AC-36: the delete controls are at least 44 pt high', async () => {
+      const view = await editForm();
+      const height = (testID) => StyleSheet.flatten(view.pressable(testID).props.style({ pressed: false })).minHeight;
+      expect(height('profile-delete')).toBeGreaterThanOrEqual(44);
+      await openConfirmation(view);
+      expect(height('profile-delete-confirm')).toBeGreaterThanOrEqual(44);
+      expect(height('profile-delete-cancel')).toBeGreaterThanOrEqual(44);
+    });
+  });
+
+  describe('what the map learns of a save (AC-28 to AC-31)', () => {
+    it('a create or update that stored my values is a "saved" change with the stored dev', async () => {
+      const view = await mount();
+      await view.add('Go');
+      await view.press('profile-save');
+      const created = storedFrom(writes()[0].body);
+      expect(mapState.profileChange).toEqual({ kind: PROFILE_CHANGE.SAVED, dev: created });
+      expect(mapState.bannerVisible).toBe(false);
+      const first = mapState.profileChange;
+      await view.add('Rust');
+      await view.press('profile-save');
+      expect(mapState.profileChange).not.toBe(first);
+      expect(mapState.profileChange).toEqual({ kind: PROFILE_CHANGE.SAVED, dev: storedFrom(writes()[1].body) });
+    });
+
+    it('AC-14: "Salvar" answered with my existing profile changes nothing on the map (no refresh)', async () => {
+      backend['POST /devs'] = () => [200, SAVED];
+      const view = await mount();
+      await view.add('Rust');
+      await view.press('profile-save');
+      expect(view.text('profile-notice')).toContain('Você já tinha um perfil.');
+      expect(profileState).toEqual({ status: OWN_PROFILE.REGISTERED, dev: SAVED });
+      expect(mapState.profileChange).toBeNull();
+      expect(mapState.bannerVisible).toBe(false);
+    });
+
+    it('AC-18: an update answered 404 dev_not_found is a "deleted" change: the map removes my entry, the banner returns', async () => {
+      backend['GET /devs/me'] = () => [200, SAVED];
+      backend['PUT /devs/me'] = () => NO_PROFILE;
+      const view = await mount();
+      await view.press('profile-save');
+      expect(view.text('profile-error')).toBe('Seu perfil não existe mais, cadastre-se novamente');
+      expect(mapState.profileChange).toEqual({ kind: PROFILE_CHANGE.DELETED, dev: SAVED });
+      expect(mapState.bannerVisible).toBe(true);
+    });
+
+    it('a failed save is no change', async () => {
+      backend['GET /devs/me'] = () => [200, SAVED];
+      backend['PUT /devs/me'] = () => [500, {}];
+      const view = await mount();
+      await view.press('profile-save');
+      expect(mapState.profileChange).toBeNull();
+    });
+
+    it('AC-27: a save answered after leaving still reaches the map (same session only)', async () => {
+      const pending = deferred();
+      backend['POST /devs'] = () => pending.promise;
+      let renderer;
+      let showScreen;
+      function Host() {
+        const [shown, setShown] = useState(true);
+        showScreen = setShown;
+        return shown ? <MyProfile /> : null;
+      }
+      await act(async () => {
+        renderer = TestRenderer.create(
+          <ProfileProvider session={USER}><StateProbe /><Host /></ProfileProvider>,
+          { createNodeMock: (element) => ({ testID: element.props.testID }) },
+        );
+      });
+      mounted.push(renderer);
+      await act(async () => { await settle(); });
+      await act(async () => { await settle(); });
+      const [input] = renderer.root.findAll((node) => node.props.testID === 'profile-tech-input' && typeof node.type === 'string');
+      await act(async () => { input.props.onChangeText('Go'); });
+      const presses = renderer.root.findAll((node) => node.props.testID === 'profile-save' && typeof node.props.onPress === 'function');
+      await act(async () => { presses[presses.length - 1].props.onPress(); });
+      await act(async () => { showScreen(false); });
+      const stored = storedFrom(writes()[0].body);
+      pending.resolve([200, stored]);
+      await act(async () => { await settle(); });
+      expect(mapState.profileChange).toEqual({ kind: PROFILE_CHANGE.SAVED, dev: stored });
+      expect(profileState.status).toBe(OWN_PROFILE.REGISTERED);
     });
   });
 

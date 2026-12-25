@@ -12,9 +12,11 @@ The device runs stay manual (not in `pr.yml`). Last runs, 2026-12-23: Android (`
 Detox 9 passed, 4 skipped (`@markers`, below), Maestro 9/9; iOS (`iPhone 17`, iOS 26.3 simulator,
 Xcode 26.3) Detox 13/13 (the `@markers` scenarios included), Maestro 9/9 (flow `08` included, no
 `clearKeychain` step since BUG-019's fix). BUG-009, BUG-016 to BUG-019 in
-`../docs/05-bug-tracker.md`. Not run on a device yet: `profile.feature` (5 scenarios, "Meu perfil",
-spec `dev/docs/14-mobile-profile-spec.md` delivery 1, 2026-12-24) and flow `09`; expected counts
-then: Detox Android 14 passed, 4 skipped; iOS 18/18; Maestro 10/10.
+`../docs/05-bug-tracker.md`. Not run on a device yet with spec `dev/docs/14-mobile-profile-spec.md`
+delivery 2 (2026-12-24: delete, the no-profile banner, the map refresh): `profile.feature` (7
+scenarios, "Meu perfil"), flows `09` (now from the banner), `10` (new) and `03` (now also "Meu
+perfil"), and flows `01`, `02`, `07` and `08` with the banner on screen; expected counts then:
+Detox Android 16 passed, 4 skipped; iOS 20/20; Maestro 11/11.
 
 ## Mobile E2E sign-in
 
@@ -195,12 +197,24 @@ and `profile-tech-remove-<index>` (the one accessible element, label "Remover <t
 shifts after a removal, so check a chip's text or label with it. Maestro matches a chip by
 "Remover <tech>" (the remove control's label, on both platforms). Other testIDs: `profile-tech-input`,
 `profile-tech-add`, `profile-tech-count`, `profile-techs-error`, `profile-location-value`,
-`profile-location-device`, `profile-location-map`, `profile-save` (its label is "Salvar",
-"Atualizar" or "Salvando…"), `profile-notice`, `profile-error`. The save button may sit under the
-iOS keyboard: Detox scrolls `my-profile-screen`, Maestro uses `scrollUntilVisible`. Back to the map:
-the system back on Android, the header's back button on iOS. Scenarios reset the backend, then
-seed my profile through `/__test__/seed-dev` if needed (`e2e/support/seed.js` `ownProfile`,
-`deleteOwnProfile`; Maestro `scripts/backend.js` `ACTION: own-profile`).
+`profile-location-device`, `profile-location-map`, `profile-location-error`, `profile-save` (its
+label is "Salvar", "Atualizar" or "Salvando…"), `profile-notice`, `profile-error`, and in edit mode
+`profile-delete` ("Excluir meu perfil"), which opens `profile-delete-confirmation` with
+`profile-delete-confirm` ("Confirmar exclusão", "Excluindo…" while deleting) and
+`profile-delete-cancel` ("Cancelar"). The save and delete buttons may sit under the iOS keyboard:
+Detox scrolls `my-profile-screen`, Maestro uses `scrollUntilVisible`. Back to the map: the system
+back on Android, the header's back button on iOS (Maestro: `maestro/subflows/back-to-map.yaml`).
+Scenarios reset the backend, then seed my profile through `/__test__/seed-dev` if needed
+(`e2e/support/seed.js` `ownProfile`, `deleteOwnProfile`; Maestro `scripts/backend.js`
+`ACTION: own-profile` / `no-own-profile`).
+
+**No-profile banner (spec 14 AC-2):** without a profile the map screen shows `profile-banner`
+("Você ainda não aparece para outros devs.") with `profile-banner-create` ("Criar perfil") and
+`profile-banner-dismiss` ("Agora não"), once `GET /devs/me` answered at sign-in. It sits below the
+map and the list (never over the search form, the toggle or the rows), so flows run as a user
+without a profile (`01`, `02`, `07`, `08`) see it and are not affected. The iOS keyboard, open after
+a search, may cover it: Detox checks it for existence, Maestro by its buttons and text (each an
+accessibility element on iOS).
 
 **Markers on iOS (BUG-018):** Apple Maps shows a marker's children (the avatar) and a callout's
 content as real views, but with the new architecture the `Marker`/`Callout` components' own
@@ -217,13 +231,14 @@ in through `maestro/subflows/launch-signed-in.yaml` and seed data with `maestro/
 | `00-signed-out-screen` | no token: the real "Entrar com GitHub" screen, no map |
 | `01-launch-and-map` | signed in, map at the device location, login in the header |
 | `02-search-by-tech` | search "ReactJS" with seeded developers: no error; the marker on iOS only; the list rows (ReactJS dev only) on both |
-| `03-permission-denied-no-crash` | location denied: message and retry, no crash |
+| `03-permission-denied-no-crash` | location denied: message and retry, no crash; "Meu perfil" opens from the header and says the location is needed |
 | `04-sign-in-cancelled` | "Entrar com GitHub", back out of the auth session: "Login cancelado" |
 | `05-session-persists-and-sign-out` | relaunch without the argument stays signed in; "Sair" |
 | `06-launch-argument-not-a-session` | a non-token argument is ignored; a refused token signs out |
 | `07-live-new-dev` | a registration nearby while the map is open: no error; the live marker on iOS only; the live list row on both |
 | `08-nearby-list-profile` | the list view before a search (empty text), then "ReactJS": the row's "Ver perfil" opens the Profile screen |
-| `09-profile-register` | no profile: "Meu perfil" from the header, add "ReactJS" as a chip, "Salvar" with the device position ("Perfil criado"), back to the map: my own row after a "ReactJS" search (the banner entry comes with spec 14 delivery 2) |
+| `09-profile-register` | no profile: the banner's "Criar perfil", add "ReactJS" as a chip, "Salvar" with the device position ("Perfil criado"), back to the map: no banner, my own row after a "ReactJS" search |
+| `10-profile-edit-delete` | seeded profile (ReactJS, Go): my row in the list, "Meu perfil", remove "Go", add "Rust", "Atualizar"; "Excluir meu perfil", "Confirmar exclusão" ("Perfil excluído", registration mode); back on the list: my row gone without a search, the banner back |
 | `manual/sign-in-with-github.yaml` | the REAL GitHub sign-in (needs an OAuth App and a test account, not run by `npm run maestro`) |
 
 ## Running (iOS)

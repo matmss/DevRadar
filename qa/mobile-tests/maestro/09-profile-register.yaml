@@ -1,11 +1,10 @@
 appId: com.matmss.mobile
 ---
 # Covers: profile.feature "Registering from the device location makes me appear in a search"
-# (@smoke; spec dev/docs/14-mobile-profile-spec.md 6.3). Without a profile, opens "Meu perfil"
-# from the map's header (the no-profile banner is spec delivery 2: this flow starts from the header
-# button until then), adds one tech chip, saves with the device position, then finds its own row
-# in the map screen's list view after a search. Android and iOS: the list rows are real views
-# (BUG-017 mitigation).
+# (@smoke; spec dev/docs/14-mobile-profile-spec.md 6.3). Without a profile, the map shows the
+# no-profile banner; its "Criar perfil" opens "Meu perfil", the flow adds one tech chip, saves with
+# the device position, and the banner is gone; then it finds its own row in the map screen's list
+# view after a search. Android and iOS: the list rows are real views (BUG-017 mitigation).
 - runScript:
     file: scripts/backend.js
     env:
@@ -16,8 +15,17 @@ appId: com.matmss.mobile
     visible:
       id: "map-view"
     timeout: 30000
+# The banner (spec AC-2), once GET /devs/me answered "no profile". Checked by its buttons and its
+# text, each an accessibility element on iOS too (a plain container View may not be).
+- extendedWaitUntil:
+    visible:
+      id: "profile-banner-create"
+    timeout: 15000
+- assertVisible: "Você ainda não aparece para outros devs."
+- assertVisible:
+    id: "profile-banner-dismiss"
 - tapOn:
-    id: "my-profile-button"
+    id: "profile-banner-create"
 # No profile: the registration form, which reads the device position at once.
 - extendedWaitUntil:
     visible:
@@ -80,59 +88,12 @@ appId: com.matmss.mobile
       ACTION: own-profile
       LOGIN: e2e-mobile-user
 - assertTrue: ${output.ownTechs == 'ReactJS'}
-# Back to the map: the system back on Android. iOS: the header's back button, which UIKit labels
-# with the map's title "DevRadar" when it fits, else "Back" ("Voltar" on a Portuguese simulator)
-# (native-stack v7 ignores headerBackTitleVisible); each step runs only while "Meu perfil" is
-# still shown, and the last resort is the edge swipe back.
-- runFlow:
-    when:
-      platform: Android
-    commands:
-      - back
-- runFlow:
-    when:
-      platform: iOS
-      visible: "DevRadar"
-    commands:
-      - tapOn: "DevRadar"
-- runFlow:
-    when:
-      platform: iOS
-      visible:
-        id: "my-profile-screen"
-    commands:
-      - runFlow:
-          when:
-            visible: "Back"
-          commands:
-            - tapOn: "Back"
-- runFlow:
-    when:
-      platform: iOS
-      visible:
-        id: "my-profile-screen"
-    commands:
-      - runFlow:
-          when:
-            visible: "Voltar"
-          commands:
-            - tapOn: "Voltar"
-- runFlow:
-    when:
-      platform: iOS
-      visible:
-        id: "my-profile-screen"
-    commands:
-      - swipe:
-          start: "1%, 50%"
-          end: "85%, 50%"
-          duration: 400
-- extendedWaitUntil:
-    visible:
-      id: "search-input"
-    timeout: 15000
+# Back to the map (subflows/back-to-map.yaml: the system back on Android, the header's back button
+# or the edge swipe on iOS). The banner is gone: I have a profile now (spec AC-7).
+- runFlow: subflows/back-to-map.yaml
 - assertNotVisible:
-    id: "my-profile-screen"
+    id: "profile-banner-create"
+- assertNotVisible: "Você ainda não aparece para outros devs."
 # Search from the list view: my own row appears (I am at the device position, with ReactJS).
 - tapOn:
     id: "nearby-list-toggle"

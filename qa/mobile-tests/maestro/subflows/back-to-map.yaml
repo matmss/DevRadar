@@ -1,0 +1,57 @@
+appId: com.matmss.mobile
+---
+# Reusable subflow (not run on its own): from "Meu perfil" back to the map screen, in whichever view
+# it was left (the search field is on screen in both). Moved unchanged from flow 09 when flow 10
+# needed it too. Android: the system back. iOS: the header's back button, which UIKit labels with
+# the map's title "DevRadar" when it fits, else "Back" ("Voltar" on a Portuguese simulator)
+# (native-stack v7 ignores headerBackTitleVisible); each step runs only while "Meu perfil" is still
+# shown, and the last resort is the edge swipe back.
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - back
+- runFlow:
+    when:
+      platform: iOS
+      visible: "DevRadar"
+    commands:
+      - tapOn: "DevRadar"
+- runFlow:
+    when:
+      platform: iOS
+      visible:
+        id: "my-profile-screen"
+    commands:
+      - runFlow:
+          when:
+            visible: "Back"
+          commands:
+            - tapOn: "Back"
+- runFlow:
+    when:
+      platform: iOS
+      visible:
+        id: "my-profile-screen"
+    commands:
+      - runFlow:
+          when:
+            visible: "Voltar"
+          commands:
+            - tapOn: "Voltar"
+- runFlow:
+    when:
+      platform: iOS
+      visible:
+        id: "my-profile-screen"
+    commands:
+      - swipe:
+          start: "1%, 50%"
+          end: "85%, 50%"
+          duration: 400
+- extendedWaitUntil:
+    visible:
+      id: "search-input"
+    timeout: 15000
+- assertNotVisible:
+    id: "my-profile-screen"

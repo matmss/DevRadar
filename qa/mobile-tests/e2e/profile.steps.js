@@ -140,7 +140,8 @@ async function expectProfileText(text) {
 }
 
 /**
- * Back from "Meu perfil" to the map. Android: the system back (a first press may only close the
+ * Back from "Meu perfil" to the map screen, in whichever view it was left (map or list: the search
+ * field is on screen in both, the map is covered by the list). Android: the system back (a first press may only close the
  * keyboard). iOS: the header's back button. native-stack v7 ignores `headerBackTitleVisible`, and
  * UIKit labels the button with the map's title ("DevRadar") when it fits, else the system "Back"
  * ("Voltar" on a Portuguese simulator); so: those labels, then the navigation bar's only button
@@ -175,7 +176,7 @@ async function goBackToMap() {
     if (!back) await element(by.id('my-profile-screen')).swipe('right', 'fast', 0.8, 0.02, 0.5);
   }
   await waitFor(element(by.id('my-profile-screen'))).not.toExist().withTimeout(10000);
-  await waitFor(element(by.id('map-view'))).toBeVisible().withTimeout(10000);
+  await waitFor(element(by.id('search-input'))).toBeVisible().withTimeout(10000);
 }
 
 /** My own profile as the backend stores it (GET /devs/me), required to exist. */
@@ -206,7 +207,11 @@ async function otherDeveloper() {
 }
 
 defineFeature(feature, (test) => {
+  // My profile's _id once a step found my row: still checkable after the profile is deleted.
+  let myDevId = null;
+
   beforeEach(async () => {
+    myDevId = null;
     await seed.resetBackend();
   });
 
@@ -276,7 +281,50 @@ defineFeature(feature, (test) => {
   };
   const myRowAppears = (step) => {
     step('my row appears in the list', async () => {
-      await expectRow(await myProfile());
+      const dev = await myProfile();
+      myDevId = dev._id;
+      await expectRow(dev);
+    });
+  };
+  // The no-profile banner (spec AC-2): existence, since the iOS keyboard may cover the bottom of the
+  // map screen after a search.
+  const bannerShown = (step) => {
+    step('the no-profile banner is shown', async () => {
+      await waitFor(element(by.id('profile-banner'))).toExist().withTimeout(15000);
+      await expect(element(by.id('profile-banner-create'))).toHaveLabel('Criar perfil');
+      await expect(element(by.id('profile-banner-dismiss'))).toHaveLabel('Agora não');
+    });
+  };
+  const bannerNotShown = (step) => {
+    step('the no-profile banner is not shown', async () => {
+      // Used after a search answered or a save: the app's own profile read (sent at sign-in) has
+      // answered by then; the hold covers a slow answer, so "not shown" is not just "not read yet".
+      await new Promise((resolve) => { setTimeout(resolve, 1500); });
+      await expect(element(by.id('profile-banner'))).not.toExist();
+    });
+  };
+  const otherRowAppears = (step) => {
+    step("the other developer's row appears in the list", async () => {
+      await expectRow(await otherDeveloper());
+    });
+  };
+  const otherDeveloperNearby = (step) => {
+    step('a developer matching "ReactJS" exists within 10km', async () => {
+      await seed.seedDeveloper({ login: OTHER_LOGIN, techs: ['ReactJS'] });
+      await otherDeveloper();
+    });
+  };
+  const tapDelete = (step) => {
+    step('I tap "Excluir meu perfil"', async () => {
+      await tapInForm('profile-delete');
+    });
+  };
+  const confirmationShown = (step) => {
+    step('the delete confirmation is shown', async () => {
+      await waitFor(element(by.id('profile-delete-confirmation'))).toExist().withTimeout(10000);
+      await expect(element(by.id('profile-delete-confirm'))).toHaveLabel('Confirmar exclusão');
+      await expect(element(by.id('profile-delete-cancel'))).toHaveLabel('Cancelar');
+      await expect(element(by.id('profile-delete'))).not.toExist();
     });
   };
   const stillNoProfile = (step) => {
@@ -288,6 +336,7 @@ defineFeature(feature, (test) => {
   test('Registering from the device location makes me appear in a search', ({ given, and, when, then }) => {
     iHaveNoProfile(given);
     signedInOnTheMap(and);
+    bannerShown(and);
     openIt(when);
     addWithButton(and);
     tapSave(and);
@@ -296,14 +345,12 @@ defineFeature(feature, (test) => {
     storedWith(and);
     backAndSearch(when);
     myRowAppears(then);
+    bannerNotShown(and);
   });
 
   test('Adding a chip with the return key and removing another updates my profile', ({ given, and, when, then }) => {
     iHaveAProfile(given);
-    and('a developer matching "ReactJS" exists within 10km', async () => {
-      await seed.seedDeveloper({ login: OTHER_LOGIN, techs: ['ReactJS'] });
-      await otherDeveloper();
-    });
+    otherDeveloperNearby(and);
     signedInOnTheMap(and);
     openIt(when);
     chipsAre(then);
@@ -318,9 +365,7 @@ defineFeature(feature, (test) => {
     screenSays(then);
     storedWith(and);
     backAndSearch(when);
-    then("the other developer's row appears in the list", async () => {
-      await expectRow(await otherDeveloper());
-    });
+    otherRowAppears(then);
     and('my row is not in the list', async () => {
       // The other row proves the search answered; mine no longer matches "ReactJS".
       await expect(element(by.id(rowId(await myProfile())))).not.toExist();
@@ -329,6 +374,59 @@ defineFeature(feature, (test) => {
       await search(techs);
     });
     myRowAppears(then);
+  });
+
+  test('Deleting my profile with the confirmation removes my row and brings the banner back', ({ given, and, when, then }) => {
+    iHaveAProfile(given);
+    otherDeveloperNearby(and);
+    signedInOnTheMap(and);
+    when(/^I search "(.*)" in the nearby devs list$/, async (techs) => {
+      await openNearbyList();
+      await search(techs);
+    });
+    myRowAppears(then);
+    bannerNotShown(and);
+    openIt(when);
+    tapDelete(and);
+    confirmationShown(then);
+    and('I still have a profile', async () => {
+      await myProfile();
+    });
+    when('I confirm the delete', async () => {
+      await tapInForm('profile-delete-confirm');
+    });
+    screenSays(then);
+    saveReads(and);
+    chipsAre(and);
+    stillNoProfile(and);
+    when('I go back to the map', async () => {
+      await goBackToMap();
+    });
+    otherRowAppears(then);
+    and('my former row is not in the list', async () => {
+      check(myDevId, 'My row was never seen');
+      // Removed by the app itself, without a new search (spec AC-30).
+      await waitFor(element(by.id(`nearby-item-${myDevId}`))).not.toExist().withTimeout(5000);
+    });
+    bannerShown(and);
+  });
+
+  test('Cancelling the delete confirmation keeps my profile', ({ given, and, when, then }) => {
+    iHaveAProfile(given);
+    signedInOnTheMap(and);
+    openIt(when);
+    tapDelete(and);
+    confirmationShown(then);
+    when('I cancel the delete', async () => {
+      await tapInForm('profile-delete-cancel');
+    });
+    then('the delete confirmation is not shown', async () => {
+      await expect(element(by.id('profile-delete-confirmation'))).not.toExist();
+      await bringIntoView('profile-delete');
+    });
+    saveReads(and);
+    chipsAre(and);
+    storedWith(and);
   });
 
   test('Saving without techs sends nothing', ({ given, and, when, then }) => {
