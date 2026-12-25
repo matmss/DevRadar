@@ -50,6 +50,7 @@ import {
 } from '../services/profile';
 import { getToken } from '../services/session';
 import { addTechs, removeTechAt, splitTechs, techsPayload, techsProblem } from '../services/techChips';
+import { colors } from '../theme';
 
 const LOAD = { LOADING: 'loading', FAILED: 'failed', READY: 'ready' };
 
@@ -593,7 +594,7 @@ function MyProfile() {
           accessibilityState={{ busy: true }}
           style={styles.centred}
         >
-          <ActivityIndicator size="large" color="#8E4DFF" />
+          <ActivityIndicator size="large" color={colors.primary} />
           <Text style={styles.statusText}>{PROFILE_MESSAGES.loading}</Text>
         </View>
       </View>
@@ -670,7 +671,7 @@ function MyProfile() {
               accessibilityState={{ busy: true }}
               style={styles.locating}
             >
-              <ActivityIndicator color="#8E4DFF" />
+              <ActivityIndicator color={colors.primary} />
               <Text style={styles.locatingText}>{PROFILE_MESSAGES.locating}</Text>
             </View>
           ) : null}
@@ -826,7 +827,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingVertical: 10,
     borderRadius: 24,
-    backgroundColor: '#8E4DFF',
+    backgroundColor: colors.primary,
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -843,12 +844,12 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     borderRadius: 24,
     borderWidth: 2,
-    borderColor: '#8E4DFF',
+    borderColor: colors.secondary,
     justifyContent: 'center',
     alignItems: 'center',
   },
   secondaryButtonText: {
-    color: '#8E4DFF',
+    color: colors.secondary,
     fontWeight: 'bold',
     fontSize: 16,
     textAlign: 'center',

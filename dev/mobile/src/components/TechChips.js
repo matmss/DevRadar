@@ -8,6 +8,7 @@ import React, { useEffect, useRef } from 'react';
 import { AccessibilityInfo, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { TECH_MESSAGES, countText, removeLabel } from '../services/techChips';
+import { colors } from '../theme';
 
 // Hidden from screen readers: the visible label and help are the field's own label and hint, so
 // they are no extra stops (AC-33 reading order: field, "Adicionar", counter, chips).
@@ -159,7 +160,7 @@ const styles = StyleSheet.create({
     marginLeft: 10,
     paddingHorizontal: 16,
     borderRadius: 8,
-    backgroundColor: '#8E4DFF',
+    backgroundColor: colors.primary,
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -198,7 +199,7 @@ const styles = StyleSheet.create({
     marginBottom: 8,
     paddingLeft: 12,
     borderRadius: 22,
-    backgroundColor: '#EFE6FF',
+    backgroundColor: colors.primaryTint,
   },
   chipText: {
     flexShrink: 1,
@@ -215,7 +216,7 @@ const styles = StyleSheet.create({
   },
   removeButtonText: {
     fontSize: 20,
-    color: '#5B2DB3',
+    color: colors.secondary,
   },
 });
 

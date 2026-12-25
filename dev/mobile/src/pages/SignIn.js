@@ -4,6 +4,7 @@ import { MaterialIcons } from '@expo/vector-icons';
 
 import { useSession } from '../SessionContext';
 import { STATUS } from '../services/sessionState';
+import { colors } from '../theme';
 
 // Shown instead of the map when there is no session (US-7): only "Entrar com GitHub", plus why
 // the user is here after a cancelled or failed sign-in or an ended session.
@@ -13,7 +14,7 @@ function SignIn() {
 
   return (
     <View testID="sign-in-screen" style={styles.container}>
-      <MaterialIcons name="my-location" size={48} color="#7D40E7" />
+      <MaterialIcons name="my-location" size={48} color={colors.primary} />
       <Text style={styles.title}>DevRadar</Text>
       <Text style={styles.subtitle}>Encontre devs perto de você</Text>
 
@@ -67,7 +68,7 @@ export const styles = StyleSheet.create({
     minWidth: 220,
     paddingHorizontal: 25,
     borderRadius: 25,
-    backgroundColor: '#8E4DFF',
+    backgroundColor: colors.primary,
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -84,7 +85,7 @@ export const styles = StyleSheet.create({
     padding: 10,
   },
   secondaryButtonText: {
-    color: '#7D40E7',
+    color: colors.secondary,
     fontSize: 16,
   },
 });

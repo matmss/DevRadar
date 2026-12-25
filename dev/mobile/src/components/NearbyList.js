@@ -13,6 +13,7 @@ import {
   rowAccessibilityLabel,
   techsTextOf,
 } from '../services/nearbyList';
+import { colors } from '../theme';
 
 // One row, two screen-reader stops: the dev's details as one element, then the profile button.
 // The row itself is not touchable (spec Q4): only the button opens the profile, and a displaced or
@@ -119,7 +120,7 @@ const styles = StyleSheet.create({
     marginLeft: 10,
     paddingHorizontal: 15,
     borderRadius: 22,
-    backgroundColor: '#8E4DFF',
+    backgroundColor: colors.primary,
     justifyContent: 'center',
     alignItems: 'center',
   },

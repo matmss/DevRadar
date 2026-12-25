@@ -35,6 +35,7 @@ import NearbyList from '../components/NearbyList';
 import ProfileBanner from '../components/ProfileBanner';
 import { getToken } from '../services/session';
 import { MESSAGES, requestFailureMessage } from '../services/authErrors';
+import { colors } from '../theme';
 
 // Why there is no map yet. LOCATING: asking for the permission or reading the position (a busy
 // state, no buttons). DENIED: the system can still ask ("Tentar novamente" asks). BLOCKED: it will
@@ -362,7 +363,7 @@ function Main({ navigation }) {
           accessibilityState={{ busy: true }}
           style={styles.locationError}
         >
-          <ActivityIndicator size="large" color="#8E4DFF" />
+          <ActivityIndicator size="large" color={colors.primary} />
           <Text style={styles.locatingText}>{MESSAGES.locating}</Text>
         </View>
       );
@@ -555,7 +556,7 @@ const styles = StyleSheet.create({
   loadButton: {
     width: 50,
     height: 50,
-    backgroundColor: '#8E4DFF',
+    backgroundColor: colors.primary,
     borderRadius: 25,
     justifyContent: 'center',
     alignItems: 'center',
@@ -583,7 +584,7 @@ const styles = StyleSheet.create({
     height: 46,
     paddingHorizontal: 25,
     borderRadius: 23,
-    backgroundColor: '#8E4DFF',
+    backgroundColor: colors.primary,
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -598,12 +599,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 25,
     borderRadius: 23,
     borderWidth: 2,
-    borderColor: '#8E4DFF',
+    borderColor: colors.secondary,
     justifyContent: 'center',
     alignItems: 'center',
   },
   secondaryButtonText: {
-    color: '#8E4DFF',
+    color: colors.secondary,
     fontWeight: 'bold',
     fontSize: 16,
   },
@@ -632,7 +633,7 @@ const styles = StyleSheet.create({
     minHeight: 46,
     paddingHorizontal: 20,
     borderRadius: 23,
-    backgroundColor: '#8E4DFF',
+    backgroundColor: colors.primary,
     shadowColor: '#000',
     shadowOpacity: 0.2,
     shadowOffset: {
