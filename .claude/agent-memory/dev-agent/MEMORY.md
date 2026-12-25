@@ -14,7 +14,10 @@
 - [Jest can't reach Mongo](project_jest_mongodb_driver.md) - unit/ Jest + driver 7 handshake fails; DB-backed checks go in Cucumber
 - [One backend feature](project_cucumber_single_feature.md) - CLI paths merge with cucumber.js; use npm test -- --config <relative scratch config>
 - [Fix doc inaccuracies inline](feedback_fix_doc_inaccuracies_inline.md) - docs PRs fix stale CLAUDE.md/README/arch/comments in-PR, record in spec
-- [iOS E2E quirks](project_ios_e2e_quirks.md) - marker testIDs (avatar-<_id>, BUG-018), Keychain survives uninstall, Maestro flow order, CI-mode Metro
+- [iOS E2E quirks](project_ios_e2e_quirks.md) - marker testIDs (BUG-018), Keychain, Maestro label-only full match, keyboard, back label, CI-mode Metro
 - [iOS toolchain on Intel Mac](project_ios_toolchain.md) - rbenv 3.3 pods now; no brew cocoapods; DEVELOPER_DIR=Xcode; revert hermes checksum noise in Podfile.lock
 - [Mongo hang testing](project_mongo_hang_testing.md) - driver ignored op timeoutMS on ping (~90 s); SIGSTOP a scratch mongod for real hangs
-- [Mobile E2E offline checks](project_mobile_e2e_offline_checks.md) - no device: stub detox to validate jest-cucumber steps; maestro check-syntax needs Java 17
+- [Mobile E2E offline checks](project_mobile_e2e_offline_checks.md) - stub detox for jest-cucumber; check-syntax needs Java 17; maestroFlowTexts.test.js iOS labels
+- [Source-text checks](project_source_text_checks.md) - QA-E2E-5 etc. grep other files by path; moving code breaks them or makes them vacuous; grep first
+- [Mobile Jest navigation](project_mobile_jest_navigation.md) - real routes.js in Jest; last findAll match; createNodeMock; ProfileProvider sends its own GET /devs/me
+- [Android edge-to-edge keyboard](project_android_edge_to_edge_keyboard.md) - adjustResize no longer resizes; low inputs need KeyboardAvoidingView "height"; test as Android too
