@@ -1,6 +1,6 @@
 # Spec 14: Register and edit your developer profile in the mobile app
 
-Status: decided 2026-12-24. The user's answers are in section 7.
+Status: delivered (delivery 1 PR #132, `6d29353`, 2026-12-24; delivery 2 PR #133, `61672f3`, 2026-12-25). Decided 2026-12-24. The user's answers are in section 7.
 
 ## 1. Problem and value
 The mobile app signs in and shows nearby devs, but only the web app can create, update or delete a profile (`03-auth-spec.md` left mobile out of scope). A mobile user without a profile is invisible to others and cannot fix that from the phone.
