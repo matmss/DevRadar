@@ -41,13 +41,13 @@ li.dev-item {
   }
   
   li.dev-item a {
-    color: #8E4DFF;
+    color: var(--color-secondary);
     font-size: 14px;
     text-decoration: none;
   }
   
   li.dev-item a:hover {
-    color: #5A2EA6;
+    color: var(--color-secondary-hover);
   }
   li.dev-item .dev-item-no-profile {
     color: #999;
