@@ -1,8 +1,10 @@
 // src/theme.js, the app's palette (spec dev/docs/15-palette-spec.md): the brand colours live in
 // that one module (NFR-P2, AC-16), and the purple they replaced never comes back to src/ or App.js
-// (NFR-P3, AC-14, AC-15). A failure lists "file:line: value".
+// (NFR-P3, AC-14, AC-15). What the checks catch, and what they leave to review, is listed in the
+// spec, NFR-P3 and section 10.2. A failure lists "file:line: value".
 const fs = require('fs');
 const path = require('path');
+const { TextDecoder } = require('util');
 
 const { colors } = require('../../mobile/src/theme');
 
@@ -10,8 +12,11 @@ const MOBILE_DIR = path.join(__dirname, '../../mobile');
 const SRC_DIR = path.join(MOBILE_DIR, 'src');
 const THEME = path.join(SRC_DIR, 'theme.js');
 
-/** The purple of the old palette (NFR-P3), banned in any letter case. */
+/** The purple of the old palette (NFR-P3), banned in any spelling the checks know. */
 const BANNED = ['#7D40E7', '#8E4DFF', '#6931CA', '#5A2EA6', '#5B2DB3', '#EFE6FF'];
+
+/** Files that must be text: one with a NUL byte or that is no valid UTF-8 is reported. */
+const TEXT_EXTENSIONS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.json', '.txt', '.svg', '.md', '.xml']);
 
 /**
  * Every file under dir, recursively.
@@ -25,25 +30,74 @@ function filesUnder(dir) {
   });
 }
 
-/** The files NFR-P3 names, with their text: the text files in src/ and App.js. */
-function scannedFiles() {
-  return [...filesUnder(SRC_DIR), path.join(MOBILE_DIR, 'App.js')]
-    .map((file) => ({ file, buffer: fs.readFileSync(file) }))
-    // A file with a NUL byte is binary (as git decides), like an image, and is skipped.
-    .filter(({ buffer }) => !buffer.includes(0))
-    .map(({ file, buffer }) => ({ file, text: buffer.toString('utf8') }));
+/**
+ * @param {Buffer} buffer
+ * @returns {string|null} the buffer as UTF-8, or null when it is no valid UTF-8
+ */
+function utf8(buffer) {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+  } catch {
+    return null; // the caller tells binary files from unreadable text files
+  }
 }
 
 /**
- * Each occurrence of any of the values in text, in any letter case, as "file:line: value" (the
- * value as written in the file).
+ * Reads a file as text: UTF-16 with a byte order mark, else UTF-8. A file of another type that
+ * is not UTF-8 text (an image) is binary and skipped; a text file that cannot be read (UTF-16
+ * without a byte order mark, another encoding) is a problem, never skipped.
+ * @param {string} file
+ * @returns {{ text?: string, problem?: string }}
+ */
+function decode(file) {
+  const buffer = fs.readFileSync(file);
+  if (buffer[0] === 0xff && buffer[1] === 0xfe) return { text: new TextDecoder('utf-16le').decode(buffer.subarray(2)) };
+  if (buffer[0] === 0xfe && buffer[1] === 0xff) return { text: new TextDecoder('utf-16be').decode(buffer.subarray(2)) };
+  const text = utf8(buffer);
+  if (text !== null && !text.includes('\0')) return { text };
+  return TEXT_EXTENSIONS.has(path.extname(file).toLowerCase())
+    ? { problem: 'not UTF-8 or UTF-16 with a byte order mark' }
+    : {};
+}
+
+/** The files NFR-P3 names, src/ and App.js, each decoded once. */
+function readScanned() {
+  return [...filesUnder(SRC_DIR), path.join(MOBILE_DIR, 'App.js')].map((file) => ({ file, ...decode(file) }));
+}
+
+/** The text files NFR-P3 names. */
+const scannedFiles = () => readScanned().filter(({ text }) => text !== undefined);
+
+/**
+ * One regular expression for every spelling of the colours, in any letter case: hex (also with
+ * an alpha pair after it), rgb() and rgba() with commas or spaces, and the numbers 0xRRGGBB or
+ * 0xAARRGGBB (React Native's processed colours) and their decimal values when opaque.
+ * @param {string[]} values - "#RRGGBB"
+ * @returns {RegExp}
+ */
+function spellings(values) {
+  const separator = '(?:\\s*,\\s*|\\s+)';
+  return new RegExp(values.flatMap((value) => {
+    const hex = value.slice(1).toLowerCase();
+    const [red, green, blue] = [0, 2, 4].map((at) => parseInt(hex.slice(at, at + 2), 16));
+    return [
+      `#${hex}`,
+      `\\brgba?\\(\\s*${red}${separator}${green}${separator}${blue}(?![\\d.])`,
+      `\\b0x(?:[0-9a-f]{2})?${hex}\\b`,
+      `\\b${parseInt(hex, 16)}\\b`,
+      `\\b${parseInt(`ff${hex}`, 16)}\\b`,
+    ];
+  }).join('|'), 'gi');
+}
+
+/**
+ * Each match of pattern in text, as "file:line: match".
  * @param {string} file
  * @param {string} text
- * @param {string[]} values
+ * @param {RegExp} pattern - global
  * @returns {string[]}
  */
-function occurrences(file, text, values) {
-  const pattern = new RegExp(values.map((value) => value.replace(/[^0-9A-Za-z]/g, '\\$&')).join('|'), 'gi');
+function occurrences(file, text, pattern) {
   const name = path.relative(MOBILE_DIR, file);
   return text.split('\n').flatMap((line, index) =>
     [...line.matchAll(pattern)].map((match) => `${name}:${index + 1}: ${match[0]}`));
@@ -61,8 +115,16 @@ describe('mobile palette (spec 15)', () => {
     ]));
   });
 
-  it('has no purple of the old palette left (NFR-P3, AC-14)', () => {
-    const found = scannedFiles().flatMap(({ file, text }) => occurrences(file, text, BANNED));
+  it('can read every text file it scans', () => {
+    const problems = readScanned()
+      .filter(({ problem }) => problem)
+      .map(({ file, problem }) => `${path.relative(MOBILE_DIR, file)}: ${problem}`);
+    expect(problems).toEqual([]);
+  });
+
+  it('has no purple of the old palette left, in any spelling (NFR-P3, AC-14)', () => {
+    const pattern = spellings(BANNED);
+    const found = scannedFiles().flatMap(({ file, text }) => occurrences(file, text, pattern));
     expect(found).toEqual([]);
   });
 
@@ -75,22 +137,29 @@ describe('mobile palette (spec 15)', () => {
   });
 
   // AC-16: changing a value in src/theme.js changes every use.
-  it('writes the token values nowhere but src/theme.js (AC-16)', () => {
+  it('writes the token values nowhere but src/theme.js, in any spelling (AC-16)', () => {
+    const pattern = spellings(Object.values(colors));
     const found = scannedFiles()
       .filter(({ file }) => file !== THEME)
-      .flatMap(({ file, text }) => occurrences(file, text, Object.values(colors)));
+      .flatMap(({ file, text }) => occurrences(file, text, pattern));
     expect(found).toEqual([]);
   });
 
   // A misspelt name would be undefined, and React Native would silently draw the default colour.
+  // colors.<name> and colors['<name>'] are checked; a computed colors[name] cannot be, so it is
+  // refused (QA-PAL-2).
   it('uses only tokens src/theme.js defines, and every one of them', () => {
     const used = new Set();
+    const reads = /\bcolors(?:\.(\w+)|\[\s*(['"`])(\w+)\2\s*\]|(\[))/g;
     const unknown = scannedFiles()
       .filter(({ file }) => file !== THEME)
-      .flatMap(({ file, text }) => [...text.matchAll(/\bcolors\.(\w+)/g)]
+      .flatMap(({ file, text }) => [...text.matchAll(reads)]
         .map((match) => {
-          used.add(match[1]);
-          return Object.hasOwn(colors, match[1]) ? null : `${path.relative(MOBILE_DIR, file)}: colors.${match[1]}`;
+          const where = path.relative(MOBILE_DIR, file);
+          if (match[4]) return `${where}: computed ${match[0]}...] (use colors.<name>)`;
+          const name = match[1] || match[3];
+          used.add(name);
+          return Object.hasOwn(colors, name) ? null : `${where}: ${match[0]}`;
         })
         .filter(Boolean));
     expect(unknown).toEqual([]);
