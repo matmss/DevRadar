@@ -248,6 +248,16 @@ When("the backend's live event bus has logged that it is re-opening", { timeout:
   await backend(this).waitForLines(/^Live event bus: (tailing failed|the tailing cursor ended), re-opening/, 1, 40000);
 });
 
+// Before the backend logs anything, this is the only safe moment to signal it: a fixed delay can
+// end before Node has loaded the backend on a loaded machine (QA-S-4 flake).
+When('the backend has installed its signal handlers', STEP_TIMEOUT, async function () {
+  const handle = backend(this);
+  await eventually(() => {
+    if (handle.exit) throw new Error(`the backend ended (${JSON.stringify(handle.exit)}). Output:\n${handle.text()}`);
+    return handle.signalHandlersInstalled();
+  }, WAIT_MS, 'the backend\'s signal handlers');
+});
+
 When(/^the backend process gets (SIGTERM|SIGINT)$/, function (signal) {
   const handle = backend(this);
   expect(handle.exit, 'the backend had already ended').to.equal(null);
