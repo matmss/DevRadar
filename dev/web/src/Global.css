@@ -1,5 +1,20 @@
 @import url('https://fonts.googleapis.com/css?family=Roboto:400,700&display=swap');
 
+/*
+ * Brand colours, in one place (spec dev/docs/15-palette-spec.md, section 7): the other stylesheets
+ * use these with var(--...), so changing a value here changes every use. Filled buttons use
+ * primary, links and text buttons secondary. Greys, the error red and the success green stay where
+ * they are used. index.html (theme-color) and public/manifest.json (theme_color) cannot read these
+ * and repeat the primary value. src/palette.test.js checks both rules and that the old purple never
+ * comes back.
+ */
+:root {
+    --color-primary: #106902;
+    --color-primary-hover: #0C5201;
+    --color-secondary: #023c69;
+    --color-secondary-hover: #012A4A;
+}
+
 * {
     margin: 0;
     padding: 0;

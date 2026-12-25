@@ -51,11 +51,22 @@
   cursor: default;
 }
 
+/* "Tentar novamente" on the unavailable screen: the sign-in button's shape, in the brand's filled
+   colour (spec 15); only "Entrar com GitHub" keeps GitHub's dark. After .sign-in-button and its
+   :hover, which have the same specificity, so these win. */
+.session-unavailable-retry {
+  background: var(--color-primary);
+}
+
+.session-unavailable-retry:hover {
+  background: var(--color-primary-hover);
+}
+
 .session-unavailable-sign-out {
   margin-top: 15px;
   border: 0;
   background: none;
-  color: #7D40E7;
+  color: var(--color-secondary);
   font-size: 14px;
   font-weight: bold;
   cursor: pointer;

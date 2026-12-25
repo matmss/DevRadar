@@ -8,6 +8,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 
 import { PROFILE_MESSAGES } from '../services/profile';
+import { colors } from '../theme';
 
 function BannerButton({ testID, label, onPress, primary = false }) {
   return (
@@ -66,7 +67,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingVertical: 8,
     borderRadius: 22,
-    backgroundColor: '#8E4DFF',
+    backgroundColor: colors.primary,
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -84,12 +85,12 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderRadius: 22,
     borderWidth: 2,
-    borderColor: '#8E4DFF',
+    borderColor: colors.secondary,
     justifyContent: 'center',
     alignItems: 'center',
   },
   secondaryButtonText: {
-    color: '#8E4DFF',
+    color: colors.secondary,
     fontWeight: 'bold',
     fontSize: 16,
     textAlign: 'center',

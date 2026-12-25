@@ -12,6 +12,7 @@ import { ProfileProvider } from './ProfileContext';
 import { useSession } from './SessionContext';
 import { PROFILE_MESSAGES } from './services/profile';
 import { STATUS } from './services/sessionState';
+import { colors } from './theme';
 
 const Stack = createNativeStackNavigator();
 
@@ -51,7 +52,7 @@ function Routes() {
   if (state.status === STATUS.LOADING) {
     return (
       <View testID="session-loading" style={styles.loading}>
-        <ActivityIndicator size="large" color="#7D40E7" />
+        <ActivityIndicator size="large" color={colors.primary} />
         <Text style={styles.loadingText}>Carregando...</Text>
       </View>
     );
@@ -84,7 +85,7 @@ function Routes() {
             headerTintColor: '#FFF',
             headerBackTitleVisible: false,
             headerStyle: {
-              backgroundColor: '#7D40E7'
+              backgroundColor: colors.primary
             }
           }}
         >

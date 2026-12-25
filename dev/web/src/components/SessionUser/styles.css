@@ -25,12 +25,12 @@
 .session-user-sign-out {
   border: 0;
   background: none;
-  color: #7D40E7;
+  color: var(--color-secondary);
   font-size: 14px;
   font-weight: bold;
   cursor: pointer;
 }
 
 .session-user-sign-out:hover {
-  color: #6931CA;
+  color: var(--color-secondary-hover);
 }

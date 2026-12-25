@@ -8,7 +8,7 @@ function SessionUnavailable({ notice, onRetry, onSignOut }) {
     <section className="sign-in">
       <strong>DevRadar</strong>
       <p className="sign-in-notice" role="alert">{notice}</p>
-      <button type="button" className="sign-in-button" onClick={onRetry}>Tentar novamente</button>
+      <button type="button" className="sign-in-button session-unavailable-retry" onClick={onRetry}>Tentar novamente</button>
       <button type="button" className="session-unavailable-sign-out" onClick={onSignOut}>Sair</button>
     </section>
   );
