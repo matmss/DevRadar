@@ -430,7 +430,7 @@ Routes (`dev/backend/src/routes.js`):
   "Agora não" until the next launch or sign-in) and carries each write's outcome to `Main.js`, also
   after leaving the screen: a save shows my values on my entry and silently re-runs the last
   successful search (same centre and techs, no reconnect or announcement), a delete removes my entry.
-- Brand colours (spec `dev/docs/15-palette-spec.md`) live only in `dev/mobile/src/theme.js` and the `:root` of `dev/web/src/Global.css`: filled = primary (green), text/outline = secondary (blue), destructive = the existing red; the guard tests (`dev/web/src/palette.test.js`, `dev/tests/mobile/theme.test.js`) reject token values or the old purples written anywhere else.
+- Brand colours (spec `dev/docs/15-palette-spec.md`) live only in `dev/mobile/src/theme.js` and the `:root` of `dev/web/src/Global.css` (plus the web `theme-color`/`theme_color` literals in `index.html` and `manifest.json`, which can't read it): filled = primary (green), text/outline = secondary (blue), destructive = the existing red; the guard tests (`dev/web/src/palette.test.js`, `dev/tests/mobile/theme.test.js`) reject token values or the old purples written anywhere else.
 - Both web and mobile read their backend URL from an env var with a `localhost:3333`
   fallback: `VITE_API_URL` (web, `import.meta.env`, Vite's convention; `REACT_APP_API_URL` is no
   longer read) / `EXPO_PUBLIC_API_URL` (mobile, Expo's native convention). Both are inlined at
