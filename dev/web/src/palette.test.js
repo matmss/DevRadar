@@ -95,8 +95,9 @@ const scannedFiles = () => readScanned().filter(({ text }) => text !== undefined
 
 /**
  * One regular expression for every spelling of the colours, in any letter case: hex (also with
- * an alpha pair after it), rgb() and rgba() with commas or spaces, and the numbers 0xRRGGBB or
- * 0xAARRGGBB and their decimal values when opaque.
+ * an alpha pair after it), rgb() and rgba() with commas or spaces, and the hex numbers 0xRRGGBB,
+ * 0xRRGGBBAA and 0xAARRGGBB (in JavaScript, e.g. for a canvas). No decimal numbers: CSS and the
+ * DOM take no numeric colours, and decimals matched ordinary numbers in fractions (QA-PAL-7).
  * @param {string[]} values - "#RRGGBB"
  * @returns {RegExp}
  */
@@ -108,9 +109,7 @@ function spellings(values) {
     return [
       hash(hex),
       `\\brgba?\\(\\s*${red}${separator}${green}${separator}${blue}(?![\\d.])`,
-      `\\b0x(?:[0-9a-f]{2})?${hex}\\b`,
-      `\\b${parseInt(hex, 16)}\\b`,
-      `\\b${parseInt(`ff${hex}`, 16)}\\b`,
+      `\\b0x(?:${hex}(?:[0-9a-f]{2})?|[0-9a-f]{2}${hex})\\b`,
     ];
   }).join('|'), 'gi');
 }

@@ -70,22 +70,28 @@ const scannedFiles = () => readScanned().filter(({ text }) => text !== undefined
 
 /**
  * One regular expression for every spelling of the colours, in any letter case: hex (also with
- * an alpha pair after it), rgb() and rgba() with commas or spaces, and the numbers 0xRRGGBB or
- * 0xAARRGGBB (React Native's processed colours) and their decimal values when opaque.
+ * an alpha pair after it), rgb() and rgba() with commas or spaces, and numbers. React Native
+ * draws a number as 0xRRGGBBAA (@react-native/normalize-colors, QA-PAL-6), so that one, with any
+ * alpha, is caught; so are 0xRRGGBB (what one would write meaning the colour) and 0xAARRGGBB
+ * (processColor's native output). Decimal numbers are caught for the opaque 0xRRGGBBFF and
+ * 0xFFRRGGBB only, never inside a longer number or a fraction (QA-PAL-7: a coordinate like
+ * -23.146537 is no colour); the short decimal of 0xRRGGBB is no colour on React Native and is
+ * left out, it matched ordinary numbers.
  * @param {string[]} values - "#RRGGBB"
  * @returns {RegExp}
  */
 function spellings(values) {
   const separator = '(?:\\s*,\\s*|\\s+)';
+  const wholeNumber = (digits) => `(?<![\\w.])${digits}(?![\\w]|\\.\\d)`;
   return new RegExp(values.flatMap((value) => {
     const hex = value.slice(1).toLowerCase();
     const [red, green, blue] = [0, 2, 4].map((at) => parseInt(hex.slice(at, at + 2), 16));
     return [
       `#${hex}`,
       `\\brgba?\\(\\s*${red}${separator}${green}${separator}${blue}(?![\\d.])`,
-      `\\b0x(?:[0-9a-f]{2})?${hex}\\b`,
-      `\\b${parseInt(hex, 16)}\\b`,
-      `\\b${parseInt(`ff${hex}`, 16)}\\b`,
+      `\\b0x(?:${hex}(?:[0-9a-f]{2})?|[0-9a-f]{2}${hex})\\b`,
+      wholeNumber(parseInt(`${hex}ff`, 16)),
+      wholeNumber(parseInt(`ff${hex}`, 16)),
     ];
   }).join('|'), 'gi');
 }
@@ -146,11 +152,11 @@ describe('mobile palette (spec 15)', () => {
   });
 
   // A misspelt name would be undefined, and React Native would silently draw the default colour.
-  // colors.<name> and colors['<name>'] are checked; a computed colors[name] cannot be, so it is
-  // refused (QA-PAL-2).
+  // colors.<name> and colors['<name>'] (also with ?.) are checked; a computed colors[name] cannot
+  // be, so it is refused (QA-PAL-2).
   it('uses only tokens src/theme.js defines, and every one of them', () => {
     const used = new Set();
-    const reads = /\bcolors(?:\.(\w+)|\[\s*(['"`])(\w+)\2\s*\]|(\[))/g;
+    const reads = /\bcolors(?:\??\.(\w+)|(?:\?\.)?\[\s*(['"`])(\w+)\2\s*\]|(?:\?\.)?(\[))/g;
     const unknown = scannedFiles()
       .filter(({ file }) => file !== THEME)
       .flatMap(({ file, text }) => [...text.matchAll(reads)]
