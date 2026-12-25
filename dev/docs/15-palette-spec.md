@@ -1,6 +1,6 @@
 # Spec 15: Green and blue palette for web and mobile
 
-Status: decided 2026-12-24; ready to build 2026-12-25 (spec 14 merged); revised 2026-12-25 after the QA review (QA-PAL-1 to QA-PAL-5). User decisions in section 11.
+Status: delivered (PR #134, `9102dc7`, 2026-12-25). Decided 2026-12-24; revised 2026-12-25 after the QA review (QA-PAL-1 to QA-PAL-7). User decisions in section 11.
 
 ## 1. Problem and value
 
