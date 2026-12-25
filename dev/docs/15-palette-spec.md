@@ -1,6 +1,6 @@
 # Spec 15: Green and blue palette for web and mobile
 
-Status: decided 2026-12-24; ready to build 2026-12-25 (spec 14 merged). User decisions in section 11.
+Status: decided 2026-12-24; ready to build 2026-12-25 (spec 14 merged); revised 2026-12-25 after the QA review (QA-PAL-1 to QA-PAL-5). User decisions in section 11.
 
 ## 1. Problem and value
 
@@ -14,7 +14,7 @@ Value:
 
 ## 2. User stories
 
-- **US-1 (web).** As a web user, I want buttons in green and links in blue, so that the product has its new identity. (AC-1 to AC-5)
+- **US-1 (web).** As a web user, I want buttons in green and links in blue, so that the product has its new identity. (AC-1 to AC-5, AC-19)
 - **US-2 (mobile).** As a mobile user, I want the header, buttons and indicators in the new colours on iOS and Android, so that the app matches the web. (AC-6 to AC-12)
 - **US-3 (accessibility).** As any user, I want text and controls to stay readable and destructive actions to stay red, so that the new colours cost nothing in clarity. (AC-11, AC-13)
 - **US-4 (maintenance).** As the product owner, I want the brand colours in one place per app and a check against purple coming back, so that future changes are cheap and complete. (AC-14 to AC-18)
@@ -23,7 +23,7 @@ Suggested priority: US-1 and US-2 first, with US-3 and US-4 in the same PR. All 
 
 ## 3. Functional requirements
 
-- **FR-P1.** Web filled buttons ("Salvar", "Atualizar") shall use primary, with primary hover on pointer hover.
+- **FR-P1.** Web filled buttons ("Salvar", "Atualizar", and "Tentar novamente" on the unavailable screen since the 2026-12-25 decision) shall use primary, with primary hover on pointer hover. "Entrar com GitHub" keeps GitHub's dark (section 5).
 - **FR-P2.** Web links and text buttons (dev profile link, "Sair" in the header and on the unavailable screen) shall use secondary. Those that have a hover today (profile link, header "Sair") shall use secondary hover.
 - **FR-P3.** The web browser theme colour (`index.html` `theme-color` and `manifest.json` `theme_color`) shall be `#106902`.
 - **FR-P4.** The mobile navigation header and status bar background shall use primary. Header text and controls stay white.
@@ -41,6 +41,8 @@ Suggested priority: US-1 and US-2 first, with US-3 and US-4 in the same PR. All 
   - mobile: `dev/mobile/src`, `dev/mobile/App.js`.
   
   The failure names the file and the value.
+
+  Since the 2026-12-25 decision (QA-PAL-3), each guard catches these spellings of a banned value, in any letter case, in every file type (CSS, JS, JSX, HTML, JSON, SVG and so on): hex, also with an alpha pair after it (`#7D40E7FF`); `rgb()` and `rgba()` with commas or spaces and any spacing (`rgb(125, 64, 231)`, `rgba( 125 64 231 / 50% )`); the numbers `0xRRGGBB` and `0xAARRGGBB` (React Native's processed colours); and the decimal values of `0xRRGGBB` and `0xFFRRGGBB`. The same spellings of a section 7 token outside its theme source fail AC-16. Text files are read as UTF-8, or as UTF-16 when they start with a byte order mark; a file with a text extension that is neither fails the guard instead of being skipped, and other files that are not UTF-8 (icons, logos) are skipped as binary. Further guard rules (QA-PAL-1, QA-PAL-2): on web a `--color-*` custom property may be defined only on `Global.css`'s `:root` (anywhere else, in CSS or JS, only read with `var()`), and every `var(--...)` in CSS or JS must name a defined token; on mobile every `colors.<name>` and `colors['<name>']` must name a token of the theme module, and a computed `colors[expression]` fails. What the guards do not catch is in section 10.2.
 - **NFR-P4 (colour only).** No change to layout, spacing, fonts, copy, behaviour, testIDs or accessibility labels. No new dependency and no native change.
 
 ## 5. Scope
@@ -53,7 +55,7 @@ Out of scope:
 - The web GitHub sign-in button (`#24292e`, hover `#000`): keeps GitHub's dark colour.
 - Map tiles, default markers and callouts, system dialogs, the GitHub WebView.
 - App icons, splash, favicon and web logos.
-- Android resource files and iOS native files.
+- Android resource files and iOS native files. `dev/mobile/android/app/src/main/res/values/colors.xml` sets `colorPrimary` to `#023c69`: that is the Expo prebuild template's default, equal to secondary by coincidence, not a brand use, and stays as generated (QA-PAL-4).
 - Adding web focus outlines (`Global.css` removes them today with `outline: 0`; a separate follow-up).
 - Dark mode.
 
@@ -70,6 +72,7 @@ Line numbers are as of `main` at 61672f3. Mobile paths are relative to `dev/mobi
 | `src/components/SessionUser/styles.css:28` | "Sair" in the signed-in header | text button | `#7D40E7` | secondary |
 | `src/components/SessionUser/styles.css:35` | Its hover | text button hover | `#6931CA` | secondary hover |
 | `src/components/SignIn/styles.css:58` | "Sair" on the unavailable screen (`.session-unavailable-sign-out`) | text button | `#7D40E7` | secondary |
+| `src/components/SessionUnavailable/index.jsx:11`, new class `.session-unavailable-retry` in `src/components/SignIn/styles.css` | "Tentar novamente" on the unavailable screen (2026-12-25 decision; it shared `.sign-in-button` with "Entrar com GitHub" and keeps its shape) | filled button and its hover | `#24292e`, hover `#000` | primary, primary hover |
 | `src/components/DevItem/styles.css:44` | Dev profile link | link | `#8E4DFF` | secondary |
 | `src/components/DevItem/styles.css:50` | Its hover | link hover | `#5A2EA6` | secondary hover |
 | `index.html:7` | `theme-color` | browser theme | `#000000` | `#106902` |
@@ -159,7 +162,7 @@ Disabled and busy states. WCAG exempts inactive controls; the numbers are for in
 |---|---|
 | Web submit at 0.6 opacity on white, white text | 2.89 |
 | Outlined button at 0.6 opacity on `#F2F2F2` | 3.49 |
-| Sign-in busy at 0.7 opacity, white spinner | 3.76 |
+| Sign-in busy at 0.7 opacity, white spinner (the opacity dims the spinner too, both over `#F0F0F5`; QA-PAL-5) | 3.64 |
 
 White on today's `#7D40E7` is 5.59 and on `#8E4DFF` is 4.51, so every filled button gets more readable. Green against blue is only 1.64:1, so colour alone must never tell two things apart. Shape (filled, outlined, text) and labels do that today.
 
@@ -172,6 +175,7 @@ Web
 - **AC-3.** Given the dev list, when a dev with a GitHub profile shows, then its link is `#023c69`, and `#012A4A` on hover; and "Perfil do GitHub indisponível" stays grey.
 - **AC-4.** Given I am on the signed-in header or the unavailable screen, when "Sair" shows, then it is `#023c69`; and the header one is `#012A4A` on hover.
 - **AC-5.** Given the app is open in a mobile browser or installed, when the browser applies the theme colour, then it is `#106902`; and the GitHub sign-in button is still `#24292e` (hover `#000`).
+- **AC-19.** *(2026-12-25 decision.)* Given the unavailable screen, when "Tentar novamente" shows, then it has a `#106902` background with white text, `#0C5201` on hover, with the same shape, text and position as before; and "Entrar com GitHub" on the sign-in screen is still `#24292e` (hover `#000`).
 
 Mobile (iOS and Android)
 
@@ -186,9 +190,9 @@ Mobile (iOS and Android)
 Accessibility and quality
 
 - **AC-13.** Given any pair in the first table of section 8, when it is measured, then it meets its target.
-- **AC-14.** Given a banned value anywhere in the paths of NFR-P3, when the unit tests run on a PR, then they fail and name the file and the value.
+- **AC-14.** Given a banned value, in any spelling NFR-P3 lists, anywhere in the paths of NFR-P3, when the unit tests run on a PR, then they fail and name the file and the value.
 - **AC-15.** Given the finished change, when the unit tests run, then both guards pass.
-- **AC-16.** Given the finished change, when one searches an app's production source for the values of section 7, then each appears only in that app's theme source (the web `theme-color` and `theme_color` literals excepted), so changing a token there changes every use.
+- **AC-16.** Given the finished change, when one searches an app's production source for the values of section 7, then each appears only in that app's theme source (the web `theme-color` and `theme_color` literals excepted), so changing a token there changes every use. The search covers the spellings NFR-P3 lists and the paths it names; native files are outside them (the Android `colorPrimary` template default of section 5 is not a use).
 - **AC-17.** Given the change, when the web unit, mobile unit, Playwright, Detox and Maestro suites run, then they pass with no change to steps, testIDs or texts, and the diff changes no grey, red or layout property.
 - **AC-18.** Given the PR, when it is opened, then it carries before and after screenshots: web sign-in, signed-in form (normal and hover) and dev list; mobile sign-in, map, list, location error, no-profile banner, "Meu perfil" and delete confirmation, on both iOS and Android.
 
@@ -200,7 +204,7 @@ Accessibility and quality
 |---|---|
 | Purple gone (AC-14, AC-15) | The two unit tests; prove each fails with one purple planted |
 | Static review (AC-16, AC-17) | The diff touches colour values, their references, the theme sources and the guard tests only |
-| Web (AC-1 to AC-5) | Vitest, lint, build, Playwright; manual pass in a browser with hover |
+| Web (AC-1 to AC-5, AC-19) | Vitest, lint, build, Playwright; manual pass in a browser with hover |
 | Mobile (AC-6 to AC-12) | Jest; Maestro and Detox on the iOS simulator and Android emulator; manual pass for colours |
 | Human eye | Status bar and header on both platforms, buttons over map tiles (green parks), banner buttons, green "Atualizar" near red "Excluir meu perfil", success text near green buttons |
 
@@ -211,7 +215,7 @@ The existing suites match by text and testID and assert none of the old colour v
 - Green buttons over green areas of the map are less distinct than purple was. Check in screenshots; the shadow stays.
 - Red and green look alike with red-green colour blindness. Destructive actions are told apart by label and confirmation, which must stay.
 - Success messages are green, close to the brand colour. They stay text only, so they should not read as buttons.
-- The guard catches the listed values, not a new purple shade. Review covers that.
+- The guards catch the listed values in the spellings NFR-P3 lists, not a new purple shade. Review covers that, and the spellings they do not catch: a value split across strings or built at run time (`'#' + '8E4DFF'`), `hsl()`, percentages in `rgb()`, numeric separators (`0xFF_8E_4D_FF`), decimal values with an alpha other than opaque, CSS named colours, and a text file in an encoding other than UTF-8 or UTF-16 that still decodes as UTF-8. On mobile a second module of colour constants, or tokens destructured once (`const { primary } = colors`), is not checked by name either.
 - Android edge-to-edge may ignore the status bar background colour. The header must look right either way.
 
 ### 10.3 Notes for DEV
@@ -232,3 +236,13 @@ The existing suites match by text and testID and assert none of the old colour v
 | Q3. Shared colour source? | A (recommended): a theme module on mobile and CSS variables on web. B: replace the hex values in place | **A** |
 
 Defaults set by this spec and not objected to: the browser theme colour goes from black to green; the cool-grey backgrounds (`#E5E6F0`, `#F0F0F5`) and the success greens stay; the web GitHub button stays dark, while the mobile "Entrar com GitHub" button turns green.
+
+### User decisions (2026-12-25, after the QA review)
+
+| Question | Answer |
+|---|---|
+| Q4. The guards caught only hex spellings; the same purples as `rgb(...)` or as numbers passed (QA-PAL-3). Should they catch those too? | **Yes**: rgb()/rgba() and numeric spellings, in CSS and JS (NFR-P3) |
+| Q5. On the web unavailable screen "Tentar novamente" is GitHub's dark (it was never purple), while the same button turns green on mobile. Should the web one turn green? | **Yes**, primary with primary hover, through its own class; "Entrar com GitHub" stays dark (section 6.1, FR-P1, AC-19) |
+| Q6. Should `CLAUDE.md` get one line saying where the colours live? | **Yes, one line** under "Client responsibilities" |
+
+Also fixed in that round: §8's busy sign-in ratio (QA-PAL-5) and the note on Android's `colorPrimary` (section 5, QA-PAL-4).
