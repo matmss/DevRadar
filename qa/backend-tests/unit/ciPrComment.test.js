@@ -142,4 +142,13 @@ describe('pr.yml pr-comment job', () => {
     const post = steps.find((s) => String(s.run || '').includes('issues/comments'));
     expect(post.run).toContain(MARKER);
   });
+
+  test("the post step leaves the comment alone when the run's commit is no longer the PR's head", () => {
+    const post = steps.find((s) => String(s.run || '').includes('issues/comments'));
+    expect(post.env.SHA).toBe('${{ github.event.pull_request.head.sha }}');
+    const guard = post.run.indexOf('if [ "$head" != "$SHA" ]');
+    expect(guard).toBeGreaterThan(-1);
+    expect(guard).toBeLessThan(post.run.indexOf('issues/comments'));
+    expect(post.run).toMatch(/pulls\/\$PR" --jq \.head\.sha/);
+  });
 });
