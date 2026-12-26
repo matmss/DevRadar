@@ -425,8 +425,9 @@ Routes (`dev/backend/src/routes.js`):
   both call `Keyboard.dismiss()` first; a field with no tech after `splitTechs` sends nothing and
   shows "Digite pelo menos uma tech para buscar. Ex.: ReactJS" in `search-error`. In tests,
   react-native's Jest preset reports `fontScale` 2: set it with `Dimensions.set` where it matters.
-  Capped text (`maxFontSizeMultiplier`) is keyed by `textScaleKey(fontScale)` so it mounts again
-  after a live change: iOS keeps its old, clipped box otherwise (QA-MS-6); never key the map, the
+  Capped text (`maxFontSizeMultiplier`) is keyed by `textScaleKey(name, fontScale)` (a name unique
+  among its siblings, QA-MS-7) so it mounts again after a live change: iOS keeps its old, clipped
+  box otherwise (QA-MS-6); never key the map, the
   search field or a state holder.
   On Android a font size change while the app is open re-creates the activity (the search and list
   are lost, the text is drawn right); `fontScale` stays out of MainActivity's `configChanges`: handled
