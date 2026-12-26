@@ -836,6 +836,64 @@ Feature: Register and edit my profile from the app ("Meu perfil")
   Scenario: The text selectors of Maestro flows 03, 09 and 10 match on iOS as on Android
 ```
 
+## Feature: Mobile — map screen usability: large text, keyboard, empty search — covers FR-6.11, spec 16
+
+Automated on a device in `qa/mobile-tests/e2e/map-search.feature` (two `@nearby-list` scenarios),
+`qa/mobile-tests/e2e/large-text.feature` (`@large-text`: the text size is set before the launch,
+Android font scale 2.0 / iOS AX5, and restored in the feature's `afterAll`) and Maestro
+`11-search-empty-and-keyboard.yaml`. Everything Jest can see (which elements are capped, the
+username threshold, the row layout from 1.5, the layout without offsets, the banner's bound from a
+simulated screen height, both triggers, the empty-search rules) is in
+`dev/tests/mobile/pages/MainUsability.test.js`, `routes.test.js` and `maestroFlowTexts.test.js`.
+Jest computes no layout: the heights (AC-1, AC-3), whole words and overlaps (AC-5, AC-9, AC-10) need
+a device, with screenshots in the PR; spoken screen-reader output and third-party keyboards are a
+person's check (spec 6.4).
+
+```gherkin
+Feature: The map screen at every text size, with the keyboard and an empty search
+
+  @P1 @nearby-list
+  Scenario: Searching with an empty field asks for a tech, then a valid search fills the list
+    Given a developer matching "ReactJS" exists within 10km
+    And the app is signed in with the nearby devs list open
+    When I tap search with an empty search field
+    Then the search error should say "Digite pelo menos uma tech para buscar. Ex.: ReactJS"
+    When I enter "ReactJS" in the search field and tap search
+    Then the search error should not be shown
+    And the developer's row should appear in the list
+
+  @P2 @nearby-list
+  Scenario: The keyboard's search key runs the search
+    # typeText + the return key, no search-button tap: the row appears, and its "Ver perfil" opens
+    # the Profile screen with one tap.
+
+  @P1 @large-text
+  Scenario: At the largest text the banner's actions and a row's profile action can be reached
+    # No profile (the banner shows): the banner is at most 40% of the map screen (banner + map area,
+    # measured and logged), "Criar perfil" and "Agora não" are reached by scrolling the banner;
+    # after "ReactJS" the list shows at least 200 pt, the row's "Ver perfil" is reached by
+    # scrolling the list and opens the Profile screen.
+
+  @P1 @large-text
+  Scenario: At the largest text "Meu perfil" shows the login and "Sair" signs out
+    # "DevRadar", "Meu perfil" and "Sair" in the header, no signed-in-username; "Agora não" hides
+    # the banner; "Meu perfil" says "Conectado como e2e-mobile-user"; back, "Sair": the sign-in screen.
+
+  # Jest only
+  Scenario: Empty, spaces-only, commas-only and mixed (" , ,  ") fields send nothing, by the button or the search key
+  Scenario: The empty-search message is announced once per attempt and shown in both views
+  Scenario: An empty search keeps the results, markers, list order, subscription and the remembered last search, and announces no count
+  Scenario: Typing does not clear the message; a valid search clears it when it starts
+  Scenario: " ReactJS, " is sent as typed; 500, network errors and 503 profile_busy keep their messages
+  Scenario: Both triggers dismiss the keyboard at once, before the answer, also on failure; a silent refresh does not
+  Scenario: Only the search field, toggle, search error and banner (2.0) and the header (1.5) are capped; rows and the empty state are not
+  Scenario: The header shows the username up to font scale 1.3 and not above, and follows a change without a relaunch
+  Scenario: From font scale 1.5 a row's "Ver perfil" is below the details and the bio is whole
+  Scenario: The search form, toggle, error and list are one column with no fixed offsets; the list is at least 8 pt below
+  Scenario: The banner's maximum height is 40% of the laid-out map screen, safe area included, and it scrolls inside
+  Scenario: The text selectors of Maestro flow 11 match on iOS as on Android
+```
+
 ## Feature: The first MongoDB connection at startup is retried (Backend) — covers NFR-8, F-5
 
 Automated in `qa/backend-tests/features/startup-retry.feature` (`@startup-retry @regression`, the
