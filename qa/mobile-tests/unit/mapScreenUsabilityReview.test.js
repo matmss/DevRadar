@@ -53,6 +53,7 @@ jest.mock('../../../dev/mobile/src/SessionContext', () => ({ useSession: () => m
 
 const Location = require('expo-location');
 const { AccessibilityInfo } = require('react-native');
+const { fakeSocket } = require('socket.io-client').default;
 const { getToken } = require('../../../dev/mobile/src/services/session');
 const { default: api, setUnauthorizedHandler } = require('../../../dev/mobile/src/services/api');
 const { MESSAGES } = require('../../../dev/mobile/src/services/authErrors');
@@ -205,6 +206,47 @@ describe('@regression @P3 QA-MS-2: an empty search while a valid search is still
     // older attempt's failure is not announced over it.
     expect(text('search-error')).toEqual([NEEDS_TECH]);
     expect(announced()).not.toContain(MESSAGES.searchFailed);
+  });
+});
+
+// QA-MS-4 (re-check of DEV's QA-MS-2 fix, searchAttempt): an older VALID search that answers after
+//   a newer valid search answered still applies in full: its results replace the newer ones, the
+//   live subscription is re-opened with its techs, and it becomes the "last search" a profile save
+//   refreshes. The race itself is older than spec 16 (loadDevs never ordered its answers), but the
+//   fix now also skips its result count: the rows change to another search's results with nothing
+//   said, while the field and the last announcement are the newer search's ("Go").
+describe('@regression @P3 QA-MS-4: an older valid search answering after a newer valid search (R21, QA-MS-2 fix)', () => {
+  const GUI = { ...ANA, _id: 'gui', github_username: 'gui', name: 'Gui', techs: ['Go'] };
+  const rows = () => renderer.root
+    .findAll((node) => typeof node.type === 'string' && /^nearby-item-[^-]+$/.test(String(node.props.testID)))
+    .map((node) => node.props.testID.slice('nearby-item-'.length));
+
+  async function olderAnswersLast() {
+    const older = deferred();
+    searchAnswer = (params) => (params.techs === 'ReactJS' ? older.promise : [200, { devs: [GUI] }]);
+    await render(<ProfileProvider session={USER}><Main navigation={{ navigate: jest.fn() }} /></ProfileProvider>);
+    await press('nearby-list-toggle');
+    await type('ReactJS');
+    await press('search-button');
+    await type('Go');
+    await press('search-button');
+    expect(searches.map((params) => params.techs)).toEqual(['ReactJS', 'Go']);
+    // The newer search answered first: its results, its subscription, its count.
+    expect(rows()).toEqual(['gui']);
+    expect(fakeSocket.io.opts.query.techs).toBe('Go');
+    expect(announced()).toContain('1 dev encontrado');
+    await act(async () => { older.resolve([200, { devs: [ANA] }]); });
+    await flush();
+  }
+
+  it('the newer search\'s results stay on screen', async () => {
+    await olderAnswersLast();
+    expect(rows()).toEqual(['gui']);
+  });
+
+  it('the live subscription stays the newer search\'s', async () => {
+    await olderAnswersLast();
+    expect(fakeSocket.io.opts.query.techs).toBe('Go');
   });
 });
 
