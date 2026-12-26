@@ -742,9 +742,14 @@ describe('Main', () => {
 
   describe('search and live subscription', () => {
     let answerSearch;
+    // The /search requests sent: a check that a search was sent at all (an empty field sends
+    // none, spec 16 R19, so a test whose typing were lost would pass for nothing).
+    let sent;
     beforeEach(() => {
+      sent = [];
       const answered = new Promise((resolve) => { answerSearch = resolve; });
       api.defaults.adapter = async (config) => {
+        sent.push(config.params);
         await answered;
         return { status: 200, statusText: 'OK', headers: {}, config, data: { devs: [] } };
       };
@@ -764,6 +769,7 @@ describe('Main', () => {
       const view = await mount();
       await view.typeTechs('ReactJS');
       await view.press('search-button');
+      expect(sent).toEqual([expect.objectContaining({ techs: 'ReactJS' })]);
       getToken.mockReturnValue('token-2'); // signed out and in again meanwhile
       await act(async () => { answerSearch(); });
       await view.flush();
@@ -774,6 +780,7 @@ describe('Main', () => {
       const view = await mount();
       await view.typeTechs('ReactJS');
       await view.press('search-button');
+      expect(sent).toEqual([expect.objectContaining({ techs: 'ReactJS' })]);
       await view.unmount();
       await act(async () => { answerSearch(); });
       await view.flush();
@@ -806,10 +813,14 @@ describe('Main', () => {
       const adapter = jest.fn(api.defaults.adapter);
       api.defaults.adapter = adapter;
       await view.typeTechs('ReactJS');
+      // A tech is typed: only the missing session stops the search, not an empty field.
+      const [input] = view.byTestId('search-input');
+      expect(input.props.value).toBe('ReactJS');
       await view.press('search-button');
       await act(async () => { answerSearch(); });
       await view.flush();
       expect(adapter).not.toHaveBeenCalled();
+      expect(view.calloutText('search-error')).toEqual([]);
       expect(fakeSocket.connect).not.toHaveBeenCalled();
     });
   });

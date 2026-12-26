@@ -330,6 +330,78 @@ describe('Main: map screen usability (spec 16)', () => {
       expect(view.text('search-error')).toEqual([NEEDS_TECH]);
     });
 
+    describe('an older search answering after a newer attempt (QA-MS-2)', () => {
+      it('its failure does not replace a newer valid search\'s clean slate or announce itself', async () => {
+        const first = deferred();
+        const second = deferred();
+        const pending = [first, second];
+        searchAnswer = () => pending.shift().promise;
+        const view = await mount();
+        await view.search('ReactJS');
+        await view.search('Go');
+        expect(searches.map((params) => params.techs)).toEqual(['ReactJS', 'Go']);
+        AccessibilityInfo.announceForAccessibilityWithOptions.mockClear();
+        first.resolve([500, {}]);
+        await view.flush();
+        expect(view.has('search-error')).toBe(false);
+        expect(announced()).toEqual([]);
+        second.resolve([200, { devs: [ANA] }]);
+        await view.flush();
+        expect(announced()).toEqual(['1 dev encontrado']);
+        expect(view.markers()).toEqual(['ana']);
+      });
+
+      it('after an empty attempt its results still apply, silently, and the tech message stays', async () => {
+        const inFlight = deferred();
+        searchAnswer = () => inFlight.promise;
+        const view = await mount();
+        await view.search('ReactJS');
+        await view.search(' ');
+        AccessibilityInfo.announceForAccessibilityWithOptions.mockClear();
+        inFlight.resolve([200, { devs: [ANA] }]);
+        await view.flush();
+        expect(view.markers()).toEqual(['ana']);
+        expect(view.text('search-error')).toEqual([NEEDS_TECH]);
+        expect(announced()).toEqual([]);
+        expect(fakeSocket.connect).toHaveBeenCalledTimes(1);
+      });
+
+      it('the latest attempt\'s own failure still shows and is announced', async () => {
+        searchAnswer = () => [500, {}];
+        const view = await mount();
+        await view.search('');
+        await view.search('ReactJS');
+        expect(view.text('search-error')).toEqual([MESSAGES.searchFailed]);
+        expect(announced()).toEqual([NEEDS_TECH, MESSAGES.searchFailed]);
+      });
+
+      it('the silent refresh after a save still runs with the search that answered (spec 14 AC-28)', async () => {
+        meAnswer = () => [200, ME];
+        const inFlight = deferred();
+        searchAnswer = () => inFlight.promise;
+        const view = await mount();
+        await view.search('ReactJS');
+        await view.search('');
+        inFlight.resolve([200, { devs: [ANA, ME] }]);
+        await view.flush();
+        searchAnswer = () => [200, { devs: [ANA, ME] }];
+        AccessibilityInfo.announceForAccessibilityWithOptions.mockClear();
+        await view.report('reportProfileSaved', { ...ME, techs: ['ReactJS', 'Go'] });
+        expect(searches).toEqual([{ ...SEARCHED_AT, techs: 'ReactJS' }, { ...SEARCHED_AT, techs: 'ReactJS' }]);
+        expect(announced()).toEqual([]);
+        expect(view.text('search-error')).toEqual([NEEDS_TECH]);
+      });
+    });
+
+    it('the search key searches the field\'s own text (onSubmitEditing\'s nativeEvent.text)', async () => {
+      const view = await mount();
+      await view.type('');
+      // The field already holds "Go" when the key is pressed, before the state caught up.
+      await act(async () => { view.input().props.onSubmitEditing({ nativeEvent: { text: 'Go' } }); });
+      await view.flush();
+      expect(searches).toEqual([{ ...SEARCHED_AT, techs: 'Go' }]);
+    });
+
     it('" ReactJS, " is a valid search, sent as typed (AC-21, R21)', async () => {
       const view = await mount();
       await view.search(' ReactJS, ');

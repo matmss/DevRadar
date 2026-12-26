@@ -13,7 +13,7 @@ import { ProfileProvider } from './ProfileContext';
 import { useSession } from './SessionContext';
 import { PROFILE_MESSAGES } from './services/profile';
 import { STATUS } from './services/sessionState';
-import { HEADER_TEXT_CAP, headerShowsUsername } from './services/textScale';
+import { HEADER_TEXT_CAP, headerShowsUsername, headerUsernameMaxWidth } from './services/textScale';
 import { colors } from './theme';
 
 const Stack = createNativeStackNavigator();
@@ -21,17 +21,20 @@ const Stack = createNativeStackNavigator();
 // Header of the map: who is signed in, "Meu perfil" and "Sair" (spec 14 AC-35, AC-36; spec 16 R7 to
 // R10). The two buttons come first for the header's width: they never shrink and their text grows
 // up to HEADER_TEXT_CAP (a native navigation bar has a fixed height). The login may truncate, and
-// above font scale 1.3 it is not shown at all ("Meu perfil" says who is signed in). The font scale
+// above font scale 1.3 it is not shown at all ("Meu perfil" says who is signed in); its maximum width
+// leaves the title and the buttons their room (headerUsernameMaxWidth). The font scale
 // is read on every render, so a text size change made while the app is open applies on return.
 export function SessionHeader({ navigation }) {
   const { state, signOut } = useSession();
-  const { fontScale } = useWindowDimensions();
+  const { fontScale, width } = useWindowDimensions();
+  // At most what leaves "DevRadar" and both buttons their width (R8); none without room.
+  const usernameWidth = headerUsernameMaxWidth(width, fontScale);
   return (
     <View style={styles.header}>
-      {state.user && headerShowsUsername(fontScale) ? (
+      {state.user && headerShowsUsername(fontScale) && usernameWidth > 0 ? (
         <Text
           testID="signed-in-username"
-          style={styles.username}
+          style={[styles.username, { maxWidth: usernameWidth }]}
           numberOfLines={1}
           maxFontSizeMultiplier={HEADER_TEXT_CAP}
         >
@@ -142,7 +145,6 @@ const styles = StyleSheet.create({
   username: {
     color: '#FFF',
     marginRight: 8,
-    maxWidth: 120,
     flexShrink: 1,
   },
   headerButton: {

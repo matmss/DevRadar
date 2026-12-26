@@ -181,6 +181,19 @@ describe('Google Maps API key (BUG-016)', () => {
   });
 });
 
+// A hand edit a prebuild drops (spec 16 R10, QA-MS-1): without `fontScale` in configChanges a
+// system font size change re-creates MainActivity, and the whole React tree mounts again (search,
+// results, list view and typed techs lost).
+describe('Android font size changes (spec 16 R10)', () => {
+  it('are handled by MainActivity in place: fontScale is in its android:configChanges', () => {
+    const manifest = read(path.join(MOBILE_DIR, 'android/app/src/main/AndroidManifest.xml'));
+    const activity = (manifest.match(/<activity\b[^>]*>/g) || []).find((tag) => /android:name="\.MainActivity"/.test(tag));
+    expect(activity).toBeDefined();
+    const changes = (activity.match(/android:configChanges="([^"]*)"/) || [null, ''])[1].split('|');
+    expect(changes).toEqual(expect.arrayContaining(['fontScale', 'orientation', 'screenSize', 'uiMode']));
+  });
+});
+
 describe('API URL', () => {
   it('falls back to the local backend', () => {
     expect(API_URL).toBe(process.env.EXPO_PUBLIC_API_URL || 'http://localhost:3333');

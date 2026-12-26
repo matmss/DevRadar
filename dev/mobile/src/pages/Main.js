@@ -119,6 +119,11 @@ function Main({ navigation }) {
   // refresh once, since only the server knows whether I still match it (QA-MP2-5). Only these, not
   // live pushes: those belong to the subscription the search replaces.
   const ownChanges = useRef([]);
+  // Counts search attempts ("Buscar" or the search key, valid or not). Only the latest attempt
+  // shows and announces its outcome: an older search answering late (e.g. failing after an empty
+  // attempt said "Digite pelo menos uma tech...") never replaces the newer attempt's message
+  // (QA-MS-2). Its results still apply, as before.
+  const searchAttempt = useRef(0);
   // The map screen's height below the header, as laid out: the no-profile banner takes at most 40%
   // of it (spec 16 R4). Until the first layout, the window's height (a little more).
   const { height: windowHeight } = useWindowDimensions();
@@ -311,18 +316,26 @@ function Main({ navigation }) {
   // keyboard closes at once, whatever the search does next. A field with no tech in it (split as
   // the backend splits it: on commas, trimmed, empty parts dropped) sends nothing and says what to
   // do; the results, the search centre, the last search and the live subscription stay as they are.
-  function submitSearch() {
+  // The search key passes the field's own text (onSubmitEditing's nativeEvent.text), the button
+  // the state's.
+  function submitSearch(event) {
     Keyboard.dismiss();
-    if (splitTechs(techs).length === 0) {
+    const submitted = event && event.nativeEvent && typeof event.nativeEvent.text === 'string'
+      ? event.nativeEvent.text
+      : techs;
+    searchAttempt.current += 1;
+    const attempt = searchAttempt.current;
+    if (splitTechs(submitted).length === 0) {
       setSearchError(MESSAGES.searchNeedsTech);
       // Once per attempt, also when the same message is already on screen.
       announcePolitely(MESSAGES.searchNeedsTech);
       return;
     }
-    loadDevs();
+    loadDevs(submitted, attempt);
   }
 
-  async function loadDevs() {
+  async function loadDevs(searchedTechs, attempt) {
+    const latestAttempt = () => searchAttempt.current === attempt;
     const { latitude, longitude } = currentRegion;
     // The session this search belongs to. The socket is opened with the same token, and only if
     // it is still the session in use when the answer arrives (QA-AUTH4-1).
@@ -337,13 +350,15 @@ function Main({ navigation }) {
         params: {
           latitude,
           longitude,
-          techs,
+          techs: searchedTechs,
         }
       });
     } catch (err) {
       // A 401 already ended the session (SessionProvider shows the sign-in screen).
       if (mounted.current && !(err.response && err.response.status === 401)) {
         console.warn('Search failed:', err.response ? err.response.status : err.message);
+        // A newer attempt's message (or its clean slate) stays.
+        if (!latestAttempt()) return;
         const failure = requestFailureMessage(err, MESSAGES.searchFailed);
         setSearchError(failure);
         // accessibilityRole="alert" alone is not spoken (QA-N17-3).
@@ -361,9 +376,10 @@ function Main({ navigation }) {
     const missed = ownChanges.current.slice(ownChangesBefore);
     setDevs(Array.isArray(found) ? missed.reduce((list, change) => change.apply(list), found) : found);
     setSearchCentre({ latitude, longitude });
-    lastSearch.current = { latitude, longitude, techs, token };
-    announcePolitely(resultCountMessage(Array.isArray(found) ? found.length : 0));
-    connect(latitude, longitude, techs, token);
+    lastSearch.current = { latitude, longitude, techs: searchedTechs, token };
+    // Only for the latest attempt: after a newer one, what it said stays the last word.
+    if (latestAttempt()) announcePolitely(resultCountMessage(Array.isArray(found) ? found.length : 0));
+    connect(latitude, longitude, searchedTechs, token);
     // A save it missed may make me match it or not any more (AC-28): ask again, silently. Never
     // for deletes only: their answer could only bring my entry back.
     if (missed.some(change => change.kind === PROFILE_CHANGE.SAVED)) refreshLastSearch();

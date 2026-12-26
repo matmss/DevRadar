@@ -31,6 +31,36 @@ export function headerShowsUsername(fontScale) {
   return !(fontScale > HEADER_USERNAME_MAX_SCALE);
 }
 
+// The header's width budget (R7, R8), from conservative estimates of the texts' widths at font
+// scale 1 (Android: title Roboto Medium 20 sp about 86 dp, "Meu perfil" + "Sair" bold 16 sp about
+// 100 dp; iOS: SF 17 pt semibold about 77 pt, the buttons about 105 pt). The title and the right
+// side are separate native views, so the title cannot take width back from the username: the
+// username's maximum width leaves the title and both buttons their room instead.
+const HEADER_SIDES = 40; // the bar's insets (16 + 16) and the gap before the right side
+const HEADER_TITLE_AT_1 = 90;
+const HEADER_BUTTON_TEXTS_AT_1 = 105;
+const HEADER_BUTTON_PADDING = 32; // 8 + 8 per button
+const HEADER_USERNAME_GAP = 8; // the username's marginRight
+export const HEADER_USERNAME_MAX_WIDTH = 120;
+// Narrower than this, the username could not show a letter and its ellipsis: not shown.
+export const HEADER_USERNAME_MIN_WIDTH = 24;
+
+/**
+ * The widest the header's username may be so that "DevRadar" and both buttons keep their room
+ * (R8: the title whole on screens 375 pt / dp wide or more). With the default caps this is 100 at
+ * 375 wide and scale 1, 41 at 375 and 1.3, 77 at 411 (Pixel 6a) and 1.3.
+ * @param {number} windowWidth in pt / dp
+ * @param {number} fontScale
+ * @returns {number} 0 when there is no room (the username is then not shown)
+ */
+export function headerUsernameMaxWidth(windowWidth, fontScale) {
+  const scale = Math.min(Number.isFinite(fontScale) && fontScale > 0 ? fontScale : 1, HEADER_TEXT_CAP);
+  const room = windowWidth - HEADER_SIDES - (HEADER_TITLE_AT_1 + HEADER_BUTTON_TEXTS_AT_1) * scale
+    - HEADER_BUTTON_PADDING - HEADER_USERNAME_GAP;
+  const width = Math.min(HEADER_USERNAME_MAX_WIDTH, Math.floor(room));
+  return width >= HEADER_USERNAME_MIN_WIDTH ? width : 0;
+}
+
 /**
  * @param {number} fontScale
  * @returns {boolean} whether a list row stacks "Ver perfil" below its details (R14)

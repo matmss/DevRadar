@@ -97,9 +97,9 @@ let renderer;
 // The system font scale, as useWindowDimensions() reads it (react-native's Jest preset starts at
 // 2). Restored after each test.
 const DIMENSIONS = { window: Dimensions.get('window'), screen: Dimensions.get('screen') };
-function setFontScale(fontScale) {
+function setFontScale(fontScale, width = DIMENSIONS.window.width) {
   act(() => {
-    Dimensions.set({ window: { ...DIMENSIONS.window, fontScale }, screen: { ...DIMENSIONS.screen, fontScale } });
+    Dimensions.set({ window: { ...DIMENSIONS.window, fontScale, width }, screen: { ...DIMENSIONS.screen, fontScale, width } });
   });
 }
 afterEach(() => {
@@ -587,6 +587,46 @@ describe('routes: the map header at every text size (spec 16)', () => {
     expect(line.props.children).toBe('Conectado como gaearon');
     expect(line.props.numberOfLines).toBeUndefined();
     expect(line.props.maxFontSizeMultiplier).toBeUndefined();
+  });
+
+  it.each([
+    // [window width, font scale, the username's maximum width (0: not shown)]
+    [375, 1, 100],
+    [375, 1.15, 70],
+    [375, 1.3, 41],
+    [411, 1.3, 77],
+    [402, 1, 120],
+    [320, 1.3, 0],
+  ])('%s wide at font scale %s: the username is at most %s wide, leaving "DevRadar" and the buttons their room (R8)', async (width, scale, maxWidth) => {
+    setFontScale(scale, width);
+    await launch();
+    const [login] = byTestId('signed-in-username');
+    if (maxWidth === 0) {
+      expect(login).toBeUndefined();
+    } else {
+      expect(StyleSheet.flatten(login.props.style).maxWidth).toBe(maxWidth);
+      expect(login.props.numberOfLines).toBe(1);
+    }
+    // The buttons are there whatever the width.
+    expect(byTestId('my-profile-button')).toHaveLength(1);
+    expect(byTestId('sign-out-button')).toHaveLength(1);
+  });
+
+  it('"Meu perfil" says who is signed in also when GET /devs/me fails (QA-MS-3)', async () => {
+    setFontScale(2);
+    const adapter = api.defaults.adapter;
+    api.defaults.adapter = async (config) => {
+      if (config.url === '/devs/me') {
+        throw Object.assign(new Error('Request failed with status code 500'), {
+          config, response: { status: 500, statusText: '500', headers: {}, config, data: { code: 'internal_error' } },
+        });
+      }
+      return adapter(config);
+    };
+    await launch();
+    await press('my-profile-button');
+    expect(byTestId('profile-load-error')).toHaveLength(1);
+    expect(byTestId('profile-signed-in-as')[0].props.children).toBe('Conectado como gaearon');
   });
 
   it('"Sair" still signs out at the largest text', async () => {
