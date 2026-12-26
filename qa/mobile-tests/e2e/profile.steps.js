@@ -1,6 +1,6 @@
 const path = require('path');
 const { defineFeature, loadFeature } = require('jest-cucumber');
-const { device, element, by, waitFor, expect } = require('detox');
+const { element, by, waitFor, expect } = require('detox');
 
 const { DEVICE_LOCATION, E2E_USER_LOGIN } = require('./support/e2e-config');
 const seed = require('./support/seed');
@@ -12,6 +12,7 @@ const {
   waitForMap,
   search,
   openNearbyList,
+  goBackToMap,
   rowId,
   expectRow,
 } = require('./support/app');
@@ -137,46 +138,6 @@ async function removeChip(tech) {
 
 async function expectProfileText(text) {
   await waitFor(element(by.text(text))).toExist().withTimeout(15000);
-}
-
-/**
- * Back from "Meu perfil" to the map screen, in whichever view it was left (map or list: the search
- * field is on screen in both, the map is covered by the list). Android: the system back (a first press may only close the
- * keyboard). iOS: the header's back button. native-stack v7 ignores `headerBackTitleVisible`, and
- * UIKit labels the button with the map's title ("DevRadar") when it fits, else the system "Back"
- * ("Voltar" on a Portuguese simulator); so: those labels, then the navigation bar's only button
- * by its UIKit class ("Meu perfil" has no header buttons of its own), then the edge swipe.
- */
-async function goBackToMap() {
-  if (device.getPlatform() === 'android') {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      await device.pressBack();
-      try {
-        await waitFor(element(by.id('my-profile-screen'))).not.toExist().withTimeout(3000);
-        break;
-      } catch (err) {
-        // the keyboard was open
-      }
-    }
-  } else {
-    const backButtons = [
-      ...['DevRadar', 'Back', 'Voltar'].map((label) => by.label(label).and(by.traits(['button']))),
-      by.type('_UIButtonBarButton'),
-    ];
-    let back = false;
-    for (const matcher of backButtons) {
-      try {
-        await element(matcher).atIndex(0).tap();
-        back = true;
-        break;
-      } catch (err) {
-        // not this one
-      }
-    }
-    if (!back) await element(by.id('my-profile-screen')).swipe('right', 'fast', 0.8, 0.02, 0.5);
-  }
-  await waitFor(element(by.id('my-profile-screen'))).not.toExist().withTimeout(10000);
-  await waitFor(element(by.id('search-input'))).toBeVisible().withTimeout(10000);
 }
 
 /** My own profile as the backend stores it (GET /devs/me), required to exist. */

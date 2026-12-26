@@ -1,8 +1,10 @@
 /**
  * Launching and driving the app in Detox scenarios, shared by every *.steps.js file (moved here
- * unchanged from map-search.steps.js when profile.steps.js, spec 14, needed the same launch). Each
- * steps file gets its own copy of this module's state (Jest isolates modules per test file), and
- * calls restoreEmulatorSettings() in its own afterAll.
+ * unchanged from map-search.steps.js when profile.steps.js, spec 14, needed the same launch;
+ * goBackToMap moved unchanged from profile.steps.js when large-text.steps.js, spec 16, needed it).
+ * Each steps file gets its own copy of this module's state (Jest isolates modules per test file),
+ * and calls restoreEmulatorSettings() in its own afterAll (large-text.steps.js also
+ * restoreTextSize()).
  */
 const { execFileSync } = require('child_process');
 const { device, element, by, waitFor, expect } = require('detox');
@@ -77,6 +79,52 @@ function restoreEmulatorSettings() {
   // Android writes app-ops to disk with a delay: an emulator stopped soon after the run would
   // boot with the mock location still allowed. Save them now.
   attempt('app-ops on disk', () => adb('shell', 'appops', 'write-settings'));
+}
+
+/**
+ * The device's text size (spec dev/docs/16-map-screen-usability-spec.md 6.2, large-text.feature):
+ * "largest text" is Android font scale 2.0 and iOS AX5. Device-wide, like the settings above: the
+ * original value is recorded before the first change and restored by restoreTextSize() (called in
+ * the feature's afterAll, which also runs after a failed scenario). A run killed before that leaves
+ * it set: README.md "Emulator settings" has the commands to undo it.
+ */
+const LARGEST_TEXT = { android: '2.0', ios: 'accessibility-extra-extra-extra-large' };
+// iOS's default text size, for a simulator that reported none.
+const IOS_DEFAULT_TEXT = 'large';
+let textSizeOriginal = null;
+
+/** xcrun simctl, answering its output (trimmed). */
+function simctl(...args) {
+  return execFileSync('xcrun', ['simctl', ...args]).toString().trim();
+}
+
+/** Sets the largest text size; the app picks it up on its next launch (launchSignedIn). */
+function setLargestTextSize() {
+  if (device.getPlatform() === 'android') {
+    if (textSizeOriginal === null) textSizeOriginal = adbOutput('shell', 'settings', 'get', 'system', 'font_scale');
+    adb('shell', 'settings', 'put', 'system', 'font_scale', LARGEST_TEXT.android);
+  } else {
+    if (textSizeOriginal === null) textSizeOriginal = simctl('ui', device.id, 'content_size');
+    simctl('ui', device.id, 'content_size', LARGEST_TEXT.ios);
+  }
+}
+
+/** Puts back the text size recorded by setLargestTextSize(), if it changed it. Never throws. */
+function restoreTextSize() {
+  if (textSizeOriginal === null) return;
+  const original = textSizeOriginal;
+  textSizeOriginal = null;
+  try {
+    if (device.getPlatform() === 'android') {
+      if (original === 'null' || original === '') adb('shell', 'settings', 'delete', 'system', 'font_scale');
+      else adb('shell', 'settings', 'put', 'system', 'font_scale', original);
+    } else {
+      const known = /^(extra-small|small|medium|large|extra-large|extra-extra-large|extra-extra-extra-large|accessibility-[a-z-]+)$/;
+      simctl('ui', device.id, 'content_size', known.test(original) ? original : IOS_DEFAULT_TEXT);
+    }
+  } catch (err) {
+    console.warn(`Could not restore the device's text size (${original}): ${err.message}`);
+  }
 }
 
 /**
@@ -209,6 +257,46 @@ async function openNearbyList() {
   await waitFor(element(by.id('nearby-list'))).toBeVisible().withTimeout(10000);
 }
 
+/**
+ * Back from "Meu perfil" to the map screen, in whichever view it was left (map or list: the search
+ * field is on screen in both, the map is covered by the list). Android: the system back (a first press may only close the
+ * keyboard). iOS: the header's back button. native-stack v7 ignores `headerBackTitleVisible`, and
+ * UIKit labels the button with the map's title ("DevRadar") when it fits, else the system "Back"
+ * ("Voltar" on a Portuguese simulator); so: those labels, then the navigation bar's only button
+ * by its UIKit class ("Meu perfil" has no header buttons of its own), then the edge swipe.
+ */
+async function goBackToMap() {
+  if (device.getPlatform() === 'android') {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await device.pressBack();
+      try {
+        await waitFor(element(by.id('my-profile-screen'))).not.toExist().withTimeout(3000);
+        break;
+      } catch (err) {
+        // the keyboard was open
+      }
+    }
+  } else {
+    const backButtons = [
+      ...['DevRadar', 'Back', 'Voltar'].map((label) => by.label(label).and(by.traits(['button']))),
+      by.type('_UIButtonBarButton'),
+    ];
+    let back = false;
+    for (const matcher of backButtons) {
+      try {
+        await element(matcher).atIndex(0).tap();
+        back = true;
+        break;
+      } catch (err) {
+        // not this one
+      }
+    }
+    if (!back) await element(by.id('my-profile-screen')).swipe('right', 'fast', 0.8, 0.02, 0.5);
+  }
+  await waitFor(element(by.id('my-profile-screen'))).not.toExist().withTimeout(10000);
+  await waitFor(element(by.id('search-input'))).toBeVisible().withTimeout(10000);
+}
+
 /** The testID of developer `dev`'s row in the list (a real view on both platforms, BUG-017). */
 function rowId(dev) {
   return `nearby-item-${dev._id}`;
@@ -222,12 +310,15 @@ async function expectRow(dev) {
 module.exports = {
   SCREEN_TIMEOUT_MS,
   restoreEmulatorSettings,
+  setLargestTextSize,
+  restoreTextSize,
   launchAppWithRetry,
   setDeviceLocation,
   launchSignedIn,
   waitForMap,
   search,
   openNearbyList,
+  goBackToMap,
   rowId,
   expectRow,
 };

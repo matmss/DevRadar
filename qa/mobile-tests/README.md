@@ -3,9 +3,9 @@
 Three kinds of mobile tests live here:
 
 - `unit/`: QA-owned Jest tests for the app (no device). `npm run unit`, on every PR.
-- `e2e/`: Detox + jest-cucumber scenarios (`map-search.feature`, `profile.feature`), on an
-  emulator/simulator. Launch, location and list helpers shared by the steps files are in
-  `e2e/support/app.js`.
+- `e2e/`: Detox + jest-cucumber scenarios (`map-search.feature`, `profile.feature`,
+  `large-text.feature`), on an emulator/simulator. Launch, location, text size, list and back
+  helpers shared by the steps files are in `e2e/support/app.js`.
 - `maestro/`: Maestro flows, black-box by visible text and testID, on an emulator/simulator.
 
 The device runs stay manual (not in `pr.yml`). Last runs, 2026-12-23: Android (`Pixel_6a_API_34`)
@@ -16,7 +16,10 @@ Xcode 26.3) Detox 13/13 (the `@markers` scenarios included), Maestro 9/9 (flow `
 delivery 2 (2026-12-24: delete, the no-profile banner, the map refresh): `profile.feature` (7
 scenarios, "Meu perfil"), flows `09` (now from the banner), `10` (new) and `03` (now also "Meu
 perfil"), and flows `01`, `02`, `07` and `08` with the banner on screen; expected counts then:
-Detox Android 16 passed, 4 skipped; iOS 20/20; Maestro 11/11.
+Detox Android 16 passed, 4 skipped; iOS 20/20; Maestro 11/11. Not run on a device yet with spec
+`dev/docs/16-map-screen-usability-spec.md` (2026-12-25: large text, keyboard, empty search): two
+new `@nearby-list` scenarios in `map-search.feature`, `large-text.feature` (2 scenarios) and flow
+`11` (new); expected counts then: Detox Android 20 passed, 4 skipped; iOS 24/24; Maestro 12/12.
 
 ## Mobile E2E sign-in
 
@@ -174,6 +177,19 @@ adb shell appops write-settings                           # save it now: Android
 Run the last line before stopping the emulator: Android saves app-ops to disk with a delay, so an
 emulator stopped right after the `appops set` boots with mock locations still allowed.
 
+**Text size (`large-text.feature`, spec 16):** its steps set the largest text size before the
+app's launch, Android `adb shell settings put system font_scale 2.0`, iOS
+`xcrun simctl ui <udid> content_size accessibility-extra-extra-extra-large`, and put the recorded
+original back in the feature's `afterAll` (also after a failed scenario). After a killed run, undo it
+by hand: `adb shell settings put system font_scale 1.0` (or `settings delete system font_scale` if
+it was unset), `xcrun simctl ui booted content_size large`. The steps log the measured banner, map
+area and list heights (`[large-text <platform>] ...` lines) and check the spec's targets (banner at
+most 40% of the map screen, at least 200 pt of list); with `--take-screenshots manual` (or `all`)
+they also save `large-text-*` screenshots in Detox's artifacts for the PR. The map area is measured
+by `map-overlay`, the view over the map holding the search form, the toggle, the error and the list;
+the header title is `map-header-title` and "Meu perfil" says `profile-signed-in-as` ("Conectado como
+<login>"): above font scale 1.3 the header has no `signed-in-username`.
+
 **Markers on Android (BUG-017):** Google Maps draws markers and callouts itself, so their testIDs
 are no views Detox or Maestro can find, and no marker showed with the placeholder key (BUG-016).
 The `@markers` scenarios are skipped on Android (`E2E_ANDROID_MARKERS=1` runs them; `.detoxrc.js`
@@ -186,8 +202,12 @@ platforms: `nearby-item-<_id>` (row), `nearby-item-name-<_id>`, `nearby-item-tec
 `nearby-item-profile-<_id>` (the only thing that opens the profile), `nearby-item-no-profile-<_id>`
 (stale or invalid login), `nearby-list`, `nearby-list-empty` (also before any search). The
 `@nearby-list` scenarios (Android and iOS) and the list checks in flows `02`, `07` and `08` use them.
-Open the list before searching in a new flow: on iOS the keyboard stays open after typing (the
-toggle is at the top, so it stays reachable, but rows low on the screen may be covered). On iOS a
+Open the list before searching in a new flow: on iOS the keyboard stays open while typing (the
+toggle is at the top, so it stays reachable, but rows low on the screen may be covered). Since spec
+16 the app closes the keyboard itself when a search starts, from `search-button` or the keyboard's
+search key (`returnKeyType="search"`: Detox `tapReturnKey()`, Maestro `pressKey: Enter`, flow `11`),
+and a search with no tech in the field sends nothing and shows "Digite pelo menos uma tech para
+buscar. Ex.: ReactJS" in `search-error`: type a tech before `search-button` in a new flow. On iOS a
 row's details are one accessibility element, so Maestro matches its text by a regex that starts with
 the name (`"E2E e2e-react-dev.*"`); Detox finds the inner testIDs on both platforms.
 
@@ -239,6 +259,7 @@ in through `maestro/subflows/launch-signed-in.yaml` and seed data with `maestro/
 | `08-nearby-list-profile` | the list view before a search (empty text), then "ReactJS": the row's "Ver perfil" opens the Profile screen |
 | `09-profile-register` | no profile: the banner's "Criar perfil", add "ReactJS" as a chip, "Salvar" with the device position ("Perfil criado"), back to the map: no banner, my own row after a "ReactJS" search |
 | `10-profile-edit-delete` | seeded profile (ReactJS, Go): my row in the list, "Meu perfil", remove "Go", add "Rust", "Atualizar"; "Excluir meu perfil", "Confirmar exclusão" ("Perfil excluído", registration mode); back on the list: my row gone without a search, the banner back |
+| `11-search-empty-and-keyboard` | the list view, "Buscar" with an empty field: "Digite pelo menos uma tech para buscar. Ex.: ReactJS", no search; then "ReactJS" and the keyboard's enter key: the row, whose "Ver perfil" opens the Profile screen with no `hideKeyboard` |
 | `manual/sign-in-with-github.yaml` | the REAL GitHub sign-in (needs an OAuth App and a test account, not run by `npm run maestro`) |
 
 ## Running (iOS)
@@ -257,8 +278,8 @@ npm run metro:e2e:ios
 npm run build:ios
 npx detox build-framework-cache            # first Detox run with this Xcode only
 
-# 3a. Detox: E2E backend, boots the simulator (DETOX_IOS_DEVICE, default "iPhone 17"), runs all 13
-#     scenarios, @markers and @nearby-list included.
+# 3a. Detox: E2E backend, boots the simulator (DETOX_IOS_DEVICE, default "iPhone 17"), runs every
+#     scenario, @markers, @nearby-list and @large-text included.
 npm run test:ios -- --headless
 # 3b. Maestro (boot the simulator and install the app first, e.g. by a Detox run, or
 #     xcrun simctl boot "iPhone 17" && xcrun simctl install booted ../../dev/mobile/ios/build/Build/Products/Debug-iphonesimulator/mobile.app)
@@ -286,7 +307,8 @@ What differs from Android, all handled by the steps and flows:
   (`subflows/launch-signed-in.yaml` picks per platform); both tools grant it with
   `simctl privacy` before the launch, so no system alert shows.
 - **Keyboard:** Maestro cannot hide the iOS keyboard (`hideKeyboard` fails); flows `02`/`07` hide
-  it on Android only, the search button stays reachable above it.
+  it on Android only, the search button stays reachable above it. Since spec 16 the app closes it
+  when a search starts (flow `11` relies on that: `pressKey: Enter`, then a row's "Ver perfil").
 - **Sign-in cancelled (`04`):** iOS first asks whether the app may use the backend's host to sign
   in; the flow answers "Cancel", which the app reports as "Login cancelado".
 - **Live push (`07`, Detox live scenario):** the iOS app's WebSocket sends

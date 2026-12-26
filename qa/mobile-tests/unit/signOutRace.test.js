@@ -116,6 +116,9 @@ describe('control: a search answered while signed in', () => {
       renderer = TestRenderer.create(<SessionProvider><Screens /></SessionProvider>);
     });
     await flush();
+    // A tech first: an empty field sends no search (spec 16 R19).
+    const [searchInput] = renderer.root.findAll((node) => node.props.testID === 'search-input' && typeof node.props.onChangeText === 'function');
+    await act(async () => { searchInput.props.onChangeText('ReactJS'); });
     const searchButton = renderer.root.findByProps({ testID: 'search-button' });
     await act(async () => { searchButton.props.onPress(); });
     await flush();
@@ -154,6 +157,9 @@ describe('@regression @P2 QA-AUTH4-1: "Sair" while GET /search is in flight', ()
     expect(session.state.status).toBe(STATUS.SIGNED_IN);
 
     // Tap search (the request is now in flight), then "Sair" before the answer arrives.
+    // A tech first: an empty field sends no search (spec 16 R19).
+    const [searchInput] = renderer.root.findAll((node) => node.props.testID === 'search-input' && typeof node.props.onChangeText === 'function');
+    await act(async () => { searchInput.props.onChangeText('ReactJS'); });
     const searchButton = renderer.root.findByProps({ testID: 'search-button' });
     await act(async () => { searchButton.props.onPress(); });
     await act(async () => session.signOut());
