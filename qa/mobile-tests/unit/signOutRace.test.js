@@ -140,10 +140,12 @@ describe('@regression @P2 QA-AUTH4-1: "Sair" while GET /search is in flight', ()
     warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
 
     const searchAnswered = new Promise((resolve) => { answerSearch = resolve; });
+    let searchesSent = 0;
     api.defaults.adapter = async (config) => {
       const ok = (data) => ({ status: 200, statusText: 'OK', headers: {}, config, data });
       if (config.url === '/auth/me') return ok(USER);
       if (config.url === '/search') {
+        searchesSent += 1;
         await searchAnswered;
         return ok({ devs: [] });
       }
@@ -162,6 +164,9 @@ describe('@regression @P2 QA-AUTH4-1: "Sair" while GET /search is in flight', ()
     await act(async () => { searchInput.props.onChangeText('ReactJS'); });
     const searchButton = renderer.root.findByProps({ testID: 'search-button' });
     await act(async () => { searchButton.props.onPress(); });
+    // The race needs the request in flight: without it both checks below pass for nothing (an
+    // empty field sends no search since spec 16).
+    expect(searchesSent).toBe(1);
     await act(async () => session.signOut());
     expect(session.state).toEqual({ status: STATUS.SIGNED_OUT, user: null, notice: null });
     fakeSocket.connect.mockClear();

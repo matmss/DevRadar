@@ -1,0 +1,240 @@
+// QA, spec 16 review (map screen usability: large text, keyboard, empty search; spec
+// dev/docs/16-map-screen-usability-spec.md). DEV's own tests are
+// dev/tests/mobile/pages/MainUsability.test.js and dev/tests/mobile/routes.test.js; these cover
+// what they don't.
+//
+// QA-MS-2: a valid search still in flight when the user runs an empty search. The empty attempt
+//   shows "Digite pelo menos uma tech para buscar. Ex.: ReactJS" (R19, AC-17); when the older
+//   search then fails, its late failure replaces that message with "Não foi possível buscar devs,
+//   tente novamente" (and announces it), although no search was started after the empty attempt
+//   (R20: the message clears only when a valid search starts). The user's latest attempt now reads
+//   like a network failure, which is what US-5 set out to avoid.
+// QA-MS-3: "Meu perfil" says "Conectado como <login>" only once its GET /devs/me answered. While it
+//   loads, and when that read fails (the error with "Tentar novamente"), the screen has no
+//   `profile-signed-in-as`, so above font scale 1.3 (the header shows no username, R9) nothing on
+//   screen says who is signed in. R9: "Meu perfil" shows it at every text size; AC-6.
+//
+// Real Main, MyProfile, ProfileProvider and api service (a fake HTTP adapter); expo-location, the
+// session token and useSession are mocked, as in DEV's tests.
+import React from 'react';
+import { Dimensions, Keyboard } from 'react-native';
+import TestRenderer, { act } from 'react-test-renderer';
+
+jest.setTimeout(30000);
+
+jest.mock('expo-location', () => ({
+  requestForegroundPermissionsAsync: jest.fn(),
+  getForegroundPermissionsAsync: jest.fn(),
+  getCurrentPositionAsync: jest.fn(),
+  Accuracy: { Lowest: 1, Low: 2, Balanced: 3, High: 4, Highest: 5, BestForNavigation: 6 },
+}));
+jest.mock('react-native-maps', () => {
+  const { View } = require('react-native');
+  const Stub = ({ children }) => children || null;
+  return { __esModule: true, default: View, Marker: Stub, Callout: Stub };
+});
+jest.mock('@expo/vector-icons', () => ({ MaterialIcons: () => null }));
+jest.mock('socket.io-client', () => {
+  const fakeSocket = {
+    auth: undefined,
+    io: { opts: {} },
+    on: jest.fn(),
+    off: jest.fn(),
+    connect: jest.fn(),
+    disconnect: jest.fn(),
+  };
+  const factory = () => fakeSocket;
+  factory.fakeSocket = fakeSocket;
+  return { __esModule: true, default: factory };
+});
+jest.mock('../../../dev/mobile/src/services/session', () => ({ getToken: jest.fn() }));
+const mockSession = { signOut: jest.fn(), state: { status: 'signed_in', user: { github_id: 810438, github_username: 'gaearon' } } };
+jest.mock('../../../dev/mobile/src/SessionContext', () => ({ useSession: () => mockSession }));
+
+const Location = require('expo-location');
+const { AccessibilityInfo } = require('react-native');
+const { getToken } = require('../../../dev/mobile/src/services/session');
+const { default: api, setUnauthorizedHandler } = require('../../../dev/mobile/src/services/api');
+const { MESSAGES } = require('../../../dev/mobile/src/services/authErrors');
+const { ProfileProvider } = require('../../../dev/mobile/src/ProfileContext');
+const { default: Main } = require('../../../dev/mobile/src/pages/Main');
+const { default: MyProfile } = require('../../../dev/mobile/src/pages/MyProfile');
+
+const USER = { github_id: 810438, github_username: 'gaearon' };
+const POSITION = { coords: { latitude: -23.5505, longitude: -46.6333 } };
+const NEEDS_TECH = 'Digite pelo menos uma tech para buscar. Ex.: ReactJS';
+const NOT_FOUND = [404, { error: 'Developer not found', code: 'dev_not_found', details: [] }];
+const ANA = {
+  _id: 'ana',
+  github_username: 'ana',
+  name: 'Ana',
+  bio: '',
+  techs: ['ReactJS'],
+  location: { type: 'Point', coordinates: [-46.64, -23.56] },
+};
+
+// The system font scale, as useWindowDimensions() reads it. Restored after each test.
+const DIMENSIONS = { window: Dimensions.get('window'), screen: Dimensions.get('screen') };
+function setFontScale(fontScale) {
+  act(() => {
+    Dimensions.set({ window: { ...DIMENSIONS.window, fontScale }, screen: { ...DIMENSIONS.screen, fontScale } });
+  });
+}
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((res) => { resolve = res; });
+  return { promise, resolve };
+}
+
+// --- Fake backend: GET /devs/me and GET /search ---------------------------------------------------
+let meAnswer;
+let searchAnswer;
+let searches;
+let meReads;
+function installBackend() {
+  api.defaults.adapter = async (config) => {
+    let answer;
+    if (config.url === '/devs/me') {
+      meReads += 1;
+      answer = await meAnswer();
+    } else if (config.url === '/search') {
+      searches.push({ ...config.params });
+      answer = await searchAnswer(config.params);
+    } else throw Object.assign(new Error(`unexpected ${config.url}`), { config });
+    const [status, data] = answer;
+    const response = { status, statusText: String(status), headers: {}, config, data };
+    if (status === 0) throw Object.assign(new Error('Network Error'), { config, code: 'ERR_NETWORK' });
+    if (status >= 400) throw Object.assign(new Error(`Request failed with status code ${status}`), { config, response });
+    return response;
+  };
+}
+
+let renderer;
+async function flush() {
+  for (let i = 0; i < 3; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  }
+}
+async function render(element) {
+  await act(async () => {
+    renderer = TestRenderer.create(element, { createNodeMock: (node) => ({ testID: node.props.testID }) });
+  });
+  await flush();
+}
+const byTestId = (testID) => renderer.root.findAll((node) => node.props.testID === testID && typeof node.type === 'string');
+const text = (testID) => byTestId(testID).map((node) => node.props.children);
+function pressable(testID) {
+  const found = renderer.root.findAll((node) => node.props.testID === testID && typeof node.props.onPress === 'function');
+  if (found.length === 0) throw new Error(`Nothing to press with testID ${testID}`);
+  return found[found.length - 1];
+}
+async function press(testID) {
+  await act(async () => { pressable(testID).props.onPress(); });
+  await flush();
+}
+async function type(value) {
+  const [input] = renderer.root.findAll((node) => node.props.testID === 'search-input' && typeof node.props.onChangeText === 'function');
+  await act(async () => { input.props.onChangeText(value); });
+}
+const announced = () => AccessibilityInfo.announceForAccessibilityWithOptions.mock.calls.map(([message]) => message);
+
+let warn;
+let dismiss;
+beforeEach(() => {
+  jest.clearAllMocks();
+  warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  dismiss = jest.spyOn(Keyboard, 'dismiss');
+  getToken.mockReturnValue('token-1');
+  [
+    Location.requestForegroundPermissionsAsync,
+    Location.getForegroundPermissionsAsync,
+    Location.getCurrentPositionAsync,
+    AccessibilityInfo.announceForAccessibility,
+    AccessibilityInfo.announceForAccessibilityWithOptions,
+  ].forEach((mock) => mock.mockReset());
+  Location.requestForegroundPermissionsAsync.mockResolvedValue({ granted: true, status: 'granted', canAskAgain: true });
+  Location.getForegroundPermissionsAsync.mockResolvedValue({ granted: true, status: 'granted', canAskAgain: true });
+  Location.getCurrentPositionAsync.mockResolvedValue(POSITION);
+  searches = [];
+  meReads = 0;
+  meAnswer = () => NOT_FOUND;
+  searchAnswer = () => [200, { devs: [] }];
+  installBackend();
+  setUnauthorizedHandler(jest.fn());
+  setFontScale(1);
+});
+afterEach(async () => {
+  if (renderer) await act(async () => renderer.unmount());
+  renderer = null;
+  setUnauthorizedHandler(null);
+  dismiss.mockRestore();
+  warn.mockRestore();
+  Dimensions.set(DIMENSIONS);
+});
+
+describe('@regression @P3 QA-MS-2: an empty search while a valid search is still in flight (R19, R20, AC-17)', () => {
+  async function emptyAttemptDuringSearch(lateAnswer) {
+    const inFlight = deferred();
+    searchAnswer = () => inFlight.promise;
+    await render(<ProfileProvider session={USER}><Main navigation={{ navigate: jest.fn() }} /></ProfileProvider>);
+    await type('ReactJS');
+    await press('search-button');
+    expect(searches).toHaveLength(1);
+
+    // The user empties the field and searches again before the answer.
+    await type('');
+    await press('search-button');
+    expect(searches).toHaveLength(1);
+    expect(text('search-error')).toEqual([NEEDS_TECH]);
+    AccessibilityInfo.announceForAccessibilityWithOptions.mockClear();
+
+    await act(async () => { inFlight.resolve(lateAnswer); });
+    await flush();
+  }
+
+  it('control: the older search answering with results keeps the empty attempt\'s message', async () => {
+    await emptyAttemptDuringSearch([200, { devs: [ANA] }]);
+    expect(text('search-error')).toEqual([NEEDS_TECH]);
+  });
+
+  it('the older search\'s late failure does not replace the empty attempt\'s message', async () => {
+    await emptyAttemptDuringSearch([500, { code: 'internal_error' }]);
+    // No valid search started after the empty attempt: what it said stays on screen, and the
+    // older attempt's failure is not announced over it.
+    expect(text('search-error')).toEqual([NEEDS_TECH]);
+    expect(announced()).not.toContain(MESSAGES.searchFailed);
+  });
+});
+
+describe('@regression @P3 QA-MS-3: "Meu perfil" says who is signed in in every state (R9, AC-6)', () => {
+  async function openMyProfile() {
+    await render(<ProfileProvider session={USER}><MyProfile /></ProfileProvider>);
+  }
+
+  it('control: the registration form shows "Conectado como gaearon"', async () => {
+    setFontScale(2);
+    await openMyProfile();
+    expect(text('profile-signed-in-as')).toEqual(['Conectado como gaearon']);
+  });
+
+  it('shown while GET /devs/me is still loading', async () => {
+    setFontScale(2);
+    const pending = deferred();
+    meAnswer = () => pending.promise;
+    await openMyProfile();
+    expect(byTestId('profile-loading').length).toBeGreaterThan(0);
+    expect(text('profile-signed-in-as')).toEqual(['Conectado como gaearon']);
+    await act(async () => { pending.resolve(NOT_FOUND); });
+    await flush();
+  });
+
+  it('shown when GET /devs/me fails and the screen offers "Tentar novamente"', async () => {
+    setFontScale(2);
+    meAnswer = () => [500, { error: 'boom', code: 'internal_error', details: [] }];
+    await openMyProfile();
+    expect(byTestId('profile-load-error').length).toBeGreaterThan(0);
+    expect(text('profile-signed-in-as')).toEqual(['Conectado como gaearon']);
+  });
+});
