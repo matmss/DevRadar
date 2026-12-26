@@ -393,6 +393,61 @@ describe('Main: map screen usability (spec 16)', () => {
       });
     });
 
+    describe('an older valid search answering after a newer valid search answered (QA-MS-4)', () => {
+      const GUI = { ...ANA, _id: 'gui', github_username: 'gui', name: 'Gui', techs: ['Go'] };
+
+      async function olderAnswersLast(view, older) {
+        await view.search('ReactJS');
+        await view.search('Go');
+        expect(view.markers()).toContain('gui');
+        expect(view.markers()).not.toContain('ana');
+        AccessibilityInfo.announceForAccessibilityWithOptions.mockClear();
+        fakeSocket.connect.mockClear();
+        older.resolve([200, { devs: [ANA] }]);
+        await view.flush();
+      }
+
+      it('is dropped: the newer results, subscription and silence stay', async () => {
+        const older = deferred();
+        searchAnswer = (params) => (params.techs === 'ReactJS' ? older.promise : [200, { devs: [GUI] }]);
+        const view = await mount();
+        await olderAnswersLast(view, older);
+        expect(view.markers()).toEqual(['gui']);
+        expect(fakeSocket.io.opts.query.techs).toBe('Go');
+        expect(fakeSocket.connect).not.toHaveBeenCalled();
+        expect(announced()).toEqual([]);
+        expect(view.has('search-error')).toBe(false);
+      });
+
+      it('does not become the last search: a save refreshes the newer techs (spec 14 AC-28)', async () => {
+        meAnswer = () => [200, ME];
+        const older = deferred();
+        searchAnswer = (params) => (params.techs === 'ReactJS' ? older.promise : [200, { devs: [GUI, ME] }]);
+        const view = await mount();
+        await olderAnswersLast(view, older);
+        searches.length = 0;
+        await view.report('reportProfileSaved', { ...ME, techs: ['Go'] });
+        expect(searches).toEqual([{ ...SEARCHED_AT, techs: 'Go' }]);
+      });
+
+      it('an older search that answers first still shows until the newer one answers', async () => {
+        const older = deferred();
+        const newer = deferred();
+        searchAnswer = (params) => (params.techs === 'ReactJS' ? older.promise : newer.promise);
+        const view = await mount();
+        await view.search('ReactJS');
+        await view.search('Go');
+        older.resolve([200, { devs: [ANA] }]);
+        await view.flush();
+        expect(view.markers()).toEqual(['ana']);
+        newer.resolve([200, { devs: [GUI] }]);
+        await view.flush();
+        expect(view.markers()).toEqual(['gui']);
+        expect(fakeSocket.io.opts.query.techs).toBe('Go');
+        expect(announced()).toEqual(['1 dev encontrado']);
+      });
+    });
+
     it('the search key searches the field\'s own text (onSubmitEditing\'s nativeEvent.text)', async () => {
       const view = await mount();
       await view.type('');

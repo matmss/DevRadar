@@ -122,8 +122,13 @@ function Main({ navigation }) {
   // Counts search attempts ("Buscar" or the search key, valid or not). Only the latest attempt
   // shows and announces its outcome: an older search answering late (e.g. failing after an empty
   // attempt said "Digite pelo menos uma tech...") never replaces the newer attempt's message
-  // (QA-MS-2). Its results still apply, as before.
+  // (QA-MS-2).
   const searchAttempt = useRef(0);
+  // The attempt whose results are on screen (0: none yet). A search's answer applies only if no
+  // newer attempt's answer was applied already: an older search answering late never replaces a
+  // newer one's results, subscription or last search (QA-MS-4). Empty attempts apply nothing, so
+  // a valid search still in flight after one keeps its results (silently, as above).
+  const appliedAttempt = useRef(0);
   // The map screen's height below the header, as laid out: the no-profile banner takes at most 40%
   // of it (spec 16 R4). Until the first layout, the window's height (a little more).
   const { height: windowHeight } = useWindowDimensions();
@@ -370,6 +375,9 @@ function Main({ navigation }) {
     // Signed out (or signed in again) while the search was in flight: this screen is gone or
     // belongs to another session, so neither show the result nor open a subscription.
     if (!mounted.current || getToken() !== token) return;
+    // A newer search already answered: its results stay (QA-MS-4).
+    if (attempt < appliedAttempt.current) return;
+    appliedAttempt.current = attempt;
 
     const found = response.data.devs;
     // My own changes made while it ran: my deleted entry never comes back (spec 14 AC-30).
