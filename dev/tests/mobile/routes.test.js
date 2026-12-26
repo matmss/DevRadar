@@ -581,6 +581,33 @@ describe('routes: the map header at every text size (spec 16)', () => {
     expect(byTestId('signed-in-username')).toHaveLength(1);
   });
 
+  // QA-MS-6: on iOS the capped header texts kept their old boxes after a live change ("Dev",
+  // "Meu pe...", "Sai"), so the title and the right side mount again (a new host instance); the map
+  // screen under them does not, and nothing is read again.
+  it.each([[1, 1.15], [1, 2], [1.5, 3.1]])('from font scale %s to %s the title and the right side mount again, the map does not (R10, QA-MS-6)', async (before, after) => {
+    setFontScale(before);
+    await launch();
+    const hostOf = (testID) => {
+      const [node] = byTestId(testID);
+      if (!node) throw new Error(`No ${testID}`);
+      return node._fiber.stateNode;
+    };
+    const header = ['map-header-title', 'my-profile-button', 'sign-out-button'];
+    if (byTestId('signed-in-username').length > 0 && after <= 1.3) header.push('signed-in-username');
+    const old = Object.fromEntries([...header, 'map-view', 'search-input'].map((testID) => [testID, hostOf(testID)]));
+    const requestsBefore = [...requests];
+    setFontScale(after);
+    await flush();
+    header.forEach((testID) => {
+      expect([testID, hostOf(testID) === old[testID]]).toEqual([testID, false]);
+    });
+    ['map-view', 'search-input'].forEach((testID) => {
+      expect([testID, hostOf(testID) === old[testID]]).toEqual([testID, true]);
+    });
+    expect(byTestId('map-header-title')[0].props.children).toBe('DevRadar');
+    expect(requests).toEqual(requestsBefore);
+  });
+
   it.each([[1], [2]])('font scale %s: "Meu perfil" says "Conectado como <login>", whole, wrapping and uncapped (R9, AC-6)', async (scale) => {
     setFontScale(scale);
     await launch();

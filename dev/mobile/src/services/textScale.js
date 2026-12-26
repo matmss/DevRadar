@@ -76,3 +76,16 @@ export function rowIsStacked(fontScale) {
 export function bannerMaxHeight(screenHeight) {
   return Math.floor(screenHeight * BANNER_MAX_SHARE);
 }
+
+/**
+ * A React key for the capped pieces of the screen (spec 16 R10, QA-MS-6). On iOS a text size
+ * change made while the app is open re-measures uncapped text, but text with
+ * `maxFontSizeMultiplier` (and the header's custom views) keeps its old box with the bigger font,
+ * clipped, until it mounts again. These pieces are stateless, so they are keyed by the font scale
+ * and mount fresh at the new size; the screens' state, the map and the search field never are.
+ * @param {number} fontScale useWindowDimensions().fontScale
+ * @returns {string}
+ */
+export function textScaleKey(fontScale) {
+  return `text-scale-${fontScale}`;
+}

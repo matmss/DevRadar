@@ -38,7 +38,7 @@ import ProfileBanner from '../components/ProfileBanner';
 import { getToken } from '../services/session';
 import { MESSAGES, requestFailureMessage } from '../services/authErrors';
 import { splitTechs } from '../services/techChips';
-import { CONTROL_TEXT_CAP, bannerMaxHeight } from '../services/textScale';
+import { CONTROL_TEXT_CAP, bannerMaxHeight, textScaleKey } from '../services/textScale';
 import { colors } from '../theme';
 
 // Why there is no map yet. LOCATING: asking for the permission or reading the position (a busy
@@ -131,7 +131,11 @@ function Main({ navigation }) {
   const appliedAttempt = useRef(0);
   // The map screen's height below the header, as laid out: the no-profile banner takes at most 40%
   // of it (spec 16 R4). Until the first layout, the window's height (a little more).
-  const { height: windowHeight } = useWindowDimensions();
+  // fontScale: the capped pieces (toggle, search error, banner) mount again when it changes, or iOS
+  // keeps their old boxes, clipped (spec 16 R10, QA-MS-6). Never the map, the search field or this
+  // screen's state.
+  const { height: windowHeight, fontScale } = useWindowDimensions();
+  const capKey = textScaleKey(fontScale);
   const [screenHeight, setScreenHeight] = useState(null);
   const onScreenLayout = useCallback((event) => {
     const { height } = event.nativeEvent.layout;
@@ -527,6 +531,7 @@ function Main({ navigation }) {
           </TouchableOpacity>
       </View>
       <TouchableOpacity
+        key={capKey}
         testID="nearby-list-toggle"
         accessibilityRole="button"
         accessibilityLabel={listVisible ? NEARBY_MESSAGES.showMap : NEARBY_MESSAGES.showList}
@@ -540,7 +545,7 @@ function Main({ navigation }) {
         </Text>
       </TouchableOpacity>
       {searchError && !listVisible ? (
-        <Text testID="search-error" accessibilityRole="alert" style={styles.searchError} maxFontSizeMultiplier={CONTROL_TEXT_CAP}>
+        <Text key={capKey} testID="search-error" accessibilityRole="alert" style={styles.searchError} maxFontSizeMultiplier={CONTROL_TEXT_CAP}>
           {searchError}
         </Text>
       ) : null}
@@ -552,7 +557,7 @@ function Main({ navigation }) {
           devs={listedDevs}
           onOpenProfile={openProfile}
           header={searchError ? (
-            <Text testID="search-error" accessibilityRole="alert" style={styles.listSearchError} maxFontSizeMultiplier={CONTROL_TEXT_CAP}>
+            <Text key={capKey} testID="search-error" accessibilityRole="alert" style={styles.listSearchError} maxFontSizeMultiplier={CONTROL_TEXT_CAP}>
               {searchError}
             </Text>
           ) : null}
@@ -562,6 +567,7 @@ function Main({ navigation }) {
       </View>
       {bannerVisible ? (
         <ProfileBanner
+          key={capKey}
           onCreate={openMyProfile}
           onDismiss={dismissBanner}
           maxHeight={bannerMaxHeight(screenHeight || windowHeight)}

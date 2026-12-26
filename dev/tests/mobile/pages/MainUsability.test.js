@@ -633,6 +633,75 @@ describe('Main: map screen usability (spec 16)', () => {
     });
   });
 
+  // QA-MS-6: on iOS a live text size change left the capped texts in their old boxes, clipped, so
+  // those pieces mount again at a new scale (a new host instance), and nothing else does.
+  describe('a text size change while the app is open remounts only the capped pieces (R10, QA-MS-6)', () => {
+    // The host instance react-test-renderer keeps for a node: a new one means a new mount.
+    const hostOf = (view, testID) => {
+      const [node] = view.byTestId(testID);
+      if (!node) throw new Error(`No ${testID}`);
+      return node._fiber.stateNode;
+    };
+    const CAPPED = ['nearby-list-toggle', 'search-error', 'profile-banner', 'profile-banner-text', 'profile-banner-create'];
+    const KEPT = ['map-view', 'search-input', 'map-overlay', 'nearby-list', 'nearby-item-ana'];
+
+    async function onTheList() {
+      searchAnswer = (params) => (params.techs === 'ReactJS' ? [200, { devs: [ANA] }] : [500, {}]);
+      const view = await mount();
+      await view.search('ReactJS');
+      await view.press('nearby-list-toggle');
+      await view.search('Go');
+      await view.type('Go, Vue');
+      expect(view.text('search-error')).toEqual([MESSAGES.searchFailed]);
+      return view;
+    }
+
+    it.each([[1, 2], [2, 3.1], [1, 1.3]])('from %s to %s: the toggle, the search error and the banner mount again', async (before, after) => {
+      setFontScale(before);
+      const view = await onTheList();
+      const capped = Object.fromEntries(CAPPED.map((testID) => [testID, hostOf(view, testID)]));
+      setFontScale(after);
+      await view.flush();
+      CAPPED.forEach((testID) => {
+        expect([testID, hostOf(view, testID) === capped[testID]]).toEqual([testID, false]);
+      });
+    });
+
+    it('the map, the search field, the list and the screen\'s state stay as they are', async () => {
+      const view = await onTheList();
+      const kept = Object.fromEntries(KEPT.map((testID) => [testID, hostOf(view, testID)]));
+      const searchesBefore = searches.length;
+      setFontScale(2);
+      await view.flush();
+      KEPT.forEach((testID) => {
+        expect([testID, hostOf(view, testID) === kept[testID]]).toEqual([testID, true]);
+      });
+      expect(lifecycle).toEqual({ mounts: 1, unmounts: 0 });
+      expect(view.input().props.value).toBe('Go, Vue');
+      expect(view.rows()).toEqual(['ana']);
+      expect(view.has('nearby-list')).toBe(true);
+      expect(view.text('search-error')).toEqual([MESSAGES.searchFailed]);
+      expect(searches.length).toBe(searchesBefore);
+      expect(fakeSocket.connect).toHaveBeenCalledTimes(1);
+    });
+
+    it('the map view\'s search error mounts again too, and the same scale remounts nothing', async () => {
+      searchAnswer = () => [500, {}];
+      const view = await mount();
+      await view.search('ReactJS');
+      const error = hostOf(view, 'search-error');
+      const toggle = hostOf(view, 'nearby-list-toggle');
+      setFontScale(1);
+      await view.flush();
+      expect(hostOf(view, 'search-error')).toBe(error);
+      expect(hostOf(view, 'nearby-list-toggle')).toBe(toggle);
+      setFontScale(1.5);
+      await view.flush();
+      expect(hostOf(view, 'search-error')).not.toBe(error);
+      expect(view.text('search-error')).toEqual([MESSAGES.searchFailed]);
+    });
+  });
+
   describe('layout without fixed offsets (R11, R12, R13, R15)', () => {
     // QA-MS-5: both spread StyleSheet.absoluteFillObject, which React Native 0.86 no longer has, so
     // they were laid out under the map instead of over it.
