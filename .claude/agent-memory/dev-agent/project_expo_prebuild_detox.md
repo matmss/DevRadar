@@ -9,4 +9,6 @@ metadata:
 
 **Why:** the checked-in android project is prebuild output plus manual Detox edits (BUG-009 work); a blind prebuild commit would break the Detox build.
 
-**How to apply:** after a prebuild (e.g. to apply a config plugin or a new `scheme`), keep only the relevant hunks (usually `AndroidManifest.xml`) and `git checkout --` the gradle files and `gradlew.bat`. Alternatively hand-edit the manifest to match what the plugin generates. `dev/tests/mobile/config.test.js` checks the scheme intent filter and secure-store backup rules are present.
+**How to apply:** after a prebuild (e.g. to apply a config plugin or a new `scheme`), keep only the relevant hunks (usually `AndroidManifest.xml`) and `git checkout --` the gradle files and `gradlew.bat`. Alternatively hand-edit the manifest to match what the plugin generates. `dev/tests/mobile/config.test.js` checks the scheme intent filter and secure-store backup rules are present. Spec 16 tried `fontScale` in MainActivity's `configChanges` and the user removed it (2026-12-26): React Native 0.86 kept state but did not re-measure on-screen text after an in-place change ("Meu perfil" drawn as "Meu"); QA's androidFontScaleReview.test.js now guards that it stays out.
+
+Staging a tracked file under the ignored `dev/mobile/android`: `git add <path>` prints "paths are ignored" and exits 1 but DOES stage it. In an `add && commit` chain the commit is skipped and the next commit sweeps the staged files in: add android paths in their own `git add` call and check `git diff --cached --stat` before committing.

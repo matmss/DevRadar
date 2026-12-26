@@ -1,6 +1,6 @@
 # 13 - CI artifacts and reports on every PR (spec)
 
-Status: decided 2026-12-23. Author: PO. Date: 2026-12-23. User decisions in section 5, DEV decisions in section 7.
+Status: delivered (PR #124, `594aa92`, 2026-12-23; section 8 PR comment: PR #130, `234e1dc`, 2026-12-24, and PR #137, `ad6ba06`, 2026-12-25). Decided 2026-12-23. Author: PO. Date: 2026-12-23. User decisions in section 5, DEV decisions in section 7.
 Type: CI/QA configuration only. No app code (`dev/backend`, `dev/web`, `dev/mobile`) changes.
 
 ## 1. Problem and goal
