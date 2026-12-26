@@ -34,7 +34,7 @@ In scope:
 
 Out of scope:
 - Backend, API and web changes.
-- New dependencies or native changes (no `prebuild`, no edits under `android/` or `ios/`). *Exception (user decision 2026-12-25, QA-MS-1): `fontScale` is added to MainActivity's `android:configChanges` in `dev/mobile/android/app/src/main/AndroidManifest.xml` (a hand edit a prebuild drops, guarded by `dev/tests/mobile/config.test.js` and QA's `androidFontScaleReview.test.js`). No other native change.*
+- New dependencies or native changes (no `prebuild`, no edits under `android/` or `ios/`).
 - Large-text layout of the location state screens (locating, denied, blocked, unavailable), sign-in, "Meu perfil" (beyond R9), the GitHub `Profile` screen and the map callouts.
 - A redesign of the header or the banner, dark mode, landscape or tablet layouts.
 - Search suggestions, search history, a clear button, or cancelling a search in flight.
@@ -64,7 +64,7 @@ Out of scope:
 - R7. "Meu perfil" and "Sair" are never clipped, truncated or pushed off screen, and keep a touch target of at least 44x44 pt. They are the first priority for header width.
 - R8. The title "DevRadar" is shown whole on screens at least 375 pt or dp wide. On narrower screens it may truncate. It never takes width from the two actions. *Note (DEV, 2026-12-25): the title and the right side are separate native views, so the username's maximum width is computed from the window width and font scale (`services/textScale.js` `headerUsernameMaxWidth`, estimates of the texts' widths): 100 at 375 wide and scale 1, 41 at 375 and 1.3, 77 at 411 and 1.3, at most 120; with no room for a letter (under 24) the username is not shown. To be confirmed on a device.*
 - R9. When the system font scale is above 1.3, the username is not shown in the header. "Meu perfil" shows "Conectado como <login>" (testID `profile-signed-in-as`, full scaling, wraps) at every text size. At 1.3 or below the header shows the username as today, under `signed-in-username`, and it may truncate. *Note (DEV, 2026-12-25, QA-MS-4 re-check): also at 1.3 or below, the username is not shown when the header has less than 24 of room for it (R8's note): screens narrower than about 358 wide at 1.3, 329 at 1.15 and 299 at 1.0 (estimates, to be confirmed on a device). "Meu perfil" still shows "Conectado como <login>".*
-- R10. A text size change made while the app is open takes effect on returning to it, without a relaunch. *Note (QA-MS-1, 2026-12-25): without `fontScale` in its `configChanges`, Android re-creates MainActivity on a font size change and the React tree mounts again (search, results, list view and typed techs lost); with it, React Native re-lays out in place and `useWindowDimensions()` reports the new scale (section 3 exception).*
+- R10. On iOS, a text size change made while the app is open takes effect on returning to it, without a relaunch. On Android, a font size change while the app is open re-creates the screen: it is drawn correctly at the new size, and the search, its results, the list view and the typed techs are lost, as after a relaunch (user decision 2026-12-26, section 7).
 
 ### Search area and list
 - R11. The list starts below the real bottom of the search field, the toggle and the error (when shown), with a gap of at least 8 pt. No fixed `top: 136`. The same applies to the error on the map view. No two of these overlap at any text size.
@@ -102,7 +102,7 @@ Out of scope:
 - AC-5. Given largest text, when the map screen is shown, then "DevRadar", "Meu perfil" and "Sair" are whole, not overlapping, and each action responds to a tap.
 - AC-6. Given a font scale above 1.3, when the header is shown, then it has no username. When I open "Meu perfil", then "Conectado como <login>" shows the whole login.
 - AC-7. Given a font scale of 1.3 or less, when the header is shown, then `signed-in-username` shows the login as today.
-- AC-8. Given the app is open, when I change the system text size and return, then the header, banner, search area and list follow the new size without a relaunch.
+- AC-8. (iOS) Given the app is open, when I change the system text size and return, then the header, banner, search area and list follow the new size without a relaunch. (Android, R10) The screen is re-created at the new size, drawn correctly, without the earlier search.
 
 ### US-3: Search area and list
 - AC-9. Given any text size from the smallest to the largest, when the map or list view is shown, then the search field, search button, toggle, error and rows do not overlap.
@@ -173,6 +173,8 @@ Update `qa/docs/01` to `03` and the mobile client section of `CLAUDE.md`. Add a 
 | Q3. Empty field: disable the button or show a message? | A: enabled, with a message. B: disabled | **A.** A screen reader says a disabled button is dimmed but not why, the return key would still need a message, and the screen would open with a button that looks broken |
 | Q4. Close the keyboard on an empty search too? | A: yes. B: keep it open for typing | **A.** Both triggers behave the same every time, and the message is not covered |
 | Q5. Banner height bound | A: 40%. B: 30% with more scrolling | **A.** At a 2.0 cap the banner should fit without scrolling on both test devices |
+
+*User decision 2026-12-26 (QA-MS-1, Android font size change while the app is open): `fontScale` is not added to MainActivity's `android:configChanges`; nothing under `android/` or `ios/` changes. Without it, Android re-creates the activity on the change and the React tree mounts again: the search, results, list view and typed techs are lost, and everything is drawn correctly at the new size. With it (tried on the Pixel 6a emulator, 1.0 to 1.3), the state was kept, but React Native 0.86 does not re-measure the text already on screen after an in-place `fontScale` change: "Meu perfil" drew as "Meu", "Sair" as "Sa", the toggle and the row button as "Ver", and the row bio was clipped until the app restarted. The user chose correct drawing over kept state, so R10 and AC-8 hold on iOS only. QA's `qa/mobile-tests/unit/androidFontScaleReview.test.js` guards that the line stays out.*
 
 ## 8. UI text (pt-BR) and testIDs
 
