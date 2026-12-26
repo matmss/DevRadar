@@ -5,11 +5,20 @@
  * through the real POST /devs with a session token for another test user, which pushes `new-dev`
  * to the app's socket like any registration.
  */
+const { Agent } = require('http');
 const axios = require('axios');
 
 const { HOST_API_URL, E2E_USER_LOGIN, DEVICE_LOCATION } = require('./e2e-config');
 
-const http = axios.create({ baseURL: HOST_API_URL, timeout: 15000 });
+// A new connection for every request (spec 17 R10). Node's global agent keeps sockets alive, and
+// after a long scenario the next call could reuse one the harness backend had already closed
+// (its keepAliveTimeout is 5 s): `read ECONNRESET`. No retry on purpose (R11): a harness write
+// such as a registration is not safe to repeat blindly, and a retry would hide a crashed backend.
+const http = axios.create({
+  baseURL: HOST_API_URL,
+  timeout: 15000,
+  httpAgent: new Agent({ keepAlive: false }),
+});
 
 // About 1.5 km north-east of the device: inside the 10 km search radius.
 const NEARBY = { latitude: DEVICE_LOCATION.latitude + 0.01, longitude: DEVICE_LOCATION.longitude + 0.01 };
