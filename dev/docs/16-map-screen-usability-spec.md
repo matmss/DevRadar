@@ -34,7 +34,7 @@ In scope:
 
 Out of scope:
 - Backend, API and web changes.
-- New dependencies or native changes (no `prebuild`, no edits under `android/` or `ios/`).
+- New dependencies or native changes (no `prebuild`, no edits under `android/` or `ios/`). *Exception (user decision 2026-12-25, QA-MS-1): `fontScale` is added to MainActivity's `android:configChanges` in `dev/mobile/android/app/src/main/AndroidManifest.xml` (a hand edit a prebuild drops, guarded by `dev/tests/mobile/config.test.js` and QA's `androidFontScaleReview.test.js`). No other native change.*
 - Large-text layout of the location state screens (locating, denied, blocked, unavailable), sign-in, "Meu perfil" (beyond R9), the GitHub `Profile` screen and the map callouts.
 - A redesign of the header or the banner, dark mode, landscape or tablet layouts.
 - Search suggestions, search history, a clear button, or cancelling a search in flight.
@@ -62,9 +62,9 @@ Out of scope:
 
 ### Header
 - R7. "Meu perfil" and "Sair" are never clipped, truncated or pushed off screen, and keep a touch target of at least 44x44 pt. They are the first priority for header width.
-- R8. The title "DevRadar" is shown whole on screens at least 375 pt or dp wide. On narrower screens it may truncate. It never takes width from the two actions.
+- R8. The title "DevRadar" is shown whole on screens at least 375 pt or dp wide. On narrower screens it may truncate. It never takes width from the two actions. *Note (DEV, 2026-12-25): the title and the right side are separate native views, so the username's maximum width is computed from the window width and font scale (`services/textScale.js` `headerUsernameMaxWidth`, estimates of the texts' widths): 100 at 375 wide and scale 1, 41 at 375 and 1.3, 77 at 411 and 1.3, at most 120; with no room for a letter (under 24) the username is not shown. To be confirmed on a device.*
 - R9. When the system font scale is above 1.3, the username is not shown in the header. "Meu perfil" shows "Conectado como <login>" (testID `profile-signed-in-as`, full scaling, wraps) at every text size. At 1.3 or below the header shows the username as today, under `signed-in-username`, and it may truncate.
-- R10. A text size change made while the app is open takes effect on returning to it, without a relaunch.
+- R10. A text size change made while the app is open takes effect on returning to it, without a relaunch. *Note (QA-MS-1, 2026-12-25): without `fontScale` in its `configChanges`, Android re-creates MainActivity on a font size change and the React tree mounts again (search, results, list view and typed techs lost); with it, React Native re-lays out in place and `useWindowDimensions()` reports the new scale (section 3 exception).*
 
 ### Search area and list
 - R11. The list starts below the real bottom of the search field, the toggle and the error (when shown), with a gap of at least 8 pt. No fixed `top: 136`. The same applies to the error on the map view. No two of these overlap at any text size.
