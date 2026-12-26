@@ -25,11 +25,15 @@ const { MongoClient } = require('../../../../dev/backend/node_modules/mongodb');
 const AccountLease = require('../../../../dev/backend/src/models/AccountLease');
 const { createShutdown } = require('../../../../dev/backend/src/shutdown');
 
-// Lower bounds ("no sooner than N ms after the signal") allow 1 ms of slack. The test reads
-// Date.now(), but Node fires timers from its own monotonic clock, truncated to whole ms, so a
-// 1500 ms delay can measure as 1499 ms by Date.now() (CI: "expected 1499 to be at least 1500",
-// nightly regression 2026-12-22 and PR #124). Upper bounds stay exact.
-const CLOCK_SLACK_MS = 1;
+// Lower bounds ("no sooner than N ms after the signal") allow 25 ms of slack; upper bounds stay
+// exact. The test reads Date.now() just before the signal, but Node measures a timer from libuv's
+// loop time, cached at the start of the loop iteration: a timer set late in a long tick (the
+// signal handler runs inside one) starts counting earlier than that Date.now(), so it fires early
+// by as much as the tick had already run. CI saw 1 ms ("expected 1499 to be at least 1500",
+// nightly 2026-12-22, PR #124) and 2 ms ("expected 798 to be at least 799", PR #140) with a
+// 1 ms slack. The features' lower bounds are 800 and 1500 ms, so 25 ms still tells a timer that
+// waited from one that did not.
+const CLOCK_SLACK_MS = 25;
 const { instanceNamed } = require('../support/instances');
 const { startTcpBalancer } = require('../support/tcp-balancer');
 const { LOOPBACK, tcpProbe, startBackendProcess } = require('../support/backend-process');
