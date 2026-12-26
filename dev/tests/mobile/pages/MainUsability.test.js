@@ -637,11 +637,19 @@ describe('Main: map screen usability (spec 16)', () => {
   // those pieces mount again at a new scale (a new host instance), and nothing else does.
   describe('a text size change while the app is open remounts only the capped pieces (R10, QA-MS-6)', () => {
     // The host instance react-test-renderer keeps for a node: a new one means a new mount.
+    // Exactly one node per testID: a key shared by siblings left old copies on screen (QA-MS-7).
     const hostOf = (view, testID) => {
-      const [node] = view.byTestId(testID);
-      if (!node) throw new Error(`No ${testID}`);
-      return node._fiber.stateNode;
+      const nodes = view.byTestId(testID);
+      if (nodes.length !== 1) throw new Error(`${nodes.length} nodes with ${testID}, expected 1`);
+      return nodes[0]._fiber.stateNode;
     };
+    let consoleError;
+    beforeEach(() => { consoleError = jest.spyOn(console, 'error'); });
+    afterEach(() => {
+      const duplicateKeys = consoleError.mock.calls.filter((args) => args.some((arg) => /same key/.test(String(arg))));
+      consoleError.mockRestore();
+      expect(duplicateKeys).toEqual([]);
+    });
     const CAPPED = ['nearby-list-toggle', 'search-error', 'profile-banner', 'profile-banner-text', 'profile-banner-create'];
     const KEPT = ['map-view', 'search-input', 'map-overlay', 'nearby-list', 'nearby-item-ana'];
 
@@ -656,7 +664,7 @@ describe('Main: map screen usability (spec 16)', () => {
       return view;
     }
 
-    it.each([[1, 2], [2, 3.1], [1, 1.3]])('from %s to %s: the toggle, the search error and the banner mount again', async (before, after) => {
+    it.each([[1, 2], [2, 3.1], [1, 1.3]])('from %s to %s: the toggle, the search error and the banner mount again, once each', async (before, after) => {
       setFontScale(before);
       const view = await onTheList();
       const capped = Object.fromEntries(CAPPED.map((testID) => [testID, hostOf(view, testID)]));
@@ -665,6 +673,10 @@ describe('Main: map screen usability (spec 16)', () => {
       CAPPED.forEach((testID) => {
         expect([testID, hostOf(view, testID) === capped[testID]]).toEqual([testID, false]);
       });
+      // And back: still one of each.
+      setFontScale(before);
+      await view.flush();
+      CAPPED.forEach((testID) => expect([testID, view.byTestId(testID).length]).toEqual([testID, 1]));
     });
 
     it('the map, the search field, the list and the screen\'s state stay as they are', async () => {
@@ -698,7 +710,15 @@ describe('Main: map screen usability (spec 16)', () => {
       setFontScale(1.5);
       await view.flush();
       expect(hostOf(view, 'search-error')).not.toBe(error);
+      expect(hostOf(view, 'nearby-list-toggle')).not.toBe(toggle);
       expect(view.text('search-error')).toEqual([MESSAGES.searchFailed]);
+      // A second change with the map's error up: still exactly one toggle and one error (QA-MS-7).
+      setFontScale(2);
+      await view.flush();
+      ['nearby-list-toggle', 'search-error', 'map-view', 'search-input'].forEach((testID) => {
+        expect([testID, view.byTestId(testID).length]).toEqual([testID, 1]);
+      });
+      expect(lifecycle).toEqual({ mounts: 1, unmounts: 0 });
     });
   });
 

@@ -31,7 +31,7 @@ export function SessionHeader({ navigation }) {
   // At most what leaves "DevRadar" and both buttons their width (R8); none without room.
   const usernameWidth = headerUsernameMaxWidth(width, fontScale);
   return (
-    <View key={textScaleKey(fontScale)} style={styles.header}>
+    <View key={textScaleKey('header-right', fontScale)} style={styles.header}>
       {state.user && headerShowsUsername(fontScale) && usernameWidth > 0 ? (
         <Text
           testID="signed-in-username"
@@ -66,7 +66,7 @@ export function MapHeaderTitle({ children, tintColor }) {
   const { fontScale } = useWindowDimensions();
   return (
     <HeaderTitle
-      key={textScaleKey(fontScale)}
+      key={textScaleKey('header-title', fontScale)}
       testID="map-header-title"
       tintColor={tintColor}
       numberOfLines={1}

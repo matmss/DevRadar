@@ -587,10 +587,11 @@ describe('routes: the map header at every text size (spec 16)', () => {
   it.each([[1, 1.15], [1, 2], [1.5, 3.1]])('from font scale %s to %s the title and the right side mount again, the map does not (R10, QA-MS-6)', async (before, after) => {
     setFontScale(before);
     await launch();
+    // Exactly one node per testID (QA-MS-7).
     const hostOf = (testID) => {
-      const [node] = byTestId(testID);
-      if (!node) throw new Error(`No ${testID}`);
-      return node._fiber.stateNode;
+      const nodes = byTestId(testID);
+      if (nodes.length !== 1) throw new Error(`${nodes.length} nodes with ${testID}, expected 1`);
+      return nodes[0]._fiber.stateNode;
     };
     const header = ['map-header-title', 'my-profile-button', 'sign-out-button'];
     if (byTestId('signed-in-username').length > 0 && after <= 1.3) header.push('signed-in-username');
@@ -606,6 +607,9 @@ describe('routes: the map header at every text size (spec 16)', () => {
     });
     expect(byTestId('map-header-title')[0].props.children).toBe('DevRadar');
     expect(requests).toEqual(requestsBefore);
+    setFontScale(before);
+    await flush();
+    [...header, 'map-view', 'search-input'].forEach((testID) => expect([testID, byTestId(testID).length]).toEqual([testID, 1]));
   });
 
   it.each([[1], [2]])('font scale %s: "Meu perfil" says "Conectado como <login>", whole, wrapping and uncapped (R9, AC-6)', async (scale) => {

@@ -83,9 +83,12 @@ export function bannerMaxHeight(screenHeight) {
  * `maxFontSizeMultiplier` (and the header's custom views) keeps its old box with the bigger font,
  * clipped, until it mounts again. These pieces are stateless, so they are keyed by the font scale
  * and mount fresh at the new size; the screens' state, the map and the search field never are.
+ * Each piece has its own name, so keyed siblings never share a key (QA-MS-7: a shared key left old
+ * copies on screen after each change).
+ * @param {string} name the piece, unique among its siblings (e.g. 'toggle')
  * @param {number} fontScale useWindowDimensions().fontScale
  * @returns {string}
  */
-export function textScaleKey(fontScale) {
-  return `text-scale-${fontScale}`;
+export function textScaleKey(name, fontScale) {
+  return `${name}-text-scale-${fontScale}`;
 }

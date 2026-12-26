@@ -135,7 +135,8 @@ function Main({ navigation }) {
   // keeps their old boxes, clipped (spec 16 R10, QA-MS-6). Never the map, the search field or this
   // screen's state.
   const { height: windowHeight, fontScale } = useWindowDimensions();
-  const capKey = textScaleKey(fontScale);
+  // One key per piece (QA-MS-7): the toggle and the map's search error are siblings.
+  const capKey = (name) => textScaleKey(name, fontScale);
   const [screenHeight, setScreenHeight] = useState(null);
   const onScreenLayout = useCallback((event) => {
     const { height } = event.nativeEvent.layout;
@@ -531,7 +532,7 @@ function Main({ navigation }) {
           </TouchableOpacity>
       </View>
       <TouchableOpacity
-        key={capKey}
+        key={capKey('toggle')}
         testID="nearby-list-toggle"
         accessibilityRole="button"
         accessibilityLabel={listVisible ? NEARBY_MESSAGES.showMap : NEARBY_MESSAGES.showList}
@@ -545,7 +546,7 @@ function Main({ navigation }) {
         </Text>
       </TouchableOpacity>
       {searchError && !listVisible ? (
-        <Text key={capKey} testID="search-error" accessibilityRole="alert" style={styles.searchError} maxFontSizeMultiplier={CONTROL_TEXT_CAP}>
+        <Text key={capKey('map-search-error')} testID="search-error" accessibilityRole="alert" style={styles.searchError} maxFontSizeMultiplier={CONTROL_TEXT_CAP}>
           {searchError}
         </Text>
       ) : null}
@@ -557,7 +558,7 @@ function Main({ navigation }) {
           devs={listedDevs}
           onOpenProfile={openProfile}
           header={searchError ? (
-            <Text key={capKey} testID="search-error" accessibilityRole="alert" style={styles.listSearchError} maxFontSizeMultiplier={CONTROL_TEXT_CAP}>
+            <Text key={capKey('list-search-error')} testID="search-error" accessibilityRole="alert" style={styles.listSearchError} maxFontSizeMultiplier={CONTROL_TEXT_CAP}>
               {searchError}
             </Text>
           ) : null}
@@ -567,7 +568,7 @@ function Main({ navigation }) {
       </View>
       {bannerVisible ? (
         <ProfileBanner
-          key={capKey}
+          key={capKey('profile-banner')}
           onCreate={openMyProfile}
           onDismiss={dismissBanner}
           maxHeight={bannerMaxHeight(screenHeight || windowHeight)}
