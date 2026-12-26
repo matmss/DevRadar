@@ -84,10 +84,9 @@ npm run android / ios / web
 ```
 `dev/mobile/android` was generated via `expo prebuild` (Expo SDK 57) and is checked in, plus hand
 edits a prebuild drops: the Detox wiring (`app/build.gradle`, `build.gradle`,
-`app/src/androidTest/.../DetoxTest.java`), the E2E launch argument (`MainActivity.kt`,
-`E2ELaunchArgs.kt`, the `E2E_LAUNCH_ARGS` buildConfigField) and `fontScale` in MainActivity's
-`android:configChanges` (`AndroidManifest.xml`, spec 16 R10: else a font size change re-creates the
-activity and remounts the app); `dev/tests/mobile/config.test.js` checks the latter two. `dev/mobile/ios` is checked in too, generated with
+`app/src/androidTest/.../DetoxTest.java`) and the E2E launch argument (`MainActivity.kt`,
+`E2ELaunchArgs.kt`, the `E2E_LAUNCH_ARGS` buildConfigField); `dev/tests/mobile/config.test.js`
+checks the latter. `dev/mobile/ios` is checked in too, generated with
 `npx expo prebuild --platform ios` (never without `--platform ios`: it would regenerate android/ and
 drop those edits) plus `pod install` (`Podfile.lock`, `mobile.xcworkspace`; `Pods/` and `build/`
 are ignored by `ios/.gitignore`, run `pod install` per checkout); no hand edits. `config.test.js`
@@ -426,6 +425,9 @@ Routes (`dev/backend/src/routes.js`):
   both call `Keyboard.dismiss()` first; a field with no tech after `splitTechs` sends nothing and
   shows "Digite pelo menos uma tech para buscar. Ex.: ReactJS" in `search-error`. In tests,
   react-native's Jest preset reports `fontScale` 2: set it with `Dimensions.set` where it matters.
+  On Android a font size change while the app is open re-creates the activity (the search and list
+  are lost, the text is drawn right); `fontScale` stays out of MainActivity's `configChanges`: handled
+  in place, React Native 0.86 did not re-measure the text on screen (user decision 2026-12-26).
   `dev/mobile/src/pages/Profile.js` is just a `WebView` pointed at the dev's GitHub profile URL
   (only for a valid GitHub login, `services/githubLogin.js`) — other devs have no native profile screen.
 - `dev/mobile/src/pages/MyProfile.js` (route `MyProfile`, spec `dev/docs/14-mobile-profile-spec.md`)
@@ -438,7 +440,7 @@ Routes (`dev/backend/src/routes.js`):
   the device's (the map's rules, `services/location.js`) or the map's centre (`ProfileContext.js`,
   reset per session), sent as read. 401 ends the session as elsewhere; the 409 "Sair" is
   `signOut`. "Excluir meu perfil" (edit mode) asks in-screen first; 204 or 404 `dev_not_found` is
-  registration mode. The form starts with "Conectado como <login>" (`profile-signed-in-as`, spec 16 R9). `ProfileContext.js` reads `GET /devs/me` once per session for the map's
+  registration mode. Every state (loading, load error, form) shows "Conectado como <login>" (`profile-signed-in-as`, spec 16 R9). `ProfileContext.js` reads `GET /devs/me` once per session for the map's
   no-profile banner (`components/ProfileBanner.js`, below the map and list, never over them;
   "Agora não" until the next launch or sign-in) and carries each write's outcome to `Main.js`, also
   after leaving the screen: a save shows my values on my entry and silently re-runs the last
