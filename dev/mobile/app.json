@@ -21,6 +21,8 @@
       "supportsTablet": true,
       "bundleIdentifier": "com.matmss.mobile",
       "infoPlist": {
+        "CFBundleDisplayName": "DevRadar",
+        "CFBundleName": "DevRadar",
         "NSLocationWhenInUseUsageDescription": "DevRadar uses your location to center the map and find nearby developers."
       }
     },

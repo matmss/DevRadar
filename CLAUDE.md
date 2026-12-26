@@ -90,8 +90,12 @@ checks the latter. `dev/mobile/ios` is checked in too, generated with
 `npx expo prebuild --platform ios` (never without `--platform ios`: it would regenerate android/ and
 drop those edits) plus `pod install` (`Podfile.lock`, `mobile.xcworkspace`; `Pods/` and `build/`
 are ignored by `ios/.gitignore`, run `pod install` per checkout); no hand edits. `config.test.js`
-checks its URL scheme, bundle identifier and location usage string. iOS builds need Xcode, not the
-Command Line Tools: `export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` when
+checks its URL scheme, bundle identifier and location usage string.
+The name users see is **"DevRadar"** (`strings.xml` `app_name`, `Info.plist`
+`CFBundleDisplayName`/`CFBundleName`, `app.json` `ios.infoPlist`; an Android prebuild reverts
+`strings.xml`). `expo.name` stays `"mobile"`: Expo derives `PRODUCT_NAME` (`mobile.app`, Detox's
+`binaryPath`) and the Gradle/Xcode project names from it (spec 17; `config.test.js` checks both).
+iOS builds need Xcode, not the Command Line Tools: `export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` when
 `xcode-select -p` is not Xcode's. `pod install` needs CocoaPods 1.16+ on **Ruby 2.7+**, not macOS's
 system Ruby 2.6 (Expo SDK 57's pod scripts use `filter_map`): a Ruby from a version manager or
 Homebrew, then `gem install cocoapods` (no `sudo`), or Homebrew's `cocoapods`
