@@ -634,6 +634,19 @@ describe('Main: map screen usability (spec 16)', () => {
   });
 
   describe('layout without fixed offsets (R11, R12, R13, R15)', () => {
+    // QA-MS-5: both spread StyleSheet.absoluteFillObject, which React Native 0.86 no longer has, so
+    // they were laid out under the map instead of over it.
+    it('the overlay and the list backdrop each cover the whole map area', async () => {
+      const view = await mount();
+      await view.search('ReactJS');
+      await view.press('nearby-list-toggle');
+      ['map-overlay', 'nearby-list-backdrop'].forEach((testID) => {
+        const style = flat(view.byTestId(testID)[0]);
+        expect([testID, style.position, style.top, style.left, style.right, style.bottom])
+          .toEqual([testID, 'absolute', 0, 0, 0, 0]);
+      });
+    });
+
     it('search form, toggle and error in one column over the map, then the list; none has a fixed position', async () => {
       searchAnswer = () => [200, { devs: [ANA] }];
       const view = await mount();

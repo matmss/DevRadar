@@ -605,8 +605,14 @@ const styles = StyleSheet.create({
   },
   // Over the map (and the list view's backdrop), the whole map area. zIndex: drawn above the map;
   // its children keep their order for screen readers.
+  // Written out: React Native 0.86 dropped the old "absolute fill object" export, and spreading
+  // it added nothing (QA-MS-5).
   overlay: {
-    ...StyleSheet.absoluteFillObject,
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
     zIndex: 5,
   },
   controls: {
@@ -720,7 +726,11 @@ const styles = StyleSheet.create({
     elevation: 2,
   },
   listBackdrop: {
-    ...StyleSheet.absoluteFillObject,
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
     backgroundColor: '#F2F2F2',
   },
   listSearchError: {
