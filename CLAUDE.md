@@ -84,9 +84,10 @@ npm run android / ios / web
 ```
 `dev/mobile/android` was generated via `expo prebuild` (Expo SDK 57) and is checked in, plus hand
 edits a prebuild drops: the Detox wiring (`app/build.gradle`, `build.gradle`,
-`app/src/androidTest/.../DetoxTest.java`) and the E2E launch argument (`MainActivity.kt`,
-`E2ELaunchArgs.kt`, the `E2E_LAUNCH_ARGS` buildConfigField); `dev/tests/mobile/config.test.js`
-checks the latter. `dev/mobile/ios` is checked in too, generated with
+`app/src/androidTest/.../DetoxTest.java`), the E2E launch argument (`MainActivity.kt`,
+`E2ELaunchArgs.kt`, the `E2E_LAUNCH_ARGS` buildConfigField) and `fontScale` in MainActivity's
+`android:configChanges` (`AndroidManifest.xml`, spec 16 R10: else a font size change re-creates the
+activity and remounts the app); `dev/tests/mobile/config.test.js` checks the latter two. `dev/mobile/ios` is checked in too, generated with
 `npx expo prebuild --platform ios` (never without `--platform ios`: it would regenerate android/ and
 drop those edits) plus `pod install` (`Podfile.lock`, `mobile.xcworkspace`; `Pods/` and `build/`
 are ignored by `ios/.gitignore`, run `pod install` per checkout); no hand edits. `config.test.js`
@@ -420,7 +421,8 @@ Routes (`dev/backend/src/routes.js`):
   (`map-overlay`, `pointerEvents="box-none"`), no fixed `top` offsets; the banner is at most 40% of
   the screen's laid-out height (scrolls inside, `profile-banner-scroll`); from font scale 1.5 a row
   stacks "Ver perfil" below its details; above 1.3 the header (`routes.js`, custom title
-  `map-header-title`) hides `signed-in-username`. `search-button` and the keyboard's search key
+  `map-header-title`) hides `signed-in-username`, whose maximum width below that leaves the title
+  and buttons their room (`headerUsernameMaxWidth`). `search-button` and the keyboard's search key
   both call `Keyboard.dismiss()` first; a field with no tech after `splitTechs` sends nothing and
   shows "Digite pelo menos uma tech para buscar. Ex.: ReactJS" in `search-error`. In tests,
   react-native's Jest preset reports `fontScale` 2: set it with `Dimensions.set` where it matters.
