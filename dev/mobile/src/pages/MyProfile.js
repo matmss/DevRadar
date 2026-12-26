@@ -44,6 +44,7 @@ import {
   loadOwnProfile,
   locationOfDev,
   locationText,
+  signedInAsText,
   techsOfDev,
   writeFailure,
   writeOwnProfile,
@@ -612,6 +613,13 @@ function MyProfile() {
     );
   }
 
+  // Who is signed in, at every text size and in full (spec 16 R9: the map's header drops the
+  // username above font scale 1.3). Uncapped and wrapping, like the rest of the form.
+  const login = sessionState && sessionState.user && sessionState.user.github_username;
+  const signedInAs = login ? (
+    <Text testID="profile-signed-in-as" style={styles.signedInAs}>{signedInAsText(login)}</Text>
+  ) : null;
+
   const locating = locationStatus === LOCATION_STATUS.LOCATING;
   const statusMessage = locationStatus && !locating ? LOCATION_STATUS_MESSAGE[locationStatus] : null;
   const locationMessage = [statusMessage, locationMissing ? PROFILE_MESSAGES.locationMissing : null]
@@ -641,6 +649,7 @@ function MyProfile() {
         keyboardShouldPersistTaps="handled"
         automaticallyAdjustKeyboardInsets
       >
+        {signedInAs}
         <TechChips
           chips={chips}
           text={techText}
@@ -777,6 +786,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     padding: 30,
+  },
+  signedInAs: {
+    marginBottom: 16,
+    fontSize: 16,
+    color: '#333',
   },
   statusText: {
     marginTop: 16,

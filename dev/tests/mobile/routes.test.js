@@ -4,7 +4,7 @@
 // SessionProvider, ProfileProvider, Main and MyProfile; mocked at their boundaries (secure store,
 // HTTP adapter, socket.io-client, location, maps).
 import React from 'react';
-import { StyleSheet } from 'react-native';
+import { Dimensions, StyleSheet } from 'react-native';
 import TestRenderer, { act } from 'react-test-renderer';
 
 jest.setTimeout(30000);
@@ -94,6 +94,18 @@ const OWN_DEV = {
 let requests;
 let renderer;
 
+// The system font scale, as useWindowDimensions() reads it (react-native's Jest preset starts at
+// 2). Restored after each test.
+const DIMENSIONS = { window: Dimensions.get('window'), screen: Dimensions.get('screen') };
+function setFontScale(fontScale) {
+  act(() => {
+    Dimensions.set({ window: { ...DIMENSIONS.window, fontScale }, screen: { ...DIMENSIONS.screen, fontScale } });
+  });
+}
+afterEach(() => {
+  Dimensions.set(DIMENSIONS);
+});
+
 async function flush() {
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -163,6 +175,8 @@ describe('routes: "Meu perfil" in the map header (spec 14 AC-1)', () => {
   }
 
   it('the header offers "Meu perfil" (a button with that label) next to "Sair", in every location state', async () => {
+    // Default text size: the login is in the header (spec 16 R9).
+    setFontScale(1);
     // Locating: the position never arrives.
     Location.getCurrentPositionAsync.mockReturnValue(new Promise(() => {}));
     await launch();
@@ -474,5 +488,111 @@ describe('routes: the banner, "Meu perfil" and the map agree on my profile (spec
     SecureStore.__store.set(TOKEN_KEY, 'stored-token');
     await launch();
     expect(byTestId('profile-banner')).toHaveLength(1);
+  });
+});
+
+// Spec 16 (dev/docs/16-map-screen-usability-spec.md) R7 to R10: the map's header at large text.
+describe('routes: the map header at every text size (spec 16)', () => {
+  let warn;
+  beforeEach(() => {
+    jest.clearAllMocks();
+    warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    SecureStore.__store.clear();
+    SecureStore.__store.set(TOKEN_KEY, 'stored-token');
+    Location.requestForegroundPermissionsAsync.mockResolvedValue({ granted: true, canAskAgain: true });
+    Location.getForegroundPermissionsAsync.mockResolvedValue({ granted: true, canAskAgain: true });
+    Location.getCurrentPositionAsync.mockResolvedValue(POSITION);
+    requests = [];
+    api.defaults.adapter = async (config) => {
+      requests.push(`${config.method.toUpperCase()} ${config.url}`);
+      const answer = (status, data) => ({ status, statusText: String(status), headers: {}, config, data });
+      if (config.url === '/auth/me') return answer(200, USER);
+      if (config.url === '/search') return answer(200, { devs: [] });
+      if (config.url === '/devs/me') return answer(200, OWN_DEV);
+      throw Object.assign(new Error(`unexpected ${config.url}`), { config });
+    };
+  });
+  afterEach(async () => {
+    if (renderer) await act(async () => renderer.unmount());
+    renderer = null;
+    warn.mockRestore();
+  });
+
+  async function launch() {
+    await act(async () => {
+      renderer = TestRenderer.create(<SessionProvider><Routes /></SessionProvider>);
+    });
+    await flush();
+    await flush();
+  }
+  /** The Text inside the touchable with this testID. */
+  const buttonText = (testID) => touchable(testID).findAll((node) => typeof node.type === 'string' && node.type === 'Text');
+
+  it.each([[1], [1.15], [1.3]])('font scale %s: the header shows the login under signed-in-username (AC-7)', async (scale) => {
+    setFontScale(scale);
+    await launch();
+    const [login] = byTestId('signed-in-username');
+    expect(login.props.children).toBe('gaearon');
+    expect(login.props.numberOfLines).toBe(1);
+    expect(login.props.maxFontSizeMultiplier).toBe(1.5);
+  });
+
+  it.each([[1.31], [1.5], [2], [3.1]])('font scale %s: no username in the header (AC-6)', async (scale) => {
+    setFontScale(scale);
+    await launch();
+    expect(byTestId('map-view')).toHaveLength(1);
+    expect(byTestId('signed-in-username')).toHaveLength(0);
+    expect(byTestId('my-profile-button')).toHaveLength(1);
+    expect(byTestId('sign-out-button')).toHaveLength(1);
+  });
+
+  it('the title "DevRadar" and both buttons grow up to 1.5x, on one line for the title; the buttons never shrink (R3, R7, R8)', async () => {
+    setFontScale(1);
+    await launch();
+    const [title] = byTestId('map-header-title');
+    expect(title.props.children).toBe('DevRadar');
+    expect(title.props.numberOfLines).toBe(1);
+    expect(title.props.maxFontSizeMultiplier).toBe(1.5);
+    expect(StyleSheet.flatten(title.props.style).flexShrink).toBe(1);
+    ['my-profile-button', 'sign-out-button'].forEach((testID) => {
+      const texts = buttonText(testID);
+      expect(texts).toHaveLength(1);
+      expect(texts[0].props.maxFontSizeMultiplier).toBe(1.5);
+      expect(texts[0].props.numberOfLines).toBeUndefined();
+      const style = StyleSheet.flatten(touchable(testID).props.style);
+      expect(style).toMatchObject({ flexShrink: 0 });
+      expect(style.minWidth).toBeGreaterThanOrEqual(44);
+      expect(style.minHeight).toBeGreaterThanOrEqual(44);
+    });
+  });
+
+  it('a text size change while the app is open applies without a relaunch (R10, AC-8)', async () => {
+    setFontScale(1);
+    await launch();
+    expect(byTestId('signed-in-username')).toHaveLength(1);
+    setFontScale(2);
+    await flush();
+    expect(byTestId('signed-in-username')).toHaveLength(0);
+    expect(byTestId('map-view')).toHaveLength(1);
+    setFontScale(1.3);
+    await flush();
+    expect(byTestId('signed-in-username')).toHaveLength(1);
+  });
+
+  it.each([[1], [2]])('font scale %s: "Meu perfil" says "Conectado como <login>", whole, wrapping and uncapped (R9, AC-6)', async (scale) => {
+    setFontScale(scale);
+    await launch();
+    await press('my-profile-button');
+    const [line] = byTestId('profile-signed-in-as');
+    expect(line.props.children).toBe('Conectado como gaearon');
+    expect(line.props.numberOfLines).toBeUndefined();
+    expect(line.props.maxFontSizeMultiplier).toBeUndefined();
+  });
+
+  it('"Sair" still signs out at the largest text', async () => {
+    setFontScale(2);
+    await launch();
+    await press('sign-out-button');
+    expect(byTestId('sign-in-screen')).toHaveLength(1);
   });
 });

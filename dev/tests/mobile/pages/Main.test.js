@@ -133,6 +133,11 @@ async function mount() {
       const [touchable] = view.root().findAll((node) => node.props.testID === testID && typeof node.props.onPress === 'function');
       await act(async () => { touchable.props.onPress(); });
     },
+    /** Types into the search field (an empty field sends no search, spec 16 R19). */
+    async typeTechs(text) {
+      const [input] = view.root().findAll((node) => node.props.testID === 'search-input' && typeof node.props.onChangeText === 'function');
+      await act(async () => { input.props.onChangeText(text); });
+    },
     /** Delivers a push the way socket.io-client would, to every registered handler. */
     async push(event, payload) {
       assertRunning(test);
@@ -747,6 +752,7 @@ describe('Main', () => {
 
     it('subscribes with the token the search was sent with', async () => {
       const view = await mount();
+      await view.typeTechs('ReactJS');
       await view.press('search-button');
       await act(async () => { answerSearch(); });
       await view.flush();
@@ -756,6 +762,7 @@ describe('Main', () => {
 
     it('does not subscribe if another session is in use when the search answers', async () => {
       const view = await mount();
+      await view.typeTechs('ReactJS');
       await view.press('search-button');
       getToken.mockReturnValue('token-2'); // signed out and in again meanwhile
       await act(async () => { answerSearch(); });
@@ -765,6 +772,7 @@ describe('Main', () => {
 
     it('does not subscribe once the screen is gone', async () => {
       const view = await mount();
+      await view.typeTechs('ReactJS');
       await view.press('search-button');
       await view.unmount();
       await act(async () => { answerSearch(); });
@@ -784,6 +792,7 @@ describe('Main', () => {
         throw error;
       };
       const view = await mount();
+      await view.typeTechs('ReactJS');
       await view.press('search-button');
       await view.flush();
       expect(view.calloutText('search-error')).toEqual([message]);
@@ -796,6 +805,7 @@ describe('Main', () => {
       getToken.mockReturnValue(null);
       const adapter = jest.fn(api.defaults.adapter);
       api.defaults.adapter = adapter;
+      await view.typeTechs('ReactJS');
       await view.press('search-button');
       await act(async () => { answerSearch(); });
       await view.flush();
@@ -818,6 +828,7 @@ describe('Main', () => {
 
     async function searchAndShow() {
       const view = await mount();
+      await view.typeTechs('ReactJS');
       await view.press('search-button');
       await view.flush();
       expect(view.markers().map(marker => marker.id)).toEqual(['a1', 'g1']);
@@ -921,6 +932,7 @@ describe('Main', () => {
       const view = await searchAndShow();
       await view.push('dev-updated', { ...SEARCHED[1], techs: ['Go'] });
       await view.push('new-dev', { ...SEARCHED[0], _id: 'n1', github_username: 'newbie' });
+      await view.typeTechs('ReactJS');
       await view.press('search-button');
       await view.flush();
 

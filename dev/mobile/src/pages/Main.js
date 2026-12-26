@@ -3,6 +3,7 @@ import {
   AccessibilityInfo,
   ActivityIndicator,
   AppState,
+  Keyboard,
   Linking,
   StyleSheet,
   Image,
@@ -10,6 +11,7 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
+  useWindowDimensions,
 } from 'react-native';
 import MapView, { Marker, Callout } from 'react-native-maps';
 import {
@@ -35,6 +37,8 @@ import NearbyList from '../components/NearbyList';
 import ProfileBanner from '../components/ProfileBanner';
 import { getToken } from '../services/session';
 import { MESSAGES, requestFailureMessage } from '../services/authErrors';
+import { splitTechs } from '../services/techChips';
+import { CONTROL_TEXT_CAP, bannerMaxHeight } from '../services/textScale';
 import { colors } from '../theme';
 
 // Why there is no map yet. LOCATING: asking for the permission or reading the position (a busy
@@ -115,6 +119,14 @@ function Main({ navigation }) {
   // refresh once, since only the server knows whether I still match it (QA-MP2-5). Only these, not
   // live pushes: those belong to the subscription the search replaces.
   const ownChanges = useRef([]);
+  // The map screen's height below the header, as laid out: the no-profile banner takes at most 40%
+  // of it (spec 16 R4). Until the first layout, the window's height (a little more).
+  const { height: windowHeight } = useWindowDimensions();
+  const [screenHeight, setScreenHeight] = useState(null);
+  const onScreenLayout = useCallback((event) => {
+    const { height } = event.nativeEvent.layout;
+    if (Number.isFinite(height) && height > 0) setScreenHeight(height);
+  }, []);
 
   useEffect(() => {
     mounted.current = true;
@@ -295,6 +307,21 @@ function Main({ navigation }) {
   // Leaving the map (sign-out, session ended) closes the live subscription.
   useEffect(() => () => disconnect(), []);
 
+  // "Buscar" (search-button) and the keyboard's search key do the same (spec 16 R16 to R19): the
+  // keyboard closes at once, whatever the search does next. A field with no tech in it (split as
+  // the backend splits it: on commas, trimmed, empty parts dropped) sends nothing and says what to
+  // do; the results, the search centre, the last search and the live subscription stay as they are.
+  function submitSearch() {
+    Keyboard.dismiss();
+    if (splitTechs(techs).length === 0) {
+      setSearchError(MESSAGES.searchNeedsTech);
+      // Once per attempt, also when the same message is already on screen.
+      announcePolitely(MESSAGES.searchNeedsTech);
+      return;
+    }
+    loadDevs();
+  }
+
   async function loadDevs() {
     const { latitude, longitude } = currentRegion;
     // The session this search belongs to. The socket is opened with the same token, and only if
@@ -398,7 +425,7 @@ function Main({ navigation }) {
   }
 
   return(
-    <View style={styles.screen}>
+    <View style={styles.screen} onLayout={onScreenLayout}>
       {/* The map, its overlays and the list fill what the no-profile banner leaves (spec 14 AC-2):
           the banner sits below them, never over the search form, the toggle, the search error or
           the list rows. */}
@@ -443,6 +470,12 @@ function Main({ navigation }) {
       {/* The list view's background: covers the map (and takes its touches) around the search
           form and the toggle. */}
       {listVisible ? <View testID="nearby-list-backdrop" style={styles.listBackdrop} /> : null}
+      {/* Everything over the map, in one column (spec 16 R11): the search form, the toggle and, on
+          the map, the search error, then the list. Each starts below the real bottom of the one
+          before it at any text size (no fixed offsets), and screen readers read them in this order
+          (R15). box-none: the map takes the touches beside the controls. */}
+      <View testID="map-overlay" style={styles.overlay} pointerEvents="box-none">
+      <View style={styles.controls} pointerEvents="box-none">
       <View style={styles.searchForm}>
           <TextInput
             testID="search-input"
@@ -451,8 +484,11 @@ function Main({ navigation }) {
             placeholderTextColor="#999"
             autoCapitalize="words"
             autoCorrect={false}
+            maxFontSizeMultiplier={CONTROL_TEXT_CAP}
+            returnKeyType="search"
             value={techs}
             onChangeText={text => setTechs(text)}
+            onSubmitEditing={submitSearch}
           />
 
           {/* An icon only: the label is what a screen reader says (the list view needs it). */}
@@ -460,7 +496,7 @@ function Main({ navigation }) {
             testID="search-button"
             accessibilityRole="button"
             accessibilityLabel="Buscar devs"
-            onPress={loadDevs}
+            onPress={submitSearch}
             style={styles.loadButton}
           >
             <MaterialIcons name="my-location" size={20} color="#FFF" />
@@ -475,11 +511,16 @@ function Main({ navigation }) {
         style={styles.listToggle}
       >
         <MaterialIcons name={listVisible ? 'map' : 'list'} size={20} color="#FFF" />
-        <Text style={styles.listToggleText}>{listVisible ? NEARBY_MESSAGES.showMap : NEARBY_MESSAGES.showList}</Text>
+        <Text style={styles.listToggleText} maxFontSizeMultiplier={CONTROL_TEXT_CAP}>
+          {listVisible ? NEARBY_MESSAGES.showMap : NEARBY_MESSAGES.showList}
+        </Text>
       </TouchableOpacity>
       {searchError && !listVisible ? (
-        <Text testID="search-error" accessibilityRole="alert" style={styles.searchError}>{searchError}</Text>
+        <Text testID="search-error" accessibilityRole="alert" style={styles.searchError} maxFontSizeMultiplier={CONTROL_TEXT_CAP}>
+          {searchError}
+        </Text>
       ) : null}
+      </View>
       {/* Last, after the search form and the toggle: screen readers reach them first. In the list
           view the search error sits above the rows, outside the scrolling list (QA-N17-4). */}
       {listVisible ? (
@@ -487,12 +528,21 @@ function Main({ navigation }) {
           devs={listedDevs}
           onOpenProfile={openProfile}
           header={searchError ? (
-            <Text testID="search-error" accessibilityRole="alert" style={styles.listSearchError}>{searchError}</Text>
+            <Text testID="search-error" accessibilityRole="alert" style={styles.listSearchError} maxFontSizeMultiplier={CONTROL_TEXT_CAP}>
+              {searchError}
+            </Text>
           ) : null}
         />
       ) : null}
       </View>
-      {bannerVisible ? <ProfileBanner onCreate={openMyProfile} onDismiss={dismissBanner} /> : null}
+      </View>
+      {bannerVisible ? (
+        <ProfileBanner
+          onCreate={openMyProfile}
+          onDismiss={dismissBanner}
+          maxHeight={bannerMaxHeight(screenHeight || windowHeight)}
+        />
+      ) : null}
     </View>
   );
 
@@ -529,17 +579,24 @@ const styles = StyleSheet.create({
   devTechs: {
     marginTop: 5,
   },
-  searchForm: {
-    position: 'absolute',
-    top: 20,
-    left: 20,
-    right: 20,
+  // Over the map (and the list view's backdrop), the whole map area. zIndex: drawn above the map;
+  // its children keep their order for screen readers.
+  overlay: {
+    ...StyleSheet.absoluteFillObject,
     zIndex: 5,
+  },
+  controls: {
+    paddingTop: 20,
+    paddingHorizontal: 20,
+  },
+  // The field and the button grow in height with the text (spec 16 R12), 50 pt at least.
+  searchForm: {
     flexDirection: 'row',
-  }, 
+  },
   searchInput: {
     flex: 1,
-    height: 50,
+    minHeight: 50,
+    paddingVertical: 8,
     backgroundColor: '#FFF',
     color: '#333',
     borderRadius: 25,
@@ -555,7 +612,7 @@ const styles = StyleSheet.create({
   },
   loadButton: {
     width: 50,
-    height: 50,
+    minHeight: 50,
     backgroundColor: colors.primary,
     borderRadius: 25,
     justifyContent: 'center',
@@ -608,30 +665,26 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
     fontSize: 16,
   },
+  // Below the search form and the list toggle, wrapping onto as many lines as it needs (R13).
   searchError: {
-    position: 'absolute',
-    // Below the search form and the list toggle.
-    top: 136,
-    left: 20,
-    right: 20,
-    zIndex: 5,
+    marginTop: 10,
     padding: 10,
     borderRadius: 4,
     backgroundColor: '#FFF',
     color: '#C0392B',
     textAlign: 'center',
   },
-  // Below the search form, above the map and the list, in both views: at the top, so an open
-  // keyboard never covers it (iOS keeps it open after a search).
+  // Below the search form, above the map and the list, in both views, at the right: the map
+  // keeps the touches to its left.
   listToggle: {
-    position: 'absolute',
-    top: 80,
-    right: 20,
-    zIndex: 5,
+    alignSelf: 'flex-end',
+    maxWidth: '100%',
+    marginTop: 10,
     flexDirection: 'row',
     alignItems: 'center',
     minHeight: 46,
     paddingHorizontal: 20,
+    paddingVertical: 6,
     borderRadius: 23,
     backgroundColor: colors.primary,
     shadowColor: '#000',
@@ -656,6 +709,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   listToggleText: {
+    flexShrink: 1,
     marginLeft: 8,
     color: '#FFF',
     fontWeight: 'bold',

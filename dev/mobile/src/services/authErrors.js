@@ -11,6 +11,8 @@ export const MESSAGES = {
   serverUnreachable: 'Não foi possível falar com o servidor, tente novamente mais tarde',
   tooManyRequests: 'Muitas tentativas em pouco tempo, tente novamente mais tarde',
   searchFailed: 'Não foi possível buscar devs, tente novamente',
+  // "Buscar" with no tech in the field (spec 16 R19): nothing is sent.
+  searchNeedsTech: 'Digite pelo menos uma tech para buscar. Ex.: ReactJS',
   locating: 'Obtendo sua localização…',
   locationDenied: 'Permita o acesso à localização para ver os devs perto de você',
   // Denied for good (the system will not ask again): only the device settings can allow it.
