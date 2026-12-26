@@ -61,11 +61,13 @@ Feature: QA review of multi-instance PR6 (graceful shutdown on SIGTERM and SIGIN
   # is the usual outcome of a signal, not the exception; DEV's startup-retry scenarios only signal
   # during the backoff wait. Nothing is connected or held, so there is nothing to wait for: the driver
   # client's close(true) ends the attempt at once (it rejects with MongoTopologyClosedError, which
-  # connectWithRetry turns into its AbortError).
+  # connectWithRetry turns into its AbortError). It waits for the signal handler, not a fixed delay:
+  # on a loaded machine Node took longer than 1500 ms to load the backend, and the SIGTERM killed it.
   @backend-process @regression @P2 @edge
   Scenario: A signal during the first MongoDB connection attempt exits at once with code 0 (QA-S-4)
     Given the backend process is started with MONGO_URI "mongodb://127.0.0.1:1/devradar_retry?serverSelectionTimeoutMS=20000"
-    And 1500 ms pass
+    And the backend has installed its signal handlers
+    And 500 ms pass
     When the backend process gets SIGTERM
     Then the backend process should exit with code 0 within 1000 ms of the signal
     And the backend should not have logged "MongoDB connection attempt 1"

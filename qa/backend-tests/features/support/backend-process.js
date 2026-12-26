@@ -17,6 +17,8 @@ const BACKEND_DIR = path.resolve(__dirname, '../../../../dev/backend');
 const INDEX = path.join(BACKEND_DIR, 'src/index.js');
 const PRELOAD = path.resolve(__dirname, '../fixtures/startup/loopback-preload.js');
 const PROBE = path.resolve(__dirname, '../fixtures/startup/retry-probe.js');
+// Writes a marker file once the backend's SIGTERM handler is registered (handle.signalHandlersInstalled).
+const SIGNAL_MARKER_PRELOAD = path.resolve(__dirname, '../fixtures/startup/signal-marker-preload.js');
 const DNS_PRELOAD = path.resolve(__dirname, '../fixtures/startup/dns-preload.js');
 const LOOPBACK = '127.0.0.1';
 
@@ -79,7 +81,8 @@ async function startBackendProcess(world, { mongoUri, jwtSecret, port, env = {},
   const chosenPort = port === undefined ? await freePort() : port;
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'devradar-startup-'));
   world.backendTempDirs.push(cwd);
-  const child = spawn(process.execPath, ['-r', PRELOAD, ...preloads.flatMap((file) => ['-r', file]), INDEX], {
+  const signalMarker = path.join(cwd, 'signal-handlers-installed');
+  const child = spawn(process.execPath, ['-r', PRELOAD, '-r', SIGNAL_MARKER_PRELOAD, ...preloads.flatMap((file) => ['-r', file]), INDEX], {
     cwd,
     env: {
       PATH: process.env.PATH,
@@ -87,6 +90,7 @@ async function startBackendProcess(world, { mongoUri, jwtSecret, port, env = {},
       MONGO_URI: mongoUri,
       JWT_SECRET: jwtSecret,
       DOTENV_CONFIG_QUIET: 'true',
+      DEVRADAR_TEST_SIGNAL_MARKER: signalMarker,
       ...env,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -122,6 +126,8 @@ async function startBackendProcess(world, { mongoUri, jwtSecret, port, env = {},
       resolve(handle.exit);
     });
   });
+  // True once the backend registered its SIGTERM handler (signal-marker-preload.js).
+  handle.signalHandlersInstalled = () => fs.existsSync(signalMarker);
   handle.text = () => handle.lines.map((line) => line.text).join('\n');
   handle.matching = (pattern) => handle.lines.filter((line) => pattern.test(line.text));
   /**
