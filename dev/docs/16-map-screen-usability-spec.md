@@ -1,6 +1,6 @@
 # Spec 16: Map screen usability: large text, keyboard and empty search
 
-Status: final 2026-12-25. The user chose the recommended default for every question in section 7 (Q1 to Q5). One delivery (one PR).
+Status: delivered (PR #139, `6013dc4`, 2026-12-26). Final 2026-12-25; revised 2026-12-26 after the device runs (Android R10/AC-8 user decision, QA-MS-5 to QA-MS-7). The user chose the recommended default for every question in section 7 (Q1 to Q5). One delivery (one PR).
 
 ## 1. Problem and value
 Device checks on 2026-12-25 (Android Pixel 6a API 34 emulator, iPhone 17 iOS 26.3 simulator, `main` at `ad6ba06`) found three problems on the map screen.

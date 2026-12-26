@@ -1,6 +1,6 @@
 # Spec 12: Nearby devs list on the mobile map screen (BUG-017)
 
-Status: decided 2026-12-19. Goal approved 2026-12-19; the user's answers to the questions are in section 7, DEV's own choices in section 9.
+Status: delivered (PR #127, `77559d3`, 2026-12-23). Decided 2026-12-19. Goal approved 2026-12-19; the user's answers to the questions are in section 7, DEV's own choices in section 9.
 
 ## 1. Problem and value
 On Android, Google Maps draws markers and callouts itself, so `marker-<_id>` and `callout-<_id>` are not views (BUG-017). Detox and Maestro cannot find them, so the 4 `@markers` scenarios in `qa/mobile-tests/e2e/map-search.feature` are skipped on Android. Maestro flows 02 and 07 check markers on iOS only. TalkBack users cannot reach markers or callouts either. On iOS, markers are found only through the avatar testID `avatar-<_id>` (BUG-018).

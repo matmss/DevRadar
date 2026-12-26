@@ -1,7 +1,7 @@
 - [qa/reports are tracked](project_qa_reports_tracked.md) - test runs dirty qa/reports/*; `git checkout -- qa/reports` before committing
 - [Worktree bash limits](feedback_worktree_bash.md) - compound shell writes, loops, cd+git get refused in worktree mode; use Write/Edit; old-code check via scratchpad copies
 - [Write tool unicode escapes](feedback_write_tool_unicode_escapes.md) - backslash-u escapes become raw chars (NUL, U+2028, U+202E); use code points, write U+XXXX in prose, scan after
-- [expo prebuild drops Detox wiring](project_expo_prebuild_detox.md) - prebuild regenerates dev/mobile/android; keep only the manifest diff, restore gradle files
+- [expo prebuild drops Detox wiring](project_expo_prebuild_detox.md) - prebuild regenerates android; keep manifest diff; git add of android paths exits 1 but stages
 - [CI always() steps](feedback_ci_always_steps.md) - prerequisites of always() steps must run always; verdicts count non-test failures
 - [Web suite reuses :3000](feedback_web_suite_port_reuse.md) - check ports, CI=1; since spec 13 test:web writes qa/reports/web.json (before: stdout)
 - [Worktree installs](project_worktree_install.md) - npm ci in dev/backend, dev/web, dev/mobile, qa/; CI npm 11.20; check browser rev, PW_CHROMIUM_PATH
@@ -19,5 +19,5 @@
 - [Mongo hang testing](project_mongo_hang_testing.md) - driver ignored op timeoutMS on ping (~90 s); SIGSTOP a scratch mongod for real hangs
 - [Mobile E2E offline checks](project_mobile_e2e_offline_checks.md) - stub detox for jest-cucumber; check-syntax needs Java 17; maestroFlowTexts.test.js iOS labels
 - [Source-text checks](project_source_text_checks.md) - QA-E2E-5 etc. grep other files by path; moving code breaks them or makes them vacuous; grep first
-- [Mobile Jest navigation](project_mobile_jest_navigation.md) - real routes.js in Jest; last findAll match; createNodeMock; ProfileProvider sends its own GET /devs/me
+- [Mobile Jest navigation](project_mobile_jest_navigation.md) - real routes.js; last findAll match; createNodeMock; ProfileProvider GETs /devs/me; Jest fontScale 2; no layout, no absoluteFillObject
 - [Android edge-to-edge keyboard](project_android_edge_to_edge_keyboard.md) - adjustResize no longer resizes; low inputs need KeyboardAvoidingView "height"; test as Android too
