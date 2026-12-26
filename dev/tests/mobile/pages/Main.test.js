@@ -522,6 +522,91 @@ describe('Main', () => {
       expect(view.hasText(MESSAGES.locationBlocked)).toBe(true);
     });
 
+    // Spec 17 R1, R2: the locating view, the error view and the map screen's root are Views at the
+    // same tree position. Reused, Android kept the locating view's "busy" on the error view. Jest
+    // can't show the native leftover; it shows whether React mounted a new host view (a new
+    // stateNode) or updated the old one in place.
+    const outermostHost = (view) => {
+      const [host] = view.root().findAll((node) => typeof node.type === 'string');
+      return { testID: host.props.testID, instance: host._fiber.stateNode };
+    };
+
+    it('the locating view, the error view and the map root are separate mounts, both ways (spec 17)', async () => {
+      const seen = [];
+      const expectNewMount = (view, testID) => {
+        const host = outermostHost(view);
+        expect(host.testID).toBe(testID);
+        seen.forEach(({ testID: before, instance }) => {
+          expect({ before, after: testID, same: host.instance === instance }).toEqual({ before, after: testID, same: false });
+        });
+        seen.push(host);
+        return host;
+      };
+
+      const request1 = deferred();
+      Location.requestForegroundPermissionsAsync.mockReturnValueOnce(request1.promise);
+      const view = await mount();
+      expectNewMount(view, 'location-loading');
+
+      // Locating to blocked: a new view, which carries no busy state.
+      await act(async () => { request1.resolve(BLOCKED); });
+      await view.flush();
+      expectNewMount(view, 'location-error');
+      expect(view.byTestId('location-error')[0].props.accessibilityState).toBeUndefined();
+
+      // Error to locating ("Tentar novamente"); staying in one state keeps its view (the control:
+      // the check does see an update in place).
+      const request2 = deferred();
+      const fix2 = deferred();
+      Location.requestForegroundPermissionsAsync.mockReturnValueOnce(request2.promise);
+      Location.getCurrentPositionAsync.mockReturnValueOnce(fix2.promise);
+      await view.press('location-retry-button');
+      const locating = expectNewMount(view, 'location-loading');
+      await act(async () => { request2.resolve(GRANTED); });
+      await view.flush();
+      expect(outermostHost(view)).toEqual(locating);
+      expectBusy(view);
+
+      // Locating to unavailable, then locating again, then the map.
+      await act(async () => { fix2.reject(new Error('Location services are disabled')); });
+      await view.flush();
+      expectNewMount(view, 'location-error');
+      expect(view.hasText(MESSAGES.locationUnavailable)).toBe(true);
+      expect(view.byTestId('location-error')[0].props.accessibilityState).toBeUndefined();
+
+      const fix3 = deferred();
+      Location.getCurrentPositionAsync.mockReturnValueOnce(fix3.promise);
+      await view.press('location-retry-button');
+      await view.flush();
+      expectNewMount(view, 'location-loading');
+      await act(async () => { fix3.resolve(POSITION); });
+      await view.flush();
+      expectNewMount(view, undefined); // the map screen's root has no testID
+      expect(view.byTestId('map-view')).toHaveLength(1);
+      expect(view.byTestId('location-loading')).toHaveLength(0);
+      expect(view.root().findAll((node) => typeof node.type === 'string' && node.props.accessibilityState?.busy)).toHaveLength(0);
+      expect(view.hasText(MESSAGES.locating)).toBe(false);
+    });
+
+    // A read that answers after the timeout goes from the error straight to the map, with no
+    // locating view in between: the map root must not be the error view either.
+    it('a late fix after the timeout: the map root is not the error view (spec 17)', async () => {
+      useFakeTimers();
+      const fix = deferred();
+      Location.getCurrentPositionAsync.mockReturnValueOnce(fix.promise);
+      const view = await mount();
+      await view.advance(LOCATION_TIMEOUT_MS);
+      const error = outermostHost(view);
+      expect(error.testID).toBe('location-error');
+      expect(view.hasText(MESSAGES.locationUnavailable)).toBe(true);
+      await act(async () => { fix.resolve(POSITION); });
+      await view.flush();
+      const map = outermostHost(view);
+      expect(map.testID).toBeUndefined();
+      expect(view.byTestId('map-view')).toHaveLength(1);
+      expect(map.instance === error.instance).toBe(false);
+    });
+
     it('back in the app with the permission now allowed: the blocked message gives way to the busy state at once', async () => {
       Location.requestForegroundPermissionsAsync.mockResolvedValueOnce(BLOCKED);
       const view = await mount();

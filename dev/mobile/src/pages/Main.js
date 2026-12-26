@@ -408,11 +408,16 @@ function Main({ navigation }) {
     announcePolitely(showList ? NEARBY_MESSAGES.listShown : NEARBY_MESSAGES.mapShown);
   }
 
+  // The locating view, the location error view and the map screen's root are Views at the same
+  // tree position: without their own keys React would reuse one native view for the next, and
+  // Android kept the locating view's accessibility state on it, so the error was read as "busy"
+  // (spec 17 R1, R2). Each key is constant, so a re-render in the same state keeps its view.
   if(!currentRegion) {
     if (!locationStatus) return null;
     if (locationStatus === LOCATION_STATUS.LOCATING) {
       return (
         <View
+          key="location-loading"
           testID="location-loading"
           accessible
           accessibilityLabel={MESSAGES.locating}
@@ -426,7 +431,7 @@ function Main({ navigation }) {
     }
     const blocked = locationStatus === LOCATION_STATUS.BLOCKED;
     return (
-      <View testID="location-error" style={styles.locationError}>
+      <View key="location-error" testID="location-error" style={styles.locationError}>
         <Text accessibilityRole="alert" style={styles.locationErrorText}>{LOCATION_STATUS_MESSAGE[locationStatus]}</Text>
         {blocked ? (
           <TouchableOpacity
@@ -454,7 +459,7 @@ function Main({ navigation }) {
   }
 
   return(
-    <View style={styles.screen} onLayout={onScreenLayout}>
+    <View key="map-screen" style={styles.screen} onLayout={onScreenLayout}>
       {/* The map, its overlays and the list fill what the no-profile banner leaves (spec 14 AC-2):
           the banner sits below them, never over the search form, the toggle, the search error or
           the list rows. */}
