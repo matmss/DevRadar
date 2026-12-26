@@ -566,7 +566,9 @@ describe('routes: the map header at every text size (spec 16)', () => {
     });
   });
 
-  it('a text size change while the app is open applies without a relaunch (R10, AC-8)', async () => {
+  // Models iOS (R10, AC-8 are iOS only): on Android the change re-creates the activity and the
+  // tree mounts again at the new size (user decision 2026-12-26, spec 16 section 7).
+  it('a text size change while the app is open applies without a relaunch (R10, AC-8, iOS)', async () => {
     setFontScale(1);
     await launch();
     expect(byTestId('signed-in-username')).toHaveLength(1);

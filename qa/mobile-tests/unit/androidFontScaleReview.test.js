@@ -18,7 +18,15 @@
 // without a relaunch (R10, AC-8)" changes Dimensions in place, which models iOS; on Android that
 // event never comes to a live tree today.
 //
-// Spec 16 section 3 rules out native changes (no edits under android/), so the fix needs a PO
+// User decision 2026-12-26 (after the device check of the fix): `fontScale` is NOT listed. With it,
+// a live change (1.0 -> 1.3 on the Pixel 6a emulator) keeps the state, but React Native 0.86 does
+// not re-measure the text already on screen: "Meu perfil" drew as "Meu", "Sair" as "Sa", the toggle
+// and the row button as "Ver", and the row bio was clipped, until the app restarted. Without it the
+// screen is re-created (search, list and typed techs lost) and drawn correctly; the user chose
+// correct drawing over kept state. Spec 16 R10 and AC-8 are iOS only now. This file now guards that
+// the line stays out (the expectation below is the opposite of QA's original one).
+//
+// Original note: spec 16 section 3 rules out native changes (no edits under android/), so the fix needs a PO
 // decision: list `fontScale` (a hand edit a prebuild drops, like the Detox wiring) or narrow R10 /
 // AC-8 to iOS. A device check either way: Pixel 6a emulator, search "ReactJS", open the list, set
 // Settings > Display > Font size, return to the app.
@@ -43,7 +51,7 @@ describe('@regression @P2 QA-MS-1: a font size change on Android keeps the runni
     expect(configChangesOf(manifest, '.MainActivity')).toEqual(expect.arrayContaining(['orientation', 'screenSize', 'uiMode']));
   });
 
-  it('MainActivity lists fontScale in android:configChanges, so the system does not re-create it', () => {
-    expect(configChangesOf(manifest, '.MainActivity')).toContain('fontScale');
+  it('MainActivity does not list fontScale in android:configChanges: the system re-creates it, so the text is measured again (user decision 2026-12-26)', () => {
+    expect(configChangesOf(manifest, '.MainActivity')).not.toContain('fontScale');
   });
 });
