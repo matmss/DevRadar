@@ -250,6 +250,62 @@ describe('@regression @P3 QA-MS-4: an older valid search answering after a newer
   });
 });
 
+// QA-MS-7 (re-check of DEV's QA-MS-6 fix, textScaleKey): on the map view the toggle and the search
+//   error are siblings in the same column and both get key={textScaleKey(fontScale)}, the same key.
+//   React's keyed reconciliation keeps one fiber per key, so on the next scale change the old toggle
+//   is never deleted: its host view stays in the column next to the new one (two "Ver lista"
+//   buttons, the stale one at the old size), and React logs "Encountered two children with the same
+//   key". Only while a search error is shown on the map view, i.e. exactly the R10 case with an
+//   error.
+describe('@regression @P2 QA-MS-7: capped pieces keyed by the font scale never share a key (R10, QA-MS-6 fix)', () => {
+  /** Every host node in what the renderer shows (toJSON walks the host instances, not the fibers). */
+  function hostNodes(node, out = []) {
+    if (!node || typeof node !== 'object') return out;
+    if (Array.isArray(node)) {
+      node.forEach((child) => hostNodes(child, out));
+      return out;
+    }
+    out.push(node);
+    hostNodes(node.children, out);
+    return out;
+  }
+  const shown = (testID) => hostNodes(renderer.toJSON()).filter((node) => node.props && node.props.testID === testID).length;
+  const duplicateKeyErrors = (spy) => spy.mock.calls.filter((args) => args.some((arg) => typeof arg === 'string' && /same key/.test(arg)));
+
+  async function failedSearchOnTheMap() {
+    searchAnswer = () => [500, { code: 'internal_error' }];
+    await render(<ProfileProvider session={USER}><Main navigation={{ navigate: jest.fn() }} /></ProfileProvider>);
+    await type('ReactJS');
+    await press('search-button');
+    expect(text('search-error')).toEqual([MESSAGES.searchFailed]);
+  }
+
+  it('control: without a search error, one toggle before and after the change', async () => {
+    await render(<ProfileProvider session={USER}><Main navigation={{ navigate: jest.fn() }} /></ProfileProvider>);
+    expect(shown('nearby-list-toggle')).toBe(1);
+    setFontScale(1.5);
+    await flush();
+    expect(shown('nearby-list-toggle')).toBe(1);
+  });
+
+  it('with the search error on the map view, a text size change leaves exactly one toggle and one error', async () => {
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await failedSearchOnTheMap();
+      expect(shown('nearby-list-toggle')).toBe(1);
+      setFontScale(1.5);
+      await flush();
+      setFontScale(2);
+      await flush();
+      expect(shown('nearby-list-toggle')).toBe(1);
+      expect(shown('search-error')).toBe(1);
+      expect(duplicateKeyErrors(error)).toEqual([]);
+    } finally {
+      error.mockRestore();
+    }
+  });
+});
+
 describe('@regression @P3 QA-MS-3: "Meu perfil" says who is signed in in every state (R9, AC-6)', () => {
   async function openMyProfile() {
     await render(<ProfileProvider session={USER}><MyProfile /></ProfileProvider>);
