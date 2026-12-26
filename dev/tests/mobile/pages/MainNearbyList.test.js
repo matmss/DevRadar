@@ -122,7 +122,15 @@ async function mount() {
       if (!touchable) throw new Error(`Nothing to press with testID ${testID}`);
       await act(async () => { touchable.props.onPress(); });
     },
+    /** Types into the search field. */
+    async typeTechs(text) {
+      const [input] = view.root().findAll(node => node.props.testID === 'search-input' && typeof node.props.onChangeText === 'function');
+      await act(async () => { input.props.onChangeText(text); });
+    },
+    /** Searches; an empty field gets "ReactJS" first (an empty field sends nothing, spec 16 R19). */
     async search() {
+      const [input] = view.byTestId('search-input');
+      if (!input.props.value) await view.typeTechs('ReactJS');
       await view.press('search-button');
       await view.flush();
     },
@@ -738,6 +746,7 @@ describe('Main: the nearby devs list', () => {
       });
       const view = await mount();
       await view.toggle();
+      await view.typeTechs('ReactJS');
       await view.press('search-button');
       await view.unmount();
       const announced = announcedPolitely().length;

@@ -129,7 +129,15 @@ async function mount() {
     await act(async () => { touchable.props.onPress(); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   };
-  return { root, host, press };
+  // An empty field sends no search (spec 16 R19): "search-button" types a tech first if needed.
+  const pressOrSearch = async (testID) => {
+    if (testID === 'search-button') {
+      const [input] = root.findAll((node) => node.props.testID === 'search-input' && typeof node.props.onChangeText === 'function');
+      if (!input.props.value) await act(async () => { input.props.onChangeText('ReactJS'); });
+    }
+    await press(testID);
+  };
+  return { root, host, press: pressOrSearch };
 }
 
 /**

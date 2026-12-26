@@ -406,6 +406,76 @@ defineFeature(feature, (test) => {
     });
   });
 
+  test('Searching with an empty field asks for a tech, then a valid search fills the list', ({ given, and, when, then }) => {
+    given('a developer matching "ReactJS" exists within 10km', async () => {
+      await seed.seedDeveloper({ login: 'e2e-react-dev', techs: ['ReactJS'] });
+    });
+
+    and('the app is signed in with the nearby devs list open', async () => {
+      await launchWithNearbyList();
+    });
+
+    when('I tap search with an empty search field', async () => {
+      await element(by.id('search-input')).replaceText('');
+      await element(by.id('search-button')).tap();
+    });
+
+    then('the search error should say "Digite pelo menos uma tech para buscar. Ex.: ReactJS"', async () => {
+      // The app's own text: the request was never sent, so the server's 400 path (which shows
+      // "Não foi possível buscar devs, tente novamente") was not taken.
+      await waitFor(element(by.id('search-error'))).toBeVisible().withTimeout(10000);
+      await expect(element(by.id('search-error'))).toHaveText('Digite pelo menos uma tech para buscar. Ex.: ReactJS');
+      await expect(element(by.id('nearby-list-empty'))).toBeVisible();
+    });
+
+    when('I enter "ReactJS" in the search field and tap search', async () => {
+      await search('ReactJS');
+    });
+
+    then('the search error should not be shown', async () => {
+      await waitFor(element(by.id('search-error'))).not.toExist().withTimeout(10000);
+    });
+
+    and("the developer's row should appear in the list", async () => {
+      await expectRow(await nearbyDeveloper('e2e-react-dev', ['ReactJS']));
+      await expect(element(by.id('nearby-list-empty'))).not.toExist();
+    });
+  });
+
+  test("The keyboard's search key runs the search", ({ given, and, when, then }) => {
+    let dev;
+
+    given('a developer matching "ReactJS" exists within 10km', async () => {
+      await seed.seedDeveloper({ login: 'e2e-react-dev', techs: ['ReactJS'] });
+      dev = await nearbyDeveloper('e2e-react-dev', ['ReactJS']);
+    });
+
+    and('the app is signed in with the nearby devs list open', async () => {
+      await launchWithNearbyList();
+    });
+
+    when('I type "ReactJS" in the search field and press the keyboard\'s search key', async () => {
+      // typeText taps the field first, so the software keyboard is open; no search-button tap.
+      await element(by.id('search-input')).typeText('ReactJS');
+      await element(by.id('search-input')).tapReturnKey();
+    });
+
+    then("the developer's row should appear in the list", async () => {
+      await expectRow(dev);
+      await expect(element(by.id('search-error'))).not.toExist();
+    });
+
+    when("I tap the row's profile action once", async () => {
+      // One tap, no keyboard dismissal by the test: the app closed it with the search (spec 16
+      // R17), and the list takes the first tap anyway (keyboardShouldPersistTaps, R18).
+      await element(by.id(`nearby-item-profile-${dev._id}`)).tap();
+    });
+
+    then('the app should navigate to the Profile screen', async () => {
+      await waitFor(element(by.id('profile-webview'))).toBeVisible().withTimeout(15000);
+    });
+  });
+
   test('Location permission denied', ({ given, when, then, and }) => {
     given('location permission is denied', () => {
       // launchSignedIn denies it.

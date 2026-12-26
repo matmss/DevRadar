@@ -54,6 +54,16 @@ export const PROFILE_MESSAGES = {
   openSettings: 'Abrir configurações',
 };
 
+/**
+ * Who is signed in, as "Meu perfil" says it at every text size (spec 16 R9: above font scale 1.3
+ * the map's header has no room for the username).
+ * @param {string} login
+ * @returns {string}
+ */
+export function signedInAsText(login) {
+  return `Conectado como ${login}`;
+}
+
 export const LOCATION_SOURCE = {
   DEVICE: 'device',
   MAP: 'map',

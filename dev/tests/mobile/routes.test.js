@@ -4,7 +4,7 @@
 // SessionProvider, ProfileProvider, Main and MyProfile; mocked at their boundaries (secure store,
 // HTTP adapter, socket.io-client, location, maps).
 import React from 'react';
-import { StyleSheet } from 'react-native';
+import { Dimensions, StyleSheet } from 'react-native';
 import TestRenderer, { act } from 'react-test-renderer';
 
 jest.setTimeout(30000);
@@ -94,6 +94,18 @@ const OWN_DEV = {
 let requests;
 let renderer;
 
+// The system font scale, as useWindowDimensions() reads it (react-native's Jest preset starts at
+// 2). Restored after each test.
+const DIMENSIONS = { window: Dimensions.get('window'), screen: Dimensions.get('screen') };
+function setFontScale(fontScale, width = DIMENSIONS.window.width) {
+  act(() => {
+    Dimensions.set({ window: { ...DIMENSIONS.window, fontScale, width }, screen: { ...DIMENSIONS.screen, fontScale, width } });
+  });
+}
+afterEach(() => {
+  Dimensions.set(DIMENSIONS);
+});
+
 async function flush() {
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -163,6 +175,8 @@ describe('routes: "Meu perfil" in the map header (spec 14 AC-1)', () => {
   }
 
   it('the header offers "Meu perfil" (a button with that label) next to "Sair", in every location state', async () => {
+    // Default text size: the login is in the header (spec 16 R9).
+    setFontScale(1);
     // Locating: the position never arrives.
     Location.getCurrentPositionAsync.mockReturnValue(new Promise(() => {}));
     await launch();
@@ -474,5 +488,184 @@ describe('routes: the banner, "Meu perfil" and the map agree on my profile (spec
     SecureStore.__store.set(TOKEN_KEY, 'stored-token');
     await launch();
     expect(byTestId('profile-banner')).toHaveLength(1);
+  });
+});
+
+// Spec 16 (dev/docs/16-map-screen-usability-spec.md) R7 to R10: the map's header at large text.
+describe('routes: the map header at every text size (spec 16)', () => {
+  let warn;
+  beforeEach(() => {
+    jest.clearAllMocks();
+    warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    SecureStore.__store.clear();
+    SecureStore.__store.set(TOKEN_KEY, 'stored-token');
+    Location.requestForegroundPermissionsAsync.mockResolvedValue({ granted: true, canAskAgain: true });
+    Location.getForegroundPermissionsAsync.mockResolvedValue({ granted: true, canAskAgain: true });
+    Location.getCurrentPositionAsync.mockResolvedValue(POSITION);
+    requests = [];
+    api.defaults.adapter = async (config) => {
+      requests.push(`${config.method.toUpperCase()} ${config.url}`);
+      const answer = (status, data) => ({ status, statusText: String(status), headers: {}, config, data });
+      if (config.url === '/auth/me') return answer(200, USER);
+      if (config.url === '/search') return answer(200, { devs: [] });
+      if (config.url === '/devs/me') return answer(200, OWN_DEV);
+      throw Object.assign(new Error(`unexpected ${config.url}`), { config });
+    };
+  });
+  afterEach(async () => {
+    if (renderer) await act(async () => renderer.unmount());
+    renderer = null;
+    warn.mockRestore();
+  });
+
+  async function launch() {
+    await act(async () => {
+      renderer = TestRenderer.create(<SessionProvider><Routes /></SessionProvider>);
+    });
+    await flush();
+    await flush();
+  }
+  /** The Text inside the touchable with this testID. */
+  const buttonText = (testID) => touchable(testID).findAll((node) => typeof node.type === 'string' && node.type === 'Text');
+
+  it.each([[1], [1.15], [1.3]])('font scale %s: the header shows the login under signed-in-username (AC-7)', async (scale) => {
+    setFontScale(scale);
+    await launch();
+    const [login] = byTestId('signed-in-username');
+    expect(login.props.children).toBe('gaearon');
+    expect(login.props.numberOfLines).toBe(1);
+    expect(login.props.maxFontSizeMultiplier).toBe(1.5);
+  });
+
+  it.each([[1.31], [1.5], [2], [3.1]])('font scale %s: no username in the header (AC-6)', async (scale) => {
+    setFontScale(scale);
+    await launch();
+    expect(byTestId('map-view')).toHaveLength(1);
+    expect(byTestId('signed-in-username')).toHaveLength(0);
+    expect(byTestId('my-profile-button')).toHaveLength(1);
+    expect(byTestId('sign-out-button')).toHaveLength(1);
+  });
+
+  it('the title "DevRadar" and both buttons grow up to 1.5x, on one line for the title; the buttons never shrink (R3, R7, R8)', async () => {
+    setFontScale(1);
+    await launch();
+    const [title] = byTestId('map-header-title');
+    expect(title.props.children).toBe('DevRadar');
+    expect(title.props.numberOfLines).toBe(1);
+    expect(title.props.maxFontSizeMultiplier).toBe(1.5);
+    expect(StyleSheet.flatten(title.props.style).flexShrink).toBe(1);
+    ['my-profile-button', 'sign-out-button'].forEach((testID) => {
+      const texts = buttonText(testID);
+      expect(texts).toHaveLength(1);
+      expect(texts[0].props.maxFontSizeMultiplier).toBe(1.5);
+      expect(texts[0].props.numberOfLines).toBeUndefined();
+      const style = StyleSheet.flatten(touchable(testID).props.style);
+      expect(style).toMatchObject({ flexShrink: 0 });
+      expect(style.minWidth).toBeGreaterThanOrEqual(44);
+      expect(style.minHeight).toBeGreaterThanOrEqual(44);
+    });
+  });
+
+  // Models iOS (R10, AC-8 are iOS only): on Android the change re-creates the activity and the
+  // tree mounts again at the new size (user decision 2026-12-26, spec 16 section 7).
+  it('a text size change while the app is open applies without a relaunch (R10, AC-8, iOS)', async () => {
+    setFontScale(1);
+    await launch();
+    expect(byTestId('signed-in-username')).toHaveLength(1);
+    setFontScale(2);
+    await flush();
+    expect(byTestId('signed-in-username')).toHaveLength(0);
+    expect(byTestId('map-view')).toHaveLength(1);
+    setFontScale(1.3);
+    await flush();
+    expect(byTestId('signed-in-username')).toHaveLength(1);
+  });
+
+  // QA-MS-6: on iOS the capped header texts kept their old boxes after a live change ("Dev",
+  // "Meu pe...", "Sai"), so the title and the right side mount again (a new host instance); the map
+  // screen under them does not, and nothing is read again.
+  it.each([[1, 1.15], [1, 2], [1.5, 3.1]])('from font scale %s to %s the title and the right side mount again, the map does not (R10, QA-MS-6)', async (before, after) => {
+    setFontScale(before);
+    await launch();
+    // Exactly one node per testID (QA-MS-7).
+    const hostOf = (testID) => {
+      const nodes = byTestId(testID);
+      if (nodes.length !== 1) throw new Error(`${nodes.length} nodes with ${testID}, expected 1`);
+      return nodes[0]._fiber.stateNode;
+    };
+    const header = ['map-header-title', 'my-profile-button', 'sign-out-button'];
+    if (byTestId('signed-in-username').length > 0 && after <= 1.3) header.push('signed-in-username');
+    const old = Object.fromEntries([...header, 'map-view', 'search-input'].map((testID) => [testID, hostOf(testID)]));
+    const requestsBefore = [...requests];
+    setFontScale(after);
+    await flush();
+    header.forEach((testID) => {
+      expect([testID, hostOf(testID) === old[testID]]).toEqual([testID, false]);
+    });
+    ['map-view', 'search-input'].forEach((testID) => {
+      expect([testID, hostOf(testID) === old[testID]]).toEqual([testID, true]);
+    });
+    expect(byTestId('map-header-title')[0].props.children).toBe('DevRadar');
+    expect(requests).toEqual(requestsBefore);
+    setFontScale(before);
+    await flush();
+    [...header, 'map-view', 'search-input'].forEach((testID) => expect([testID, byTestId(testID).length]).toEqual([testID, 1]));
+  });
+
+  it.each([[1], [2]])('font scale %s: "Meu perfil" says "Conectado como <login>", whole, wrapping and uncapped (R9, AC-6)', async (scale) => {
+    setFontScale(scale);
+    await launch();
+    await press('my-profile-button');
+    const [line] = byTestId('profile-signed-in-as');
+    expect(line.props.children).toBe('Conectado como gaearon');
+    expect(line.props.numberOfLines).toBeUndefined();
+    expect(line.props.maxFontSizeMultiplier).toBeUndefined();
+  });
+
+  it.each([
+    // [window width, font scale, the username's maximum width (0: not shown)]
+    [375, 1, 100],
+    [375, 1.15, 70],
+    [375, 1.3, 41],
+    [411, 1.3, 77],
+    [402, 1, 120],
+    [320, 1.3, 0],
+  ])('%s wide at font scale %s: the username is at most %s wide, leaving "DevRadar" and the buttons their room (R8)', async (width, scale, maxWidth) => {
+    setFontScale(scale, width);
+    await launch();
+    const [login] = byTestId('signed-in-username');
+    if (maxWidth === 0) {
+      expect(login).toBeUndefined();
+    } else {
+      expect(StyleSheet.flatten(login.props.style).maxWidth).toBe(maxWidth);
+      expect(login.props.numberOfLines).toBe(1);
+    }
+    // The buttons are there whatever the width.
+    expect(byTestId('my-profile-button')).toHaveLength(1);
+    expect(byTestId('sign-out-button')).toHaveLength(1);
+  });
+
+  it('"Meu perfil" says who is signed in also when GET /devs/me fails (QA-MS-3)', async () => {
+    setFontScale(2);
+    const adapter = api.defaults.adapter;
+    api.defaults.adapter = async (config) => {
+      if (config.url === '/devs/me') {
+        throw Object.assign(new Error('Request failed with status code 500'), {
+          config, response: { status: 500, statusText: '500', headers: {}, config, data: { code: 'internal_error' } },
+        });
+      }
+      return adapter(config);
+    };
+    await launch();
+    await press('my-profile-button');
+    expect(byTestId('profile-load-error')).toHaveLength(1);
+    expect(byTestId('profile-signed-in-as')[0].props.children).toBe('Conectado como gaearon');
+  });
+
+  it('"Sair" still signs out at the largest text', async () => {
+    setFontScale(2);
+    await launch();
+    await press('sign-out-button');
+    expect(byTestId('sign-in-screen')).toHaveLength(1);
   });
 });

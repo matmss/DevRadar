@@ -44,6 +44,7 @@ import {
   loadOwnProfile,
   locationOfDev,
   locationText,
+  signedInAsText,
   techsOfDev,
   writeFailure,
   writeOwnProfile,
@@ -584,9 +585,18 @@ function MyProfile() {
     }
   });
 
+  // Who is signed in, at every text size and in full, in every state of the screen (spec 16 R9:
+  // the map's header drops the username above font scale 1.3; QA-MS-3: also while loading and on
+  // the load error). Uncapped and wrapping, like the rest of the form.
+  const login = sessionState && sessionState.user && sessionState.user.github_username;
+  const signedInAs = (centred = false) => (login ? (
+    <Text testID="profile-signed-in-as" style={[styles.signedInAs, centred && styles.centredText]}>{signedInAsText(login)}</Text>
+  ) : null);
+
   if (load === LOAD.LOADING) {
     return (
       <View testID="my-profile-screen" style={styles.centred}>
+        {signedInAs(true)}
         <View
           testID="profile-loading"
           accessible
@@ -604,6 +614,7 @@ function MyProfile() {
   if (load === LOAD.FAILED) {
     return (
       <View testID="my-profile-screen" style={styles.centred}>
+        {signedInAs(true)}
         <Text testID="profile-load-error" accessibilityRole="alert" style={styles.errorText}>
           {PROFILE_MESSAGES.loadFailed}
         </Text>
@@ -641,6 +652,7 @@ function MyProfile() {
         keyboardShouldPersistTaps="handled"
         automaticallyAdjustKeyboardInsets
       >
+        {signedInAs()}
         <TechChips
           chips={chips}
           text={techText}
@@ -777,6 +789,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     padding: 30,
+  },
+  signedInAs: {
+    marginBottom: 16,
+    fontSize: 16,
+    color: '#333',
+  },
+  centredText: {
+    textAlign: 'center',
   },
   statusText: {
     marginTop: 16,

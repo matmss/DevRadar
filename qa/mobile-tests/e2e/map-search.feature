@@ -96,6 +96,28 @@ Feature: Search and view developers on the map
     Then the developer's row should say "Perfil do GitHub indisponível"
     And the row should have no profile action
 
+  # Spec dev/docs/16-map-screen-usability-spec.md 6.2 items 1 and 2: an empty search sends nothing
+  # and asks for a tech (its own text, not the server's 400 "Não foi possível buscar devs"), and the
+  # keyboard's search key searches as the button does, closing the keyboard.
+  @P1 @nearby-list
+  Scenario: Searching with an empty field asks for a tech, then a valid search fills the list
+    Given a developer matching "ReactJS" exists within 10km
+    And the app is signed in with the nearby devs list open
+    When I tap search with an empty search field
+    Then the search error should say "Digite pelo menos uma tech para buscar. Ex.: ReactJS"
+    When I enter "ReactJS" in the search field and tap search
+    Then the search error should not be shown
+    And the developer's row should appear in the list
+
+  @P2 @nearby-list
+  Scenario: The keyboard's search key runs the search
+    Given a developer matching "ReactJS" exists within 10km
+    And the app is signed in with the nearby devs list open
+    When I type "ReactJS" in the search field and press the keyboard's search key
+    Then the developer's row should appear in the list
+    When I tap the row's profile action once
+    Then the app should navigate to the Profile screen
+
   @edge @P2
   Scenario: Location permission denied
     Given location permission is denied

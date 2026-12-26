@@ -9,8 +9,8 @@ Feature: Register and edit my profile from the app ("Meu perfil")
   # Presence on the map is checked through the list view's rows `nearby-item-<_id>` (Android and
   # iOS), never Android markers (BUG-017). A chip is checked by its index testID together with its
   # text and its remove control's label ("Remover <tech>"). The banner is checked for existence, not
-  # visibility: it sits at the bottom of the map screen, where the iOS keyboard may still be open
-  # after a search.
+  # visibility: it sits at the bottom of the map screen, where the iOS keyboard could cover it (since
+  # spec 16 the app closes the keyboard when a search starts; the check stays an existence check).
 
   @smoke @P1 @profile
   Scenario: Registering from the device location makes me appear in a search

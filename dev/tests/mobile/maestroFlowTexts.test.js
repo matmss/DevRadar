@@ -1,5 +1,6 @@
-// The texts Maestro flows 03, 09 and 10 assert or tap (spec dev/docs/14-mobile-profile-spec.md 6.3)
-// are exposed on iOS as they are on Android. Maestro full-matches an element's text; on iOS it sees
+// The texts Maestro flows 03, 09 and 10 assert or tap (spec dev/docs/14-mobile-profile-spec.md 6.3),
+// and flow 11's (spec dev/docs/16-map-screen-usability-spec.md 6.3), are exposed on iOS as they are
+// on Android. Maestro full-matches an element's text; on iOS it sees
 // only accessibility elements, whose only text is their label (QA-MP1-1, found on flow 09 in
 // delivery 1). The real navigator, SessionProvider, ProfileProvider, Main and MyProfile walk through
 // each flow's states; every `assertVisible: "<text>"` / `tapOn: "<text>"` of the flow that matches
@@ -190,7 +191,7 @@ async function launch() {
   await flush();
 }
 
-describe('Maestro flows 03, 09 and 10: their text selectors work on iOS too', () => {
+describe('Maestro flows 03, 09, 10 and 11: their text selectors work on iOS too', () => {
   let warn;
   beforeEach(() => {
     jest.clearAllMocks();
@@ -267,6 +268,19 @@ describe('Maestro flows 03, 09 and 10: their text selectors work on iOS too', ()
       'E2E e2e-react-dev.*', 'Remover ReactJS', 'Remover Go', '2 de 30 techs', '1 de 30 techs', 'Remover Rust',
       'Excluir seu perfil do DevRadar.*', 'Cancelar', '0 de 30 techs', 'Você ainda não aparece para outros devs.', 'Sair',
     ]);
+  });
+
+  it('flow 11: the empty search\'s message, then "ReactJS" with the search key and the row\'s "Ver perfil"', async () => {
+    await launch();
+    await press('nearby-list-toggle');
+    await press('search-button');
+    collect();
+    await typeIn('search-input', 'ReactJS');
+    const [input] = renderer.root.findAll((node) => node.props.testID === 'search-input' && typeof node.props.onSubmitEditing === 'function');
+    await act(async () => { input.props.onSubmitEditing({ nativeEvent: { text: 'ReactJS' } }); });
+    await flush();
+    collect();
+    expectSameOnIos('11-search-empty-and-keyboard.yaml', ['Digite pelo menos uma tech para buscar. Ex.: ReactJS', 'E2E e2e-react-dev.*']);
   });
 
   it('flow 03: location denied, then "Meu perfil" explains it is needed', async () => {

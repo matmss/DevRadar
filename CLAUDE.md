@@ -413,6 +413,25 @@ Routes (`dev/backend/src/routes.js`):
   (`nearby-item-profile-<_id>`) is the only way to open a profile from it, never for a stale or
   invalid login. The `MapView` stays mounted under the list (hidden from screen readers), so
   toggling never searches, reconnects or moves the region; a search announces its result count.
+  Large text, keyboard and empty search (spec `dev/docs/16-map-screen-usability-spec.md`): font
+  scaling stays on; only the search field, toggle, search error and banner (2.0) and the header's
+  title, buttons and username (1.5, `services/textScale.js`) set `maxFontSizeMultiplier`, never the
+  rows. The search form, toggle, map-view error and list are one column over the map
+  (`map-overlay`, `pointerEvents="box-none"`), no fixed `top` offsets; the banner is at most 40% of
+  the screen's laid-out height (scrolls inside, `profile-banner-scroll`); from font scale 1.5 a row
+  stacks "Ver perfil" below its details; above 1.3 the header (`routes.js`, custom title
+  `map-header-title`) hides `signed-in-username`, whose maximum width below that leaves the title
+  and buttons their room (`headerUsernameMaxWidth`). `search-button` and the keyboard's search key
+  both call `Keyboard.dismiss()` first; a field with no tech after `splitTechs` sends nothing and
+  shows "Digite pelo menos uma tech para buscar. Ex.: ReactJS" in `search-error`. In tests,
+  react-native's Jest preset reports `fontScale` 2: set it with `Dimensions.set` where it matters.
+  Capped text (`maxFontSizeMultiplier`) is keyed by `textScaleKey(name, fontScale)` (a name unique
+  among its siblings, QA-MS-7) so it mounts again after a live change: iOS keeps its old, clipped
+  box otherwise (QA-MS-6); never key the map, the
+  search field or a state holder.
+  On Android a font size change while the app is open re-creates the activity (the search and list
+  are lost, the text is drawn right); `fontScale` stays out of MainActivity's `configChanges`: handled
+  in place, React Native 0.86 did not re-measure the text on screen (user decision 2026-12-26).
   `dev/mobile/src/pages/Profile.js` is just a `WebView` pointed at the dev's GitHub profile URL
   (only for a valid GitHub login, `services/githubLogin.js`) — other devs have no native profile screen.
 - `dev/mobile/src/pages/MyProfile.js` (route `MyProfile`, spec `dev/docs/14-mobile-profile-spec.md`)
@@ -425,7 +444,7 @@ Routes (`dev/backend/src/routes.js`):
   the device's (the map's rules, `services/location.js`) or the map's centre (`ProfileContext.js`,
   reset per session), sent as read. 401 ends the session as elsewhere; the 409 "Sair" is
   `signOut`. "Excluir meu perfil" (edit mode) asks in-screen first; 204 or 404 `dev_not_found` is
-  registration mode. `ProfileContext.js` reads `GET /devs/me` once per session for the map's
+  registration mode. Every state (loading, load error, form) shows "Conectado como <login>" (`profile-signed-in-as`, spec 16 R9). `ProfileContext.js` reads `GET /devs/me` once per session for the map's
   no-profile banner (`components/ProfileBanner.js`, below the map and list, never over them;
   "Agora não" until the next launch or sign-in) and carries each write's outcome to `Main.js`, also
   after leaving the screen: a save shows my values on my entry and silently re-runs the last
@@ -499,6 +518,8 @@ rather than a single cross-language framework:
   (launch timeout) is fixed. Last runs 2026-12-23: Android (Pixel 6a API 34 emulator) 9 passed,
   4 `@markers` scenarios skipped (BUG-017, open: Google Maps markers are no views); iOS 26.3
   simulator 13/13, markers included; the six `@nearby-list` scenarios (not `@markers`) run on both.
+  `large-text.feature` (spec 16, `@large-text`) sets the device text size before the launch (Android
+  `font_scale` 2.0, iOS `content_size` AX5) and restores it in `afterAll` (`e2e/support/app.js`).
   On this 8 GB Mac, timeouts under heavy load (load average ~100) are the host, not the app: rerun
   on a quiet machine. The steps change emulator-wide settings and restore them
   after the feature. `maestro/*.yaml` are black-box flows that need no Detox toolchain and match

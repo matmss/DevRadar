@@ -111,6 +111,8 @@ const root = () => renderer.root;
 const hasText = (text) => root().findAllByProps({ children: text }).length > 0;
 const touchable = (testID) => root().findAll((node) => node.props.testID === testID && typeof node.props.onPress === 'function')[0];
 
+const touchableInput = (testID) => root().findAll((node) => node.props.testID === testID && typeof node.props.onChangeText === 'function')[0];
+
 async function press(testID) {
   const node = touchable(testID);
   await act(async () => { node.props.onPress(); });
@@ -314,6 +316,8 @@ describe('@regression @P2 late position after a timeout vs the session', () => {
     await act(async () => { fresh.resolve(POSITION); });
     await tick(0);
     expect(root().findAll((node) => node.props.testID === 'map-view').length).toBeGreaterThan(0);
+    // A tech first: an empty field sends no search (spec 16 R19).
+    await act(async () => { touchableInput('search-input').props.onChangeText('ReactJS'); });
     await press('search-button');
     await tick(0);
     expect(fakeSocket.connect).toHaveBeenCalledTimes(1);

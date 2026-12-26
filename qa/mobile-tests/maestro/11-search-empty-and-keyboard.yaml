@@ -1,0 +1,63 @@
+appId: com.matmss.mobile
+---
+# Covers: map-search.feature "Searching with an empty field asks for a tech, ..." and "The
+# keyboard's search key runs the search" (spec dev/docs/16-map-screen-usability-spec.md 6.3).
+# Seeds a ReactJS developer about 1.5 km from the device, launches signed in and opens the list
+# view. "Buscar" with an empty field sends nothing and asks for a tech. Then "ReactJS" and the
+# keyboard's enter key: the search runs and the app closes the keyboard itself, so the row's
+# "Ver perfil" takes the first tap with no hideKeyboard step (Android and iOS: the row and its
+# button are real views, BUG-017 mitigation).
+- runScript:
+    file: scripts/backend.js
+    env:
+      BACKEND_URL: ${MAESTRO_E2E_BACKEND_URL}
+      ACTION: reset
+- runScript:
+    file: scripts/backend.js
+    env:
+      BACKEND_URL: ${MAESTRO_E2E_BACKEND_URL}
+      ACTION: seed
+      LOGIN: e2e-react-dev
+      TECHS: ReactJS
+      LATITUDE: "-23.5405"
+      LONGITUDE: "-46.6233"
+- runFlow: subflows/launch-signed-in.yaml
+- extendedWaitUntil:
+    visible:
+      id: "search-input"
+    timeout: 30000
+- tapOn:
+    id: "nearby-list-toggle"
+- extendedWaitUntil:
+    visible:
+      id: "nearby-list-empty"
+    timeout: 10000
+# The field is empty: no request, the app's own message (not the server's "Não foi possível buscar
+# devs, tente novamente").
+- tapOn:
+    id: "search-button"
+- extendedWaitUntil:
+    visible:
+      id: "search-error"
+    timeout: 10000
+- assertVisible: "Digite pelo menos uma tech para buscar. Ex.: ReactJS"
+- assertNotVisible: "Não foi possível buscar devs, tente novamente"
+- assertVisible:
+    id: "nearby-list-empty"
+# A tech and the keyboard's search key, no tap on search-button and no hideKeyboard.
+- tapOn:
+    id: "search-input"
+- inputText: "ReactJS"
+- pressKey: Enter
+- extendedWaitUntil:
+    visible:
+      id: "nearby-item-profile-.*"
+    timeout: 15000
+- assertNotVisible:
+    id: "search-error"
+- assertVisible: "E2E e2e-react-dev.*"
+- tapOn:
+    id: "nearby-item-profile-.*"
+- extendedWaitUntil:
+    visible: "Perfil GitHub"
+    timeout: 15000
