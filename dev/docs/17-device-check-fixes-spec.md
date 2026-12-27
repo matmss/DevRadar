@@ -29,7 +29,7 @@ Out of scope:
 - Any change in `dev/backend/src`, `dev/web`, or the web harness's `backend-server.js`.
 - Icon and splash screen, and renaming projects, targets or folders.
 - The unused iOS permission texts that contain `$(PRODUCT_NAME)`.
-- QA-DC-2: the same blocked event loop (QA-DC-1, section 1 (d)) can also reset the app's own kept-alive requests from the device to the harness backend, for example an iOS POST. Fix later by making `app.js`'s adb and simctl calls asynchronous, or by running the E2E backend in its own process.
+- QA-DC-2 (closed 2026-12-27, not reproducible): the same blocked event loop (QA-DC-1, section 1 (d)) can also reset the app's own kept-alive requests from the device to the harness backend, for example an iOS POST. Fix later by making `app.js`'s adb and simctl calls asynchronous, or by running the E2E backend in its own process. Checked after delivery: a Node server with the harness's keep-alive defaults (5 s + 1 s) answered a request, then blocked its event loop for 8 s with `execFileSync`. The next request on the kept-alive connection came from a client in another process, URLSession (the iOS loader) or OkHttp 4.12 (React Native on Android), as GET and as POST. Sent during the block, before or after the keep-alive deadline, or 50 or 200 ms after the wake, it was answered 200 every time (16/16): Node reads a request that arrived during the block when it wakes, and closes idle connections only after that, which the clients see before they send. A client inside the blocked process (Node's keep-alive agent, as `seed.js` was) got `ECONNRESET` 2/2. The emulator and the simulator are separate processes, so only `seed.js` was exposed (QA-DC-1, fixed). No fix needed.
 
 ## 4. Requirements
 
@@ -132,7 +132,7 @@ Then no harness call fails with `ECONNRESET`
 ### Maestro and Detox
 - No new flows are required. Nothing found in the flows or steps matches the old app name; they launch by app id.
 - Run the full Detox and Maestro suites on Android and iOS with rebuilt apps.
-- AC-10 is intermittent on devices, so a green run supports the fix but does not prove it. AC-9 and the QA-DC-1 regression test are the proof of the harness change. If a `seed.js` call fails with `ECONNRESET` again, reopen (d). A reset on a request the app itself sends is QA-DC-2 (out of scope).
+- AC-10 is intermittent on devices, so a green run supports the fix but does not prove it. AC-9 and the QA-DC-1 regression test are the proof of the harness change. If a `seed.js` call fails with `ECONNRESET` again, reopen (d). A reset on a request the app itself sends was QA-DC-2: not reproducible (section 3).
 
 ### Device checks (rebuild both apps: `npm run build:android`, `npm run build:ios`; uninstall first)
 - Android:

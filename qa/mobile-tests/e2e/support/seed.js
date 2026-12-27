@@ -15,8 +15,10 @@ const { HOST_API_URL, E2E_USER_LOGIN, DEVICE_LOCATION } = require('./e2e-config'
 // helpers are execFileSync: launchSignedIn() blocks the event loop with up to seven adb calls,
 // longer than the server's keep-alive (5 s + 1 s), then calls sessionTokenFor(). The agent handed
 // out the idle socket, which the server closed on waking: `read ECONNRESET` (QA-DC-1, reproduced by
-// unit/seedConnection.test.js). No retry on purpose (R11): a harness write such as a registration
-// is not safe to repeat blindly, and a retry would hide a crashed backend.
+// unit/seedConnection.test.js). The app's own requests are not exposed: they come from another
+// process (emulator, simulator), and Node answers what arrived during a block when it wakes
+// (QA-DC-2, not reproducible, spec 17). No retry on purpose (R11): a harness write such as a
+// registration is not safe to repeat blindly, and a retry would hide a crashed backend.
 const http = axios.create({
   baseURL: HOST_API_URL,
   timeout: 15000,
