@@ -8,7 +8,7 @@ Device checks on 2026-12-26 (Android Pixel 6a API 34 emulator, iOS 26.3 iPhone 1
 
 - **(a) Stale "busy" on Android.** `pages/Main.js` renders `location-loading` (with `accessibilityState={{ busy: true }}`) and `location-error` as a `View` at the same tree position, so React reuses the native view. Maestro's hierarchy shows `location-error` with accessibility text "busy" (blocked and unavailable messages). TalkBack may read a stray "busy". iOS's tree was clean.
 - **(b) The installed app is called "mobile".** It shows that way under the icon, in Recents and in the system settings.
-- **(d) Flaky E2E seeding.** After a long Detox scenario (about 48 s), the next `POST /__test__/session` failed with `read ECONNRESET` (seen twice on 2026-12-26). The likely cause, not proven, is that `e2e/support/seed.js` reuses a kept-alive socket that the harness backend (Node's default `keepAliveTimeout`, 5 s) has already closed.
+- **(d) Flaky E2E seeding.** After a long Detox scenario (about 48 s), the next `POST /__test__/session` failed with `read ECONNRESET` (seen twice on 2026-12-26). Cause (QA-DC-1, reproduced 3 of 3 times by QA): `e2e/support/app.js` runs adb and simctl with `execFileSync`, and `launchSignedIn()` makes up to seven synchronous adb calls in `setDeviceLocation()` right before `seed.sessionTokenFor()`. The harness backend runs in the same Jest process (one worker, in band, started by `globalSetup`), so the blocked event loop outlasts the server's keep-alive (Node's defaults, `keepAliveTimeout` 5 s plus a 1 s buffer). The client cannot see the server's close during the block, Node's global agent (keep-alive since Node 19) hands `seed.js` the idle socket at once, and the server closes that socket when it wakes: `read ECONNRESET`.
 
 Value: screen reader users hear the correct state, users recognise the app by its name, and E2E failures point to real defects.
 
@@ -29,6 +29,7 @@ Out of scope:
 - Any change in `dev/backend/src`, `dev/web`, or the web harness's `backend-server.js`.
 - Icon and splash screen, and renaming projects, targets or folders.
 - The unused iOS permission texts that contain `$(PRODUCT_NAME)`.
+- QA-DC-2: the same blocked event loop (QA-DC-1, section 1 (d)) can also reset the app's own kept-alive requests from the device to the harness backend, for example an iOS POST. Fix later by making `app.js`'s adb and simctl calls asynchronous, or by running the E2E backend in its own process.
 
 ## 4. Requirements
 
@@ -125,11 +126,13 @@ Then no harness call fails with `ECONNRESET`
   - It runs the real `seed.js` against a local stub server, in a Node environment with axios's Node HTTP adapter.
   - It asserts AC-9 and must fail on `main`.
   - A test that only waits longer than `keepAliveTimeout` is **not** enough. An idle client normally notices the close and passes even without the fix.
+  - Delivered as `qa/mobile-tests/unit/seedConnection.test.js`. Besides AC-9 it reproduces the cause (QA-DC-1): one call, a synchronous child process that blocks the event loop for 7 s (as `app.js`'s adb calls do), then `seed.sessionTokenFor()` against a server with Node's default keep-alive times. It fails with `ECONNRESET` on `main` and passes with the fix.
+- QA, `qa/mobile-tests/unit/appDisplayNameReview.test.js` (QA-DC-3): the name is "DevRadar" wherever the platforms read it. It catches an `android:label` on `MainActivity`, a localized `app_name` (e.g. `values-pt-rBR`), a commented-out `CFBundleDisplayName` before the real one, and `InfoPlist.strings` overrides.
 
 ### Maestro and Detox
 - No new flows are required. Nothing found in the flows or steps matches the old app name; they launch by app id.
 - Run the full Detox and Maestro suites on Android and iOS with rebuilt apps.
-- AC-10 is intermittent, so a green run supports the fix but does not prove it. AC-9 is the proof of the harness change. If `ECONNRESET` appears again, reopen (d): the assumed cause was wrong.
+- AC-10 is intermittent on devices, so a green run supports the fix but does not prove it. AC-9 and the QA-DC-1 regression test are the proof of the harness change. If a `seed.js` call fails with `ECONNRESET` again, reopen (d). A reset on a request the app itself sends is QA-DC-2 (out of scope).
 
 ### Device checks (rebuild both apps: `npm run build:android`, `npm run build:ios`; uninstall first)
 - Android:
@@ -149,7 +152,7 @@ Then no harness call fails with `ECONNRESET`
 - `dev/tests/mobile/pages/Main.test.js`
 - `dev/tests/mobile/config.test.js`
 - `qa/mobile-tests/e2e/support/seed.js`
-- `qa/mobile-tests/unit/` (one new test)
+- `qa/mobile-tests/unit/` (`seedConnection.test.js`, `appDisplayNameReview.test.js`)
 - `CLAUDE.md` (short note: display name "DevRadar", `expo.name` stays "mobile")
 
 ## 8. Open questions

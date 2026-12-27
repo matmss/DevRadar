@@ -10,10 +10,13 @@ const axios = require('axios');
 
 const { HOST_API_URL, E2E_USER_LOGIN, DEVICE_LOCATION } = require('./e2e-config');
 
-// A new connection for every request (spec 17 R10). Node's global agent keeps sockets alive, and
-// after a long scenario the next call could reuse one the harness backend had already closed
-// (its keepAliveTimeout is 5 s): `read ECONNRESET`. No retry on purpose (R11): a harness write
-// such as a registration is not safe to repeat blindly, and a retry would hide a crashed backend.
+// A new connection for every request (spec 17 R10). Node's global agent keeps sockets alive. The
+// harness backend runs in this same Jest process (one worker, in band), and app.js's adb/simctl
+// helpers are execFileSync: launchSignedIn() blocks the event loop with up to seven adb calls,
+// longer than the server's keep-alive (5 s + 1 s), then calls sessionTokenFor(). The agent handed
+// out the idle socket, which the server closed on waking: `read ECONNRESET` (QA-DC-1, reproduced by
+// unit/seedConnection.test.js). No retry on purpose (R11): a harness write such as a registration
+// is not safe to repeat blindly, and a retry would hide a crashed backend.
 const http = axios.create({
   baseURL: HOST_API_URL,
   timeout: 15000,
