@@ -5,11 +5,23 @@
  * through the real POST /devs with a session token for another test user, which pushes `new-dev`
  * to the app's socket like any registration.
  */
+const { Agent } = require('http');
 const axios = require('axios');
 
 const { HOST_API_URL, E2E_USER_LOGIN, DEVICE_LOCATION } = require('./e2e-config');
 
-const http = axios.create({ baseURL: HOST_API_URL, timeout: 15000 });
+// A new connection for every request (spec 17 R10). Node's global agent keeps sockets alive. The
+// harness backend runs in this same Jest process (one worker, in band), and app.js's adb/simctl
+// helpers are execFileSync: launchSignedIn() blocks the event loop with up to seven adb calls,
+// longer than the server's keep-alive (5 s + 1 s), then calls sessionTokenFor(). The agent handed
+// out the idle socket, which the server closed on waking: `read ECONNRESET` (QA-DC-1, reproduced by
+// unit/seedConnection.test.js). No retry on purpose (R11): a harness write such as a registration
+// is not safe to repeat blindly, and a retry would hide a crashed backend.
+const http = axios.create({
+  baseURL: HOST_API_URL,
+  timeout: 15000,
+  httpAgent: new Agent({ keepAlive: false }),
+});
 
 // About 1.5 km north-east of the device: inside the 10 km search radius.
 const NEARBY = { latitude: DEVICE_LOCATION.latitude + 0.01, longitude: DEVICE_LOCATION.longitude + 0.01 };

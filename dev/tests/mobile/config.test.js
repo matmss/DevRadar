@@ -165,6 +165,52 @@ describe('iOS location usage string', () => {
   });
 });
 
+// Spec 17 R5 to R9: the name people see under the icon, in Recents/the app switcher and in the
+// system settings is "DevRadar". A future `expo prebuild` keeps the iOS name (app.json's
+// ios.infoPlist keys win over Expo's defaults) but regenerates strings.xml from expo.name, so the
+// Android check below catches a revert.
+describe('app display name', () => {
+  const DISPLAY_NAME = 'DevRadar';
+
+  it('is the Android app_name (the application label)', () => {
+    const strings = read(path.join(MOBILE_DIR, 'android/app/src/main/res/values/strings.xml'));
+    const appName = strings.match(/<string name="app_name">([^<]*)<\/string>/);
+    expect(appName && appName[1]).toBe(DISPLAY_NAME);
+    const manifest = read(path.join(MOBILE_DIR, 'android/app/src/main/AndroidManifest.xml'));
+    expect(manifest).toMatch(/<application [^>]*android:label="@string\/app_name"/);
+  });
+
+  it('is the iOS CFBundleDisplayName and CFBundleName, as literal strings', () => {
+    const plist = read(path.join(MOBILE_DIR, 'ios/mobile/Info.plist'));
+    for (const key of ['CFBundleDisplayName', 'CFBundleName']) {
+      const value = plist.match(new RegExp(`<key>${key}</key>\\s*<string>([^<]*)</string>`));
+      expect({ key, value: value && value[1] }).toEqual({ key, value: DISPLAY_NAME });
+    }
+  });
+
+  it('is set in app.json ios.infoPlist, so an iOS prebuild keeps it', () => {
+    const { expo } = JSON.parse(read(path.join(MOBILE_DIR, 'app.json')));
+    expect(expo.ios.infoPlist.CFBundleDisplayName).toBe(DISPLAY_NAME);
+    expect(expo.ios.infoPlist.CFBundleName).toBe(DISPLAY_NAME);
+  });
+
+  // expo.name stays "mobile" (R6): Expo derives PRODUCT_NAME, the Gradle project name and the
+  // Xcode project and target names from it. Renamed, a future prebuild would build DevRadar.app
+  // instead of mobile.app and break .detoxrc.js's binaryPath and the checks above. The visible
+  // name is set by the keys above instead.
+  it('leaves expo.name, the Gradle project name and the iOS product name "mobile"', () => {
+    const { expo } = JSON.parse(read(path.join(MOBILE_DIR, 'app.json')));
+    expect(expo.name).toBe('mobile');
+    expect(expo.slug).toBe('mobile');
+    const settings = read(path.join(MOBILE_DIR, 'android/settings.gradle'));
+    expect(settings).toMatch(/^rootProject\.name = 'mobile'$/m);
+    const project = read(path.join(MOBILE_DIR, 'ios/mobile.xcodeproj/project.pbxproj'));
+    const productNames = [...project.matchAll(/PRODUCT_NAME = "?([^";]*)"?;/g)].map((match) => match[1]);
+    expect(productNames.length).toBeGreaterThanOrEqual(2); // Debug and Release
+    productNames.forEach((name) => expect(name).toBe('mobile'));
+  });
+});
+
 describe('Google Maps API key (BUG-016)', () => {
   it('comes from the build environment, never from a committed file', () => {
     const manifest = read(path.join(MOBILE_DIR, 'android/app/src/main/AndroidManifest.xml'));
