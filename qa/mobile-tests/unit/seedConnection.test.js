@@ -105,7 +105,7 @@ describe('e2e/support/seed.js connections (spec 17 AC-9)', () => {
   });
 });
 
-// QA-DC-1 (the cause of (d), spec 17 says "likely, not proven"): the reset needs no idle wait, only
+// QA-DC-1 (the cause of (d), proven, spec 17 section 1 (d)): the reset needs no idle wait, only
 // a Detox step that blocks the event loop while the server's keep-alive time runs out. app.js's
 // adb/simctl helpers are execFileSync, and launchSignedIn() runs setDeviceLocation() (up to seven
 // synchronous adb calls on Android) right before seed.sessionTokenFor(). The client cannot see the
