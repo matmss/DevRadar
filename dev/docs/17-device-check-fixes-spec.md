@@ -1,6 +1,6 @@
 # Spec 17: Device check fixes: stale "busy" state, app name, E2E seed connection
 
-Status: in progress 2026-12-26. One delivery (one small PR). The user approved fixing all three items.
+Status: delivered (PR #142, `7d6536c`, 2026-12-27). One delivery (one small PR). The user approved fixing all three items.
 
 ## 1. Problem and value
 
