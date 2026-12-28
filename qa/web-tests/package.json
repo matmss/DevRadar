@@ -12,10 +12,10 @@
     "test:headed": "bddgen && playwright test --headed"
   },
   "devDependencies": {
-    "@playwright/test": "^1.66.0",
+    "@playwright/test": "^1.66.1",
     "cors": "^2.8.6",
     "express": "^5.2.1",
-    "mongodb-memory-server": "^12.0.0",
+    "mongodb-memory-server": "^12.1.0",
     "nock": "^13.5.5",
     "playwright-bdd": "^9.2.0"
   }
